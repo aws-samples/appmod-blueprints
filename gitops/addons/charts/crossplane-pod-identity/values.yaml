@@ -1,4 +1,7 @@
 aws:
+  # EKS OIDC issuer URL (registry: eks_oidc_provider / eks_oidc_issuer). Identities with
+  # skipPIA=true get an IRSA trust policy on it; empty keeps the Pod Identity trust.
+  oidcIssuer: ''
   # Domain external-dns manages on this cluster (external_dns_domain_filters, else
   # ingress_domain_name). Scopes its Route 53 write permission; empty = no writes.
   ingressDomainName: ''

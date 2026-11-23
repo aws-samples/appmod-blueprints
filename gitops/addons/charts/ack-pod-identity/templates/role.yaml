@@ -24,6 +24,12 @@ spec:
   # The SA annotation eks.amazonaws.com/role-arn triggers IRSA injection
   # (AWS_WEB_IDENTITY_TOKEN_FILE) which is supported by aws-sdk-go v1.38+.
   # See: https://github.com/argoproj/argo-rollouts/issues/4536
+  # TODO(pod-identity): IRSA is only needed because argo-rollouts' AMP analysis gate
+  # (prometheus/common/sigv4) can't read Pod Identity credentials. Once
+  # argoproj/argo-rollouts#5010 is released, set skipPIA: false for argo-rollouts
+  # (here and in crossplane-pod-identity), drop the SA role-arn annotation in
+  # registry/gitops.yaml, and remove this branch if no other identity needs IRSA.
+  # The role's policy (AMP query, DORA SQS send) carries over unchanged.
   assumeRolePolicyDocument: |
     {
       "Version": "2012-10-17",
