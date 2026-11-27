@@ -5,13 +5,39 @@ metadata:
   name: gpu
 spec:
   disruption:
-    consolidationPolicy: WhenEmptyOrUnderutilized
+    # WhenEmpty, not WhenEmptyOrUnderutilized: a node that still runs a pod is not
+    # consolidated for bin-packing, so a loaded model or a running job is not evicted
+    # to save a fraction of an accelerator. An EMPTY node is still reclaimed after
+    # consolidateAfter. Trade-off: one small pod can hold a large GPU node until it
+    # expires.
+    consolidationPolicy: WhenEmpty
     consolidateAfter: 5m
     budgets:
-    - nodes: "30%"
-      schedule: "0 20 * * *"
-      duration: 2h
-    - nodes: "0"
+    # ONE always-on cap, deliberately NOT "0" and deliberately without `reasons`.
+    # Full rationale and the upstream code references are in issue #1332. In short:
+    #
+    #  - The most restrictive ACTIVE budget wins, and an UNscheduled budget is active
+    #    at every hour. The unscheduled `nodes: "0"` this pool used to carry therefore
+    #    won at every hour: it masked the scheduled 30% window (dead config) and left
+    #    consolidation inert, so no node here was ever consolidated — not even an
+    #    empty one. Only forceful methods reclaimed it (expiration, spot interruption,
+    #    manual delete), i.e. at worst `expireAfter` (336h by default on Auto Mode).
+    #    Issue #892 shape; #1133 fixed the two `*-peeks` pools and flagged this one.
+    #  - A second, faster off-hours window would have to be expressed as two
+    #    COMPLEMENTARY SCHEDULED budgets, because next to an always-on cap a window
+    #    can only narrow and is dead config. One always-on cap is simpler, so that is
+    #    what this pool keeps.
+    #  - Leaving `reasons` unset lets the CRD default it to Empty, Drifted and
+    #    Underutilized, so this one cap bounds all three at one node at a time (node
+    #    repair, `Unhealthy`, is not among them). Narrowing it to `reasons: ["Empty"]`
+    #    would leave Drifted covered by no active budget, and a reason that no active
+    #    budget covers is UNBOUNDED upstream — drift would then be free to replace
+    #    every accelerator node concurrently.
+    #
+    # UPGRADE NOTE: on a cluster where `nodes: "0"` had been blocking Drift, nodes
+    # that are already drifted become replaceable on the next sync — one at a time,
+    # within terminationGracePeriod — which evicts their pods.
+    - nodes: "1"
   template:
     metadata:
       labels:
