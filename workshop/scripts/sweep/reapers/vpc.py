@@ -21,11 +21,13 @@ def delete_bpa_exclusions(ctx, vpc_id):
     its grace period, missing Pod, API error, destroy after a failed disable-kro) leaks
     them, and the account quota is 50 exclusions.
 
-    Measured on AWS: DeleteVpc succeeds while a VPC-level exclusion is active, and AWS
-    then deletes the exclusion itself. Whether DeleteSubnet does the same for a
-    subnet-level exclusion is not verified, so this runs before the subnet deletes.
-    It does not wait for delete-complete: reap_single_vpc re-drives the whole clear
-    until the VPC is gone. Returns the exclusion ids a delete was requested for."""
+    Measured on AWS: DeleteVpc succeeds while a VPC-level exclusion is active, and
+    DeleteSubnet succeeds while a subnet-level one is; AWS then deletes the exclusion
+    itself (delete-complete after about 120 s). So a leaked exclusion never blocks the
+    teardown; this runs before the subnet deletes only to free the quota without
+    waiting on AWS. It does not wait for delete-complete: reap_single_vpc re-drives the
+    whole clear until the VPC is gone. Returns the exclusion ids a delete was requested
+    for."""
     log, ec2 = ctx.log, ctx.ec2
     try:
         subnets = ec2.describe_subnets(
