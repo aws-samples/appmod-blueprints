@@ -212,13 +212,47 @@ kro:
         operator: In
         values: ['true']
 
+# DORA deployment tracking for one spoke, deployed to the HUB (destinationHub): a
+# DevlakeSpokeQueue instance in the devlake namespace with the spoke's rollout-event SQS
+# queue (in the spoke's region), its consumer identity, EventSource and Sensor. The spoke's
+# Argo Rollouts controller sends to the queue (registry/gitops.yaml argo-rollouts).
+# Opt-in per spoke with enable_devlake_spoke_queue: 'true' -- set it only on spokes whose
+# hub runs DevLake (enable_devlake), since this selector sees the spoke's labels only.
+# Wave 8, after devlake (7): needs the devlake namespace, the dora-deployment-events
+# EventBus and the dora-record-deployment WorkflowTemplate.
+devlake_spoke_queue:
+  namespace: devlake
+  path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/devlake-spoke-queue'
+  destinationHub: true
+  annotationsAppSet:
+    argocd.argoproj.io/sync-wave: '8'
+  selector:
+    matchExpressions:
+      - key: enable_devlake_spoke_queue
+        operator: In
+        values: ['true']
+      - key: fleet_member
+        operator: In
+        values: ['spoke']
+      # Keep in step with environmentMap in the chart's values.yaml.
+      - key: environment
+        operator: In
+        values: ['dev', 'prod']
+  valuesObject:
+    clusterName: '{{.metadata.annotations.aws_cluster_name}}'
+    resourcePrefix: '{{.metadata.annotations.resource_prefix}}'
+    accountId: '{{.metadata.annotations.aws_account_id}}'
+    region: '{{.metadata.annotations.aws_region}}'
+    hubClusterName: '{{.metadata.annotations.hub_cluster_name}}'
+    environment: '{{index .metadata.labels "environment"}}'
+
 kro-manifests:
   namespace: kro
   type: manifest
   path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/kro/resource-groups/manifests'
   directory:
     recurse: true
-    exclude: '{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**}'
+    exclude: '{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,devlake-spoke-queue/**}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
@@ -247,7 +281,7 @@ kro-manifests-hub:
     # capability) + amp.aws.upbound.io (Crossplane) — if a referenced kind is absent the RGD stays
     # Ready=False and would stall this shared wave chain. It is shipped instead by
     # kro-amp-incident-rgd-hub, gated on enable_amp_incident (ray-service precedent).
-    exclude: '{eks/**,ray-service/**,amp-incident/**}'
+    exclude: '{eks/**,ray-service/**,amp-incident/**,devlake-spoke-queue/**}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
@@ -332,6 +366,28 @@ kro-amp-incident-rgd-hub:
         operator: In
         values: ['true']
       - key: enable_amp_incident
+        operator: In
+        values: ['true']
+
+# DevlakeSpokeQueue RGD (DORA deployment tracking, one instance per spoke). Shipped on its
+# own, like amp-incident: its graph references sqs.services.k8s.aws, and an RGD over a kind
+# that is not served stays Ready=False and would stall the shared kro-manifests wave chain.
+# Gated on enable_devlake: the instances (devlake_spoke_queue, wave 8) only exist on a hub
+# that runs DevLake.
+kro-devlake-spoke-queue-rgd-hub:
+  namespace: kro
+  type: manifest
+  path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/kro/resource-groups/manifests/devlake-spoke-queue'
+  directory:
+    recurse: true
+  annotationsAppSet:
+    argocd.argoproj.io/sync-wave: '7'
+  selector:
+    matchExpressions:
+      - key: enable_kro_manifests_hub
+        operator: In
+        values: ['true']
+      - key: enable_devlake
         operator: In
         values: ['true']
 

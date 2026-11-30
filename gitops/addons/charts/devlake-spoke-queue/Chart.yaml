@@ -1,0 +1,9 @@
+apiVersion: v2
+name: devlake-spoke-queue
+description: >-
+  DORA deployment tracking for one spoke, on the hub: a DevlakeSpokeQueue instance (the
+  spoke's rollout-event SQS queue, its consumer identity, EventSource and Sensor).
+  Rendered by the devlake_spoke_queue registry entry (destinationHub) from the spoke's
+  cluster secret.
+type: application
+version: 0.1.0
