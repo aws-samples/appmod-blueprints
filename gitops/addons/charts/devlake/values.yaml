@@ -1,0 +1,23 @@
+# Values for the devlake addon's own templates. The upstream DevLake chart's values
+# live under the `devlake:` key, in gitops/addons/configs/devlake/values.yaml.
+
+namespace: devlake
+
+# DORA deployment tracking from Argo Rollouts (docs/dora-rollout-sqs-design.md).
+# Each spoke's Rollouts controller sends a rollout event to its own SQS queue; that
+# spoke's EventSource and Sensor (devlake-spoke-queue addon) submit the shared
+# dora-record-deployment WorkflowTemplate, which records the deployment in DevLake.
+doraDeploymentTracking:
+  # Install the shared pieces: the dora-deployment-events EventBus, the
+  # dora-deployment-sensor identity and the dora-record-deployment WorkflowTemplate.
+  enabled: true
+  # true: dora-record-deployment only logs the deployment record it would send;
+  # nothing is posted to DevLake. false: records are posted.
+  dryRun: false
+  # DevLake API (the lake backend) that records are posted to. Its /plugins/* routes
+  # need no API key while DevLake's AUTH_ENABLED is false (the default).
+  devlakeApiUrl: http://devlake-lake.devlake.svc.cluster.local:8080
+  # Image dora-record-deployment's script runs in: needs bash, kubectl, jq and curl.
+  # kubectl matches the clusters' default Kubernetes version (1.37, config.yaml
+  # kubernetesVersion and the kro-clusters k8sVersion default); bump them together.
+  scriptImage: alpine/k8s:1.37.3

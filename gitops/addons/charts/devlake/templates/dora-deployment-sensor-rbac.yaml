@@ -1,0 +1,39 @@
+{{- if .Values.doraDeploymentTracking.enabled }}
+# Identity the per-spoke DORA deployment Sensors (devlake-spoke-queue addon) run as. It may only
+# submit Workflows in this namespace; the Workflows run as dora-record-deployment.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dora-deployment-sensor
+  namespace: {{ .Values.namespace | default "devlake" }}
+  labels:
+    app.kubernetes.io/part-of: devlake
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dora-deployment-sensor
+  namespace: {{ .Values.namespace | default "devlake" }}
+  labels:
+    app.kubernetes.io/part-of: devlake
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dora-deployment-sensor
+  namespace: {{ .Values.namespace | default "devlake" }}
+  labels:
+    app.kubernetes.io/part-of: devlake
+subjects:
+  - kind: ServiceAccount
+    name: dora-deployment-sensor
+    namespace: {{ .Values.namespace | default "devlake" }}
+roleRef:
+  kind: Role
+  name: dora-deployment-sensor
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
