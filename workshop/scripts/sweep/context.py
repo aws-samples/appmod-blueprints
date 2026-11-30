@@ -67,6 +67,7 @@ class SweepContext:
         self.s3 = boto3.client("s3")
         self.ddb = boto3.client("dynamodb", region_name=region)
         self.ssm = boto3.client("ssm", region_name=region)
+        self.sqs = boto3.client("sqs", region_name=region)
         # SWEEP_DRY_RUN=1: the §16c residue net lists what it would delete and deletes nothing.
         self.dry_run = os.environ.get("SWEEP_DRY_RUN", "").lower() in ("1", "true", "yes")
         # Cross-service enumeration by the ownership tag (platform.gitops.io/prefix).
