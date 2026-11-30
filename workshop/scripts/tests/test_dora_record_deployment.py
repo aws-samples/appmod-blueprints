@@ -220,10 +220,10 @@ def test_bad_environment_parameter_fails(tmp_path, script):
 
 # ── the template around the script ───────────────────────────────────────────────
 
-def test_template_retries_counts_failures_and_defaults_to_dry_run(rendered):
+def test_template_retries_counts_failures_and_posts_by_default(rendered):
     wt = rendered["WorkflowTemplate"]["spec"]
     params = {p["name"]: p.get("value") for p in wt["arguments"]["parameters"]}
-    assert params["dryRun"] == "true"
+    assert params["dryRun"] == "false"   # no dry-run phase: records are posted
     rs = wt["templates"][0]["retryStrategy"]
     assert rs["limit"] == 6 and rs["retryPolicy"] == "Always"
     (m,) = wt["metrics"]["prometheus"]
