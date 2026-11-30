@@ -1683,6 +1683,38 @@ spec:
                    - configMapRef:
                        name: ${schema.spec.name}-config
 
+    # DORA deployment tracking: this app's settings for the hub's shared
+    # dora-record-deployment WorkflowTemplate (devlake chart), which records each rollout
+    # the spokes' Argo Rollouts controllers report. Named after the namespace the app's
+    # Rollouts run in on the spokes (spec.namespace), so the workflow finds it straight from
+    # the rollout event; an event from a namespace with no dora-app-* ConfigMap is skipped.
+    # It lives in the devlake namespace, so it has no ownerReference (owners cannot be in
+    # another namespace); kro deletes it with this instance.
+    - id: doraappconfig
+      readyWhen:
+        - ${doraappconfig.metadata.name != ""}
+      template:
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: dora-app-${schema.spec.namespace}
+          namespace: devlake
+          labels:
+            app.kubernetes.io/name: ${schema.spec.application.name}
+            app.kubernetes.io/component: cicd-pipeline
+            app.kubernetes.io/managed-by: kro
+            app.kubernetes.io/part-of: devlake
+        data:
+          # The DevLake webhook connection the DORA setup (dorasetuptemplate) creates.
+          connectionName: ${schema.spec.application.name}_webhook
+          # The repository this pipeline clones and builds (the cicd workflow's git-url).
+          # Part of DevLake's deployment-commit id, so it matches what the push-based
+          # records used (GitLab's repository.git_http_url).
+          repoUrl: https://${schema.spec.gitlab.hostname}/${schema.spec.gitlab.username}/${schema.spec.application.name}.git
+          # Only a rollout of an image from this repository, tagged with a commit SHA, is
+          # a deployment of this pipeline.
+          imageRepository: ${ecrmainrepo.status.repositoryURI}
+
     - id: doradeploy
       readyWhen:
        - ${doradeploy.metadata.name != ""}

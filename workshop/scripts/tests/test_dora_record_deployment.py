@@ -10,6 +10,7 @@ Run:  python -m pytest workshop/scripts/tests/test_dora_record_deployment.py -q
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -18,6 +19,8 @@ import yaml
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 CHART = os.path.join(REPO, "gitops", "addons", "charts", "devlake")
+CICD_RGD = os.path.join(REPO, "gitops", "addons", "charts", "kro", "resource-groups", "manifests",
+                        "cicd-pipeline", "cicd-pipeline.yaml")
 
 if not (shutil.which("helm") and shutil.which("jq")):
     pytest.skip("helm and jq are required", allow_module_level=True)
@@ -253,3 +256,33 @@ def test_eventbus_and_sensor_identity_are_named_for_deployment_tracking(chart):
 def test_dora_can_be_disabled(chart):
     out = _template(chart, "--set", "doraDeploymentTracking.enabled=false")
     assert "dora-record-deployment" not in out and "kind: EventBus" not in out
+
+
+# ── the producer: cicd-pipeline writes what the script reads ─────────────────────
+
+def _rgd_resource(rid):
+    rgd = yaml.safe_load(open(CICD_RGD))
+    return next(r for r in rgd["spec"]["resources"] if r["id"] == rid)
+
+
+def test_cicd_pipeline_writes_the_configmap_the_script_reads(script, chart):
+    cm = _rgd_resource("doraappconfig")["template"]
+    # Same name the script looks up, in the namespace the devlake chart runs in.
+    assert cm["metadata"]["name"] == "dora-app-${schema.spec.namespace}"
+    assert 'kubectl get configmap "dora-app-$APP_NS" -n "$NAMESPACE"' in script
+    assert cm["metadata"]["namespace"] == yaml.safe_load(open(os.path.join(CHART, "values.yaml")))["namespace"]
+    # Exactly the keys the script reads.
+    assert set(cm["data"]) == set(re.findall(r"\.data\.([A-Za-z]+) // empty", script))
+    # Cross-namespace: no ownerReference (not allowed), so kro owns its lifecycle.
+    assert "ownerReferences" not in cm["metadata"]
+
+
+def test_configmap_points_at_the_repo_and_connection_the_pipeline_uses():
+    data = _rgd_resource("doraappconfig")["template"]["data"]
+    rgd = open(CICD_RGD).read()
+    # repoUrl is the URL the cicd workflow clones (its git-url parameter).
+    assert "value: '" + data["repoUrl"] + "'" in rgd
+    # connectionName is the webhook connection the DORA setup creates for the app.
+    assert data["connectionName"] == "${schema.spec.application.name}_webhook"
+    assert 'webhookName="$projectName"_webhook' in rgd
+    assert data["imageRepository"] == "${ecrmainrepo.status.repositoryURI}"
