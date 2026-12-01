@@ -114,20 +114,31 @@ VPC, another Region or an AWS service.
 - **kro-ack only.** The registry selector requires `provider In ["kro-ack"]`. A
   crossplane twin (`eks.aws.upbound.io/Addon`, `iam.aws.upbound.io/Role`) is a
   mechanical port if a crossplane cluster ever needs it.
-- **ACK adoption: validated, no `adoption-fields` needed.** Tested on 2026-11-28 with a
-  kind cluster running `eks-controller` 1.27.0 and `iam-controller` 1.12.0 against a
-  pre-existing EKS Auto Mode cluster, with `adoption-policy: adopt-or-create` and no
-  `adoption-fields`:
-  - `eks.services.k8s.aws/Addon`, keyed by `(clusterName, name)`: the controller logged
-    `is_adopted:true`, set `ACK.ResourceSynced=True` and returned the ARN of the add-on
-    created beforehand with `aws eks create-addon`. Same add-on ARN and creation time,
-    one add-on and one Pod Identity association afterwards, no `ResourceInUseException`.
-  - `iam.services.k8s.aws/Role`, keyed by `name`: `is_adopted:true`,
-    `ACK.ResourceSynced=True`, ARN of the existing role, no `EntityAlreadyExists`.
-  - Side effect to expect: adoption rewrites the tags of the adopted role and add-on to
-    the CR's tags (plus the `services.k8s.aws/*` controller tags).
-  - Not covered: the test ran with `spec.policies` omitted, so managed-policy attachment
-    through the Role CR was not exercised on an adopted role.
+- **ACK adoption: validated, no `adoption-fields` needed.** Re-run from scratch on
+  2026-12-01 on a disposable EKS cluster (k8s 1.37, eu-west-3) with a kind cluster
+  running `eks-controller` 1.27.0 and `iam-controller` 1.12.0, using
+  `adoption-policy: adopt-or-create` and no `adoption-fields`:
+  - `iam.services.k8s.aws/Role`, keyed by `spec.name`: the controller logged
+    `is_adopted:true`, reached `ACK.ResourceSynced=True`, and reported the **original**
+    `createDate` of a role created more than a year earlier. A create would have stamped
+    the run date, so this is the decisive signal. No `EntityAlreadyExists`.
+  - `eks.services.k8s.aws/Addon`, keyed by `(clusterName, name)`: `is_adopted:true`,
+    `ACK.ResourceSynced=True`, `ACK.ReferencesResolved=True`, and the CR reported the
+    identical add-on ARN **and** `createdAt` of the add-on created beforehand with
+    `aws eks create-addon`. No `ResourceInUseException`.
+  - After adoption: exactly one add-on, one Pod Identity association whose `ownerArn` is
+    the add-on, and no duplicate role — adoption did not create a shadow resource.
+  - `spec.policies` **is** safe on an adopted role: the CR declared the same managed
+    policy the role already carried, and the attachment survived reconcile untouched.
+    Declaring a policy set that differs from the live one is still untested.
+  - `deletion-policy: retain` verified: deleting the Role CR left the IAM role in place.
+    The `Addon` CR carries no retain, and deleting it removed the add-on from AWS, which
+    is the intended lifecycle.
+  - Side effect to expect: the controller writes `spec.tags` plus its own
+    `services.k8s.aws/*` tags onto the adopted resource. Observed on a previously
+    untagged role, where two controller tags appeared. Since the controller treats
+    `spec.tags` as desired state, expect tags present on the adopted resource but absent
+    from the CR to be dropped.
 - Kubernetes 1.25+ is required by the add-on, which every cluster in this repo exceeds.
 
 ## References
