@@ -3854,7 +3854,27 @@ tasks:
     cmds:
       - |
         SECRET_KEY="{{.HUB_CLUSTER_NAME}}/secrets"
-        USER_PASS=$(aws secretsmanager get-secret-value --secret-id {{.HUB_CLUSTER_NAME}}/keycloak --region {{.AWS_REGION}} --query SecretString --output text | jq -r .user_password)
+        # Read-after-write: <hub>/keycloak is created a few seconds before this task, and
+        # Secrets Manager is eventually consistent, so the first read can answer
+        # ResourceNotFoundException (seen on a production install: exit 254, the whole install
+        # aborted). Retry that one error for up to 2 min; any other error fails at once.
+        KC_ERR=$(mktemp)
+        KC_JSON=""
+        for _i in $(seq 1 24); do
+          if KC_JSON=$(aws secretsmanager get-secret-value --secret-id {{.HUB_CLUSTER_NAME}}/keycloak --region {{.AWS_REGION}} --query SecretString --output text 2>"$KC_ERR"); then
+            break
+          fi
+          KC_JSON=""
+          if ! grep -q ResourceNotFoundException "$KC_ERR"; then cat "$KC_ERR" >&2; rm -f "$KC_ERR"; exit 1; fi
+          if [ "$_i" -lt 24 ]; then sleep 5; fi
+        done
+        if [ -z "$KC_JSON" ]; then
+          cat "$KC_ERR" >&2; rm -f "$KC_ERR"
+          echo "ERROR: {{.HUB_CLUSTER_NAME}}/keycloak still not readable after 2 min." >&2
+          exit 1
+        fi
+        rm -f "$KC_ERR"
+        USER_PASS=$(echo "$KC_JSON" | jq -r .user_password)
         # Merge into the existing secret so a re-run backfills any keys a previous
         # (partial) install left out — and never rotates values live consumers
         # depend on. First run: no secret yet, start from {} and create-then-put.
