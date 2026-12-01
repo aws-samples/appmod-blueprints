@@ -1,4 +1,6 @@
 aws:
+  # Scopes the argo-rollouts DORA queue grant (<prefix>-dora-<cluster>).
+  resourcePrefix: ''
   # EKS OIDC issuer URL (registry: eks_oidc_provider / eks_oidc_issuer). Identities with
   # skipPIA=true get an IRSA trust policy on it; empty keeps the Pod Identity trust.
   oidcIssuer: ''
@@ -540,6 +542,8 @@ identities:
       purpose: argo-rollouts-amp-query
     policy:
       name: ArgoRolloutsAMPQueryPolicy
+      # AMP query for the analysis gate, and (DoraRolloutEvents) sending DORA rollout
+      # events to THIS cluster's queue only (devlake-spoke-queue addon).
       document: |
         {
           "Version": "2012-10-17",
@@ -555,6 +559,15 @@ identities:
                 "aps:DescribeWorkspace"
               ],
               "Resource": "*"
+            },
+            {
+              "Sid": "DoraRolloutEvents",
+              "Effect": "Allow",
+              "Action": [
+                "sqs:SendMessage",
+                "sqs:GetQueueUrl"
+              ],
+              "Resource": "arn:aws:sqs:{{ .Values.aws.region }}:{{ .Values.aws.accountId }}:{{ .Values.aws.resourcePrefix }}-dora-{{ .Values.aws.clusterName }}"
             }
           ]
         }

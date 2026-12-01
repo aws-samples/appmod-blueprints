@@ -20,3 +20,41 @@ dashboard:
     - key: "CriticalAddonsOnly"
       operator: "Exists"
       effect: "NoSchedule"
+
+# DORA deployment tracking (docs/dora-rollout-sqs-design.md): when a Rollout reaches
+# Healthy, or Degraded / aborted, send one event to this spoke's SQS queue. On the hub, the
+# spoke's EventSource and Sensor (devlake-spoke-queue addon) hand it to dora-record-deployment.
+# The per-cluster parts (the awssqs notifier's region and the subscription naming this
+# spoke's queue) are set in the registry (gitops/addons/registry/gitops.yaml). This file is a
+# plain values file, not templated by the ApplicationSet, so the {{ }} below reach the
+# Rollouts notification engine as written.
+notifications:
+  triggers:
+    # oncePer the Rollout revision, not the pod hash: notifications-engine never forgets an
+    # oncePer value, and a rollback brings back an old pod hash (but a new revision).
+    trigger.on-dora-success: |
+      - when: rollout.status.phase == 'Healthy'
+        oncePer: rollout.metadata.annotations['rollout.argoproj.io/revision']
+        send: [dora-event-success]
+    trigger.on-dora-failure: |
+      - when: rollout.status.phase == 'Degraded' || rollout.status.abort == true
+        oncePer: rollout.metadata.annotations['rollout.argoproj.io/revision']
+        send: [dora-event-failure]
+  templates:
+    # The event knows nothing about DevLake; the hub maps it. images lists every container,
+    # so a sidecar listed first does not hide the app image. finishedAt is when the Rollout
+    # reached the state (the Healthy / Progressing condition), not when this was sent.
+    template.dora-event-success: |
+      message: |
+        {{- $at := "" -}}
+        {{- range .rollout.status.conditions -}}{{- if eq .type "Healthy" -}}{{- $at = .lastTransitionTime -}}{{- end -}}{{- end -}}
+        {{- $images := list -}}
+        {{- range .rollout.spec.template.spec.containers -}}{{- $images = append $images .image -}}{{- end -}}
+        {{- dict "result" "SUCCESS" "rollout" .rollout.metadata.name "uid" .rollout.metadata.uid "namespace" .rollout.metadata.namespace "images" $images "revision" (index .rollout.metadata.annotations "rollout.argoproj.io/revision") "podHash" .rollout.status.currentPodHash "finishedAt" (default (dateInZone "2006-01-02T15:04:05Z07:00" (now) "UTC") $at) | toJson -}}
+    template.dora-event-failure: |
+      message: |
+        {{- $at := "" -}}
+        {{- range .rollout.status.conditions -}}{{- if eq .type "Progressing" -}}{{- $at = .lastTransitionTime -}}{{- end -}}{{- end -}}
+        {{- $images := list -}}
+        {{- range .rollout.spec.template.spec.containers -}}{{- $images = append $images .image -}}{{- end -}}
+        {{- dict "result" "FAILURE" "rollout" .rollout.metadata.name "uid" .rollout.metadata.uid "namespace" .rollout.metadata.namespace "images" $images "revision" (index .rollout.metadata.annotations "rollout.argoproj.io/revision") "podHash" .rollout.status.currentPodHash "finishedAt" (default (dateInZone "2006-01-02T15:04:05Z07:00" (now) "UTC") $at) | toJson -}}
