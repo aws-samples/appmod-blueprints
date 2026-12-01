@@ -2801,6 +2801,24 @@ tasks:
             # flow uses (it holds the Identity Center rights; the IDE role holds none). Otherwise
             # (inline install on the IDE) the IDE role, as before.
             ROLE_ARN="${IDC_CONSOLE_ROLE_ARN:-}"
+            # Outside the build (an operator re-running `task idc:configure` on the IDE) the
+            # variable is not set. A stack that has an IdcConsoleRole only lets the Lambda assume
+            # that role, so look it up in the stack before the SharedRole fallback below, which
+            # the Lambda can no longer assume there (AssumeRole AccessDenied).
+            if [ -z "$ROLE_ARN" ]; then
+              STACK=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
+                --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].StackName | [0]" --output text 2>/dev/null) || STACK=""
+              case "$STACK" in ""|None) ;; *)
+                RN=$(aws cloudformation describe-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
+                  --query "StackResources[?ResourceType=='AWS::IAM::Role' && contains(LogicalResourceId,'IdcConsoleRole')].PhysicalResourceId | [0]" \
+                  --output text 2>/dev/null) || RN=""
+                case "$RN" in ""|None) ;; *)
+                  ROLE_ARN=$(aws iam get-role --role-name "$RN" --query 'Role.Arn' --output text 2>/dev/null \
+                    | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                  [ -z "$ROLE_ARN" ] || echo "  console role: IdcConsoleRole of stack $STACK (IDC_CONSOLE_ROLE_ARN not set)"
+                ;; esac
+              ;; esac
+            fi
             [ -n "$ROLE_ARN" ] || ROLE_ARN=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
               --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].Outputs[?OutputKey=='SharedRoleArn'].OutputValue | [0][0]" \
               --output text 2>/dev/null | grep -o 'arn:aws:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""

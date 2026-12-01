@@ -239,6 +239,40 @@ def test_credentials_without_the_build_role_still_use_the_ide_role(tmp_path):
     assert "role/shared" in log.split("payload=")[1]
 
 
+FAKE_AWS_IDC_STACK = r"""#!/bin/sh
+echo "aws $*" >> "$LOG"
+case "$1 $2" in
+  "cloudformation describe-stacks") case "$*" in *SharedRoleArn*) echo arn:aws:iam::000000000000:role/shared;; *StackName*) echo acme-workshop-team-stack;; *) echo None;; esac ;;
+  "cloudformation describe-stack-resources") [ "$FAKE_CONSOLE" = 1 ] && echo acme-workshop-team-stack-ACMEIdcConsoleRole-x || echo None ;;
+  "iam get-role") echo arn:aws:iam::000000000000:role/acme-workshop-team-stack-ACMEIdcConsoleRole-x ;;
+  "lambda list-functions") echo arn:aws:lambda:us-west-2:000000000000:function:kc ;;
+  "lambda invoke") echo '{"ParameterName":"p"}' > "$LAST" ; echo "payload=$*" >> "$LOG" ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.parametrize("console,want", [(True, "ACMEIdcConsoleRole-x"), (False, "role/shared")])
+def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, console, want):
+    """`task idc:configure` re-run on the IDE (no IDC_CONSOLE_ROLE_ARN): a stack with an
+    IdcConsoleRole uses it (the Lambda may assume only that role); an older stack keeps the
+    SharedRole fallback."""
+    (tmp_path / "bin").mkdir()
+    for n, body in (("aws", FAKE_AWS_IDC_STACK), ("curl", '#!/bin/sh\necho "curl $*" >> "$LOG"\n')):
+        (tmp_path / "bin" / n).write_text(body)
+        (tmp_path / "bin" / n).chmod(0o755)
+    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
+    env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
+               LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0")
+    env.pop("IDC_CONSOLE_ROLE_ARN", None)
+    (tmp_path / "log").write_text("")
+    r = subprocess.run(["bash", "-c", block], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = (tmp_path / "log").read_text()
+    assert want in log.split("payload=")[1], log
+    assert ("SharedRoleArn" in log) is (not console)
+
+
 def test_no_lambda_in_the_build_is_an_error_not_an_instance_profile_fallback(tmp_path):
     r, log = _run_cred(tmp_path, False, "arn:aws:iam::000000000000:role/idc-console")
     assert r.returncode == 1, r.stdout + r.stderr
