@@ -253,6 +253,16 @@ def test_eventbus_and_sensor_identity_are_named_for_deployment_tracking(chart):
     assert all(d["metadata"]["labels"]["app.kubernetes.io/part-of"] == "devlake" for d in docs)
 
 
+def test_sensor_may_submit_workflows_and_read_only_its_template(chart):
+    # argo submit reads the referenced WorkflowTemplate, and the trigger lists Workflows after
+    # submitting; both failed with PermissionDenied on a cluster without these rules.
+    docs = [d for d in yaml.safe_load_all(_template(chart)) if d]
+    role = next(d for d in docs if d["kind"] == "Role" and d["metadata"]["name"] == "dora-deployment-sensor")
+    rules = {(tuple(r["resources"]), tuple(r["verbs"]), tuple(r.get("resourceNames", ()))) for r in role["rules"]}
+    assert rules == {(("workflows",), ("create", "list"), ()),
+                     (("workflowtemplates",), ("get",), ("dora-record-deployment",))}
+
+
 def test_dora_can_be_disabled(chart):
     out = _template(chart, "--set", "doraDeploymentTracking.enabled=false")
     assert "dora-record-deployment" not in out and "kind: EventBus" not in out

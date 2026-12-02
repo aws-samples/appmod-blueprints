@@ -1,6 +1,7 @@
 {{- if .Values.doraDeploymentTracking.enabled }}
 # Identity the per-spoke DORA deployment Sensors (devlake-spoke-queue addon) run as. It may only
-# submit Workflows in this namespace; the Workflows run as dora-record-deployment.
+# submit Workflows in this namespace (and read the one template they reference); the Workflows
+# run as dora-record-deployment.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -19,7 +20,15 @@ metadata:
 rules:
   - apiGroups: ["argoproj.io"]
     resources: ["workflows"]
-    verbs: ["create"]
+    # list: after submitting, the trigger looks the new Workflow up; without it the submit
+    # succeeds but the trigger reports failure.
+    verbs: ["create", "list"]
+  # The argoWorkflow trigger submits through `argo submit`, which reads the referenced
+  # WorkflowTemplate first; without this every submit is PermissionDenied.
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtemplates"]
+    resourceNames: ["dora-record-deployment"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
