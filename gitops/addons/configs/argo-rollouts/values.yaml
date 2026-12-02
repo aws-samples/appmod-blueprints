@@ -42,19 +42,17 @@ notifications:
         send: [dora-event-failure]
   templates:
     # The event knows nothing about DevLake; the hub maps it. images lists every container,
-    # so a sidecar listed first does not hide the app image. finishedAt is when the Rollout
-    # reached the state (the Healthy / Progressing condition), not when this was sent.
+    # so a sidecar listed first does not hide the app image. finishedAt is the send time: the
+    # trigger fires in the reconcile that reaches the state, when the Healthy / Progressing
+    # conditions still carry the previous revision's lastTransitionTime (seen on a cluster:
+    # revision 2 went out stamped with revision 1's Healthy time).
     template.dora-event-success: |
       message: |
-        {{- $at := "" -}}
-        {{- range .rollout.status.conditions -}}{{- if eq .type "Healthy" -}}{{- $at = .lastTransitionTime -}}{{- end -}}{{- end -}}
         {{- $images := list -}}
         {{- range .rollout.spec.template.spec.containers -}}{{- $images = append $images .image -}}{{- end -}}
-        {{- dict "result" "SUCCESS" "rollout" .rollout.metadata.name "uid" .rollout.metadata.uid "namespace" .rollout.metadata.namespace "images" $images "revision" (index .rollout.metadata.annotations "rollout.argoproj.io/revision") "podHash" .rollout.status.currentPodHash "finishedAt" (default (dateInZone "2006-01-02T15:04:05Z07:00" (now) "UTC") $at) | toJson -}}
+        {{- dict "result" "SUCCESS" "rollout" .rollout.metadata.name "uid" .rollout.metadata.uid "namespace" .rollout.metadata.namespace "images" $images "revision" (index .rollout.metadata.annotations "rollout.argoproj.io/revision") "podHash" .rollout.status.currentPodHash "finishedAt" (dateInZone "2006-01-02T15:04:05Z07:00" (now) "UTC") | toJson -}}
     template.dora-event-failure: |
       message: |
-        {{- $at := "" -}}
-        {{- range .rollout.status.conditions -}}{{- if eq .type "Progressing" -}}{{- $at = .lastTransitionTime -}}{{- end -}}{{- end -}}
         {{- $images := list -}}
         {{- range .rollout.spec.template.spec.containers -}}{{- $images = append $images .image -}}{{- end -}}
-        {{- dict "result" "FAILURE" "rollout" .rollout.metadata.name "uid" .rollout.metadata.uid "namespace" .rollout.metadata.namespace "images" $images "revision" (index .rollout.metadata.annotations "rollout.argoproj.io/revision") "podHash" .rollout.status.currentPodHash "finishedAt" (default (dateInZone "2006-01-02T15:04:05Z07:00" (now) "UTC") $at) | toJson -}}
+        {{- dict "result" "FAILURE" "rollout" .rollout.metadata.name "uid" .rollout.metadata.uid "namespace" .rollout.metadata.namespace "images" $images "revision" (index .rollout.metadata.annotations "rollout.argoproj.io/revision") "podHash" .rollout.status.currentPodHash "finishedAt" (dateInZone "2006-01-02T15:04:05Z07:00" (now) "UTC") | toJson -}}

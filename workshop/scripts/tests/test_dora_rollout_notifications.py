@@ -135,24 +135,25 @@ def _message(name, ctx, tmp_path):
     return json.loads(tpl(msg, ctx, tmp_path))
 
 
-def test_success_event_is_valid_json_with_the_condition_time(tmp_path):
+NOW_UTC = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+
+
+def test_success_event_is_valid_json(tmp_path):
     ev = _message("template.dora-event-success", rollout([
-        {"type": "Progressing", "lastTransitionTime": "2026-11-30T11:58:00Z"},
         {"type": "Healthy", "lastTransitionTime": "2026-11-30T12:00:00Z"}]), tmp_path)
+    assert re.fullmatch(NOW_UTC, ev.pop("finishedAt"))
     assert ev == {"result": "SUCCESS", "rollout": "rust", "uid": UID, "namespace": "team-rust",
                   "images": ["public.ecr.aws/docker/library/busybox:1.36", APP_IMAGE],
-                  "revision": "3", "podHash": "5d8f6c", "finishedAt": "2026-11-30T12:00:00Z"}
+                  "revision": "3", "podHash": "5d8f6c"}
 
 
-def test_failure_event_takes_the_progressing_condition_time(tmp_path):
-    ev = _message("template.dora-event-failure", rollout([
-        {"type": "Progressing", "reason": "RolloutAborted", "lastTransitionTime": "2026-11-30T12:05:00Z"}]), tmp_path)
-    assert ev["result"] == "FAILURE" and ev["finishedAt"] == "2026-11-30T12:05:00Z"
-
-
-def test_missing_condition_falls_back_to_now_in_utc(tmp_path):
-    ev = _message("template.dora-event-success", rollout([]), tmp_path)
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", ev["finishedAt"]), ev["finishedAt"]
+@pytest.mark.parametrize("name,cond", [("template.dora-event-success", "Healthy"),
+                                       ("template.dora-event-failure", "Progressing")])
+def test_finished_at_is_the_send_time_not_a_stale_condition_time(tmp_path, name, cond):
+    # The trigger fires in the reconcile that reaches the state, before the condition is
+    # updated: on a cluster, revision 2 carried revision 1's Healthy lastTransitionTime.
+    ev = _message(name, rollout([{"type": cond, "lastTransitionTime": "2020-01-01T00:00:00Z"}]), tmp_path)
+    assert re.fullmatch(NOW_UTC, ev["finishedAt"]) and ev["finishedAt"] != "2020-01-01T00:00:00Z"
 
 
 def test_odd_names_are_escaped_not_spliced_into_the_json(tmp_path):
