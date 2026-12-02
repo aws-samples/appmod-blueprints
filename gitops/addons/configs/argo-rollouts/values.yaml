@@ -32,12 +32,16 @@ notifications:
   triggers:
     # oncePer the Rollout revision, not the pod hash: notifications-engine never forgets an
     # oncePer value, and a rollback brings back an old pod hash (but a new revision).
+    # observedGeneration: the trigger is also evaluated right after a spec change, when the
+    # revision is already the new one but the status still describes the previous one (seen on
+    # a cluster: a new revision with a bad image was sent as SUCCESS at the moment of the
+    # update). Success also needs the new ReplicaSet to be the stable one.
     trigger.on-dora-success: |
-      - when: rollout.status.phase == 'Healthy'
+      - when: rollout.status.phase == 'Healthy' && rollout.status.observedGeneration == string(rollout.metadata.generation) && rollout.status.currentPodHash == rollout.status.stableRS
         oncePer: rollout.metadata.annotations['rollout.argoproj.io/revision']
         send: [dora-event-success]
     trigger.on-dora-failure: |
-      - when: rollout.status.phase == 'Degraded' || rollout.status.abort == true
+      - when: rollout.status.observedGeneration == string(rollout.metadata.generation) && (rollout.status.phase == 'Degraded' || rollout.status.abort == true)
         oncePer: rollout.metadata.annotations['rollout.argoproj.io/revision']
         send: [dora-event-failure]
   templates:

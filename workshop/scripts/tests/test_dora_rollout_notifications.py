@@ -130,6 +130,16 @@ def test_triggers_fire_once_per_revision():
     assert "phase == 'Degraded'" in trig["trigger.on-dora-failure"] and "abort == true" in trig["trigger.on-dora-failure"]
 
 
+def test_triggers_ignore_a_status_that_describes_the_previous_spec():
+    # Right after a spec change the revision is new but the status is not: without these
+    # guards a bad image was recorded as SUCCESS on a cluster.
+    trig = notifications()["triggers"]
+    fresh = "rollout.status.observedGeneration == string(rollout.metadata.generation)"
+    for name in ("trigger.on-dora-success", "trigger.on-dora-failure"):
+        assert fresh in yaml.safe_load(trig[name])[0]["when"], name
+    assert "rollout.status.currentPodHash == rollout.status.stableRS" in trig["trigger.on-dora-success"]
+
+
 def _message(name, ctx, tmp_path):
     msg = yaml.safe_load(notifications()["templates"][name])["message"]
     return json.loads(tpl(msg, ctx, tmp_path))
