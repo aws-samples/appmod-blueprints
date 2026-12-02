@@ -4604,7 +4604,7 @@ tasks:
         python3 '{{.ROOT_DIR}}/scripts/sweep-log-deliveries.py' '{{.RESOURCE_PREFIX}}' '{{.AWS_REGION}}' '{{.HUB_CLUSTER_NAME}}' --strict || RC=1
         if BYO_ROLES=$(yq '[.hub.iam.crossplaneProviderRoleArn, (.hub.iam.clusterMgmtRoleArns // {})[]] | .[] | select(. != null and . != "")' "{{.CONFIG_FILE}}" | sed 's|.*/||'); then
           set --
-          for ROLE in {{range $s := list "ec2" "eks" "iam" "ecr" "s3" "dynamodb" "secretsmanager" "rds"}}'{{$.RESOURCE_PREFIX}}-cluster-mgmt-{{$s}}' {{end}} \
+          for ROLE in {{range $s := list "ec2" "eks" "iam" "ecr" "s3" "dynamodb" "secretsmanager" "rds" "sqs"}}'{{$.RESOURCE_PREFIX}}-cluster-mgmt-{{$s}}' {{end}} \
               '{{.HUB_CLUSTER_NAME}}-crossplane-provider' '{{.RESOURCE_PREFIX}}-model-prestage-role' '{{.RESOURCE_PREFIX}}-ray-worker-role'; do
             if printf '%s\n' "$BYO_ROLES" | grep -qxF "$ROLE"; then
               echo "  skip role $ROLE (bring-your-own, hub.iam.*)"
@@ -4687,6 +4687,10 @@ tasks:
             dynamodb) echo "arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess";;
             secretsmanager) echo "arn:aws:iam::aws:policy/SecretsManagerReadWrite";;
             rds) echo "arn:aws:iam::aws:policy/AmazonRDSFullAccess arn:aws:iam::aws:policy/SecretsManagerReadWrite";;
+            # sqs: no AWS managed policy (AmazonSQSFullAccess is account-wide). The inline
+            # sqs-dora-queues policy below allows only the <prefix>-dora-* queues the
+            # devlake-spoke-queue addon creates.
+            sqs) echo "";;
           esac
         }
         # Bring-your-own roles: hub.iam.clusterMgmtRoleArns.<service> = an existing role the
@@ -4695,7 +4699,7 @@ tasks:
         # because the IAMRoleSelectors and the ack-assume-role grant derive it from the prefix.
         byo_arn() { yq ".hub.iam.clusterMgmtRoleArns.$1 // \"\"" "{{.CONFIG_FILE}}" 2>/dev/null || true; }
         BYO_SERVICES=""
-        for service in ec2 eks iam ecr s3 dynamodb secretsmanager rds; do
+        for service in ec2 eks iam ecr s3 dynamodb secretsmanager rds sqs; do
           ARN=$(byo_arn "$service")
           [ -n "$ARN" ] || continue
           if [ "$ARN" != "arn:aws:iam::{{.AWS_ACCOUNT_ID}}:role/{{.RESOURCE_PREFIX}}-cluster-mgmt-${service}" ]; then
@@ -4710,7 +4714,7 @@ tasks:
           echo "  using pre-created role $ARN (hub.iam.clusterMgmtRoleArns.$service)"
         done
         is_byo() { case " $BYO_SERVICES " in *" $1 "*) return 0;; esac; return 1; }
-        # Create all 7 roles in parallel — each is independent
+        # Create all 9 roles in parallel — each is independent
         # Created SERIALLY, not in parallel background subshells. Task runs cmds
         # through its own shell (mvdan.cc/sh), not bash, and there `( ... ) &`
         # cannot be used to fan work out:
@@ -4728,7 +4732,7 @@ tasks:
         # Serial costs a few seconds here and is correct; if this ever needs real
         # parallelism, use a tool that does not depend on shell job control
         # (e.g. `xargs -P`) rather than `&`.
-        for service in ec2 eks iam ecr s3 dynamodb secretsmanager rds; do
+        for service in ec2 eks iam ecr s3 dynamodb secretsmanager rds sqs; do
           is_byo "$service" && continue
           (
             ROLE_NAME="{{.RESOURCE_PREFIX}}-cluster-mgmt-${service}"
@@ -4793,6 +4797,18 @@ tasks:
             "Effect": "Allow",
             "Action": ["kms:CreateGrant","kms:DescribeKey","kms:GenerateDataKey","kms:GenerateDataKeyWithoutPlaintext","kms:Decrypt","kms:Encrypt","kms:ReEncryptFrom","kms:ReEncryptTo","kms:RetireGrant","kms:ListGrants","kms:ListAliases"],
             "Resource": "*"
+          }]
+        }'
+        # Inline policy for the SQS role: only the DORA rollout-event queues, one per spoke
+        # (devlake-spoke-queue addon). Keep in sync with kind-crossplane/Taskfile.yaml and
+        # common/scripts/mgmt-roles-verify.sh.
+        SQS_ROLE="{{.RESOURCE_PREFIX}}-cluster-mgmt-sqs"
+        is_byo sqs || aws iam put-role-policy --role-name "$SQS_ROLE" --policy-name sqs-dora-queues --policy-document '{
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Action": ["sqs:CreateQueue","sqs:DeleteQueue","sqs:GetQueueAttributes","sqs:SetQueueAttributes","sqs:GetQueueUrl","sqs:TagQueue","sqs:UntagQueue","sqs:ListQueueTags"],
+            "Resource": "arn:aws:sqs:*:{{.AWS_ACCOUNT_ID}}:{{.RESOURCE_PREFIX}}-dora-*"
           }]
         }'
         # Allow ACK capability role to assume cluster-mgmt roles. The capability exists only

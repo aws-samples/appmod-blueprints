@@ -62,6 +62,8 @@ GONE_CODES = frozenset({
     "NoSuchDistribution",
     "DBInstanceNotFound",
     "WorkspaceNotFound",
+    "AWS.SimpleQueueService.NonExistentQueue",  # SQS, query protocol
+    "QueueDoesNotExist",                        # SQS, JSON protocol
 })
 # NOTE: the generic "InvalidParameterValue" is deliberately NOT in GONE_CODES.
 # EC2 uses it both for genuine already-gone deletes ("... does not exist") AND for

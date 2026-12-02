@@ -1,0 +1,291 @@
+# DevlakeSpokeQueue: DORA deployment tracking for ONE spoke cluster, on the hub.
+#
+# The spoke's Argo Rollouts controller sends a rollout event (Healthy / Degraded) to this
+# spoke's SQS queue. On the hub, this spoke's EventSource reads the queue and its Sensor
+# submits the shared dora-record-deployment WorkflowTemplate (devlake chart) with the event
+# and this spoke's DevLake environment. See docs/dora-rollout-sqs-design.md.
+#
+# One instance per spoke, rendered into the devlake namespace by the devlake-spoke-queue
+# addon (destinationHub) from the spoke's cluster secret.
+#
+# Region: the queue lives in the SPOKE's region (spec.region), so the spoke sends to a
+# queue in its own region and the hub's EventSource polls it there.
+#
+# Teardown ordering: every ACK resource depends on its IAMRoleSelector (peeks/depends-on),
+# so kro creates the selector first (the managed ACK capability caches "no role selected"
+# and never re-evaluates it) and deletes it last, after the Queue, Role and
+# PodIdentityAssociation are gone. A Queue whose selector went first would be stuck.
+#
+# Ships on its own (kro-devlake-spoke-queue-rgd-hub), not with the shared kro-manifests
+# apps: it references sqs.services.k8s.aws, and an RGD over a missing kind stays
+# Ready=False and stalls the shared wave chain (the amp-incident precedent).
+apiVersion: kro.run/v1alpha1
+kind: ResourceGraphDefinition
+metadata:
+  name: devlakespokequeue.kro.run
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+    argocd.argoproj.io/sync-options: Replace=false
+spec:
+  schema:
+    apiVersion: v1alpha1
+    kind: DevlakeSpokeQueue
+    spec:
+      # The spoke cluster's name (customer-supplied; never derived from the prefix).
+      clusterName: string
+      # Namespaces account-scoped names (the queue, IAM role and policy) per install.
+      resourcePrefix: string
+      # The spoke's region: the queue is created there.
+      region: string
+      accountId: string
+      # The hub cluster: the consumer's pod identity association is created there.
+      hubClusterName: string
+      # The DevLake environment of this spoke's deployments (DEVELOPMENT, PRODUCTION...).
+      environment: string
+    status:
+      queueURL: ${queue.status.?queueURL}
+      queueARN: ${queue.status.?ackResourceMetadata.?arn}
+  resources:
+    # ── IAMRoleSelectors: route this instance's ACK resources to the cluster-mgmt roles ──
+    # Cluster-scoped and per instance (resourceLabelSelector on kro's instance label), so the
+    # instances for different spokes never claim each other's resources.
+    - id: selectorSqs
+      template:
+        apiVersion: services.k8s.aws/v1alpha1
+        kind: IAMRoleSelector
+        metadata:
+          name: ${schema.metadata.namespace}-${schema.metadata.name}-sqs
+          labels:
+            app.kubernetes.io/part-of: devlake
+        spec:
+          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-sqs
+          namespaceSelector:
+            names:
+              - ${schema.metadata.namespace}
+          resourceTypeSelector:
+            - group: sqs.services.k8s.aws
+              kind: ""
+              version: ""
+          resourceLabelSelector:
+            matchLabels:
+              kro.run/instance-name: ${schema.metadata.name}
+
+    - id: selectorIam
+      template:
+        apiVersion: services.k8s.aws/v1alpha1
+        kind: IAMRoleSelector
+        metadata:
+          name: ${schema.metadata.namespace}-${schema.metadata.name}-iam
+          labels:
+            app.kubernetes.io/part-of: devlake
+        spec:
+          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-iam
+          namespaceSelector:
+            names:
+              - ${schema.metadata.namespace}
+          resourceTypeSelector:
+            - group: iam.services.k8s.aws
+              kind: ""
+              version: ""
+          resourceLabelSelector:
+            matchLabels:
+              kro.run/instance-name: ${schema.metadata.name}
+
+    - id: selectorEks
+      template:
+        apiVersion: services.k8s.aws/v1alpha1
+        kind: IAMRoleSelector
+        metadata:
+          name: ${schema.metadata.namespace}-${schema.metadata.name}-eks
+          labels:
+            app.kubernetes.io/part-of: devlake
+        spec:
+          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-eks
+          namespaceSelector:
+            names:
+              - ${schema.metadata.namespace}
+          resourceTypeSelector:
+            - group: eks.services.k8s.aws
+              kind: ""
+              version: ""
+          resourceLabelSelector:
+            matchLabels:
+              kro.run/instance-name: ${schema.metadata.name}
+
+    # ── The spoke's queue ──────────────────────────────────────────────────────────
+    # Standard queue: at-least-once and unordered, which is fine because each record's id
+    # is deterministic (a duplicate updates the same DevLake row) and carries its own
+    # timestamps. 4-day retention holds events while the hub or DevLake is down. The
+    # policy refuses any request not made over TLS. Tagged platform.gitops.io/prefix so the
+    # teardown sweep's final net can find and delete it if it is ever stranded.
+    - id: queue
+      readyWhen:
+        - ${queue.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
+      template:
+        apiVersion: sqs.services.k8s.aws/v1alpha1
+        kind: Queue
+        metadata:
+          name: ${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}
+          labels:
+            app.kubernetes.io/part-of: devlake
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            # Keep the IAMRoleSelector (ACK's role for this resource) until this is deleted.
+            peeks/depends-on: ${selectorSqs.metadata.name}
+        spec:
+          queueName: ${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}
+          receiveMessageWaitTimeSeconds: "20"
+          messageRetentionPeriod: "345600"
+          sqsManagedSSEEnabled: "true"
+          policy: >-
+            {"Version":"2012-10-17","Statement":[{"Sid":"DenyInsecureTransport","Effect":"Deny","Principal":"*","Action":"sqs:*","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}
+          tags:
+            platform.gitops.io/prefix: ${schema.spec.resourcePrefix}
+            platform.gitops.io/cluster: ${schema.spec.clusterName}
+            app.kubernetes.io/part-of: devlake
+
+    # ── The consumer's identity: read and delete messages on this queue only ────────────
+    - id: consumerPolicy
+      readyWhen:
+        - ${consumerPolicy.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
+      template:
+        apiVersion: iam.services.k8s.aws/v1alpha1
+        kind: Policy
+        metadata:
+          name: ${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}-consumer
+          labels:
+            app.kubernetes.io/part-of: devlake
+          annotations:
+            peeks/depends-on: ${selectorIam.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}-consumer
+          description: Reads the DORA rollout-event queue of spoke ${schema.spec.clusterName}
+          path: '/'
+          policyDocument: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sqs:ReceiveMessage","sqs:DeleteMessage","sqs:GetQueueUrl","sqs:GetQueueAttributes"],"Resource":"${queue.status.ackResourceMetadata.arn}"}]}
+
+    - id: consumerRole
+      readyWhen:
+        - ${consumerRole.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
+      template:
+        apiVersion: iam.services.k8s.aws/v1alpha1
+        kind: Role
+        metadata:
+          name: ${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}-consumer
+          labels:
+            app.kubernetes.io/part-of: devlake
+          annotations:
+            peeks/depends-on: ${selectorIam.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}-consumer
+          description: EKS Pod Identity role of the DORA EventSource for spoke ${schema.spec.clusterName}
+          path: '/'
+          policies:
+            - ${consumerPolicy.status.ackResourceMetadata.arn}
+          assumeRolePolicyDocument: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"pods.eks.amazonaws.com"},"Action":["sts:AssumeRole","sts:TagSession"]}]}
+
+    - id: consumerServiceAccount
+      template:
+        apiVersion: v1
+        kind: ServiceAccount
+        metadata:
+          name: dora-deployments-${schema.spec.clusterName}
+          labels:
+            app.kubernetes.io/part-of: devlake
+
+    - id: consumerPodIdentity
+      readyWhen:
+        - ${consumerPodIdentity.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
+      template:
+        apiVersion: eks.services.k8s.aws/v1alpha1
+        kind: PodIdentityAssociation
+        metadata:
+          name: dora-deployments-${schema.spec.clusterName}
+          labels:
+            app.kubernetes.io/part-of: devlake
+          annotations:
+            services.k8s.aws/adoption-policy: adopt-or-create
+            peeks/depends-on: ${selectorEks.metadata.name}
+        spec:
+          clusterName: ${schema.spec.hubClusterName}
+          roleARN: ${consumerRole.status.ackResourceMetadata.arn}
+          serviceAccount: ${consumerServiceAccount.metadata.name}
+          namespace: ${schema.metadata.namespace}
+          tags:
+            Component: dora-deployment-tracking
+            ManagedBy: kro
+
+    # ── Events: queue -> EventSource -> dora-deployment-events bus -> Sensor -> workflow ──
+    # The SQS source uses the default AWS credential chain, so the pod gets the consumer
+    # role through EKS Pod Identity (Argo Events v1.9 uses aws-sdk-go v1.47.11+).
+    - id: eventsource
+      template:
+        apiVersion: argoproj.io/v1alpha1
+        kind: EventSource
+        metadata:
+          name: dora-deployments-${schema.spec.clusterName}
+          labels:
+            app.kubernetes.io/part-of: devlake
+          annotations:
+            # Start polling only once the queue and the pod identity association exist.
+            dora.platform/queue-arn: ${queue.status.ackResourceMetadata.arn}
+            dora.platform/pod-identity: ${consumerPodIdentity.metadata.name}
+        spec:
+          eventBusName: dora-deployment-events
+          template:
+            serviceAccountName: ${consumerServiceAccount.metadata.name}
+          sqs:
+            rollout:
+              region: ${schema.spec.region}
+              queue: ${queue.spec.queueName}
+              waitTimeSeconds: 20
+              jsonBody: true
+
+    - id: sensor
+      template:
+        apiVersion: argoproj.io/v1alpha1
+        kind: Sensor
+        metadata:
+          name: dora-deployments-${schema.spec.clusterName}
+          labels:
+            app.kubernetes.io/part-of: devlake
+        spec:
+          eventBusName: dora-deployment-events
+          template:
+            # From the devlake chart: may only create Workflows in this namespace.
+            serviceAccountName: dora-deployment-sensor
+          dependencies:
+            - name: rollout
+              eventSourceName: ${eventsource.metadata.name}
+              eventName: rollout
+          triggers:
+            - template:
+                name: record-deployment
+                conditions: rollout
+                argoWorkflow:
+                  operation: submit
+                  source:
+                    resource:
+                      apiVersion: argoproj.io/v1alpha1
+                      kind: Workflow
+                      metadata:
+                        generateName: dora-record-deployment-
+                        namespace: ${schema.metadata.namespace}
+                        labels:
+                          app.kubernetes.io/part-of: devlake
+                          dora.platform/spoke: ${schema.spec.clusterName}
+                      spec:
+                        workflowTemplateRef:
+                          name: dora-record-deployment
+                        arguments:
+                          parameters:
+                            - name: body
+                              value: 'replaced by the event body'
+                            - name: environment
+                              value: ${schema.spec.environment}
+                  parameters:
+                    - src:
+                        dependencyName: rollout
+                        dataKey: body
+                      dest: spec.arguments.parameters.0.value

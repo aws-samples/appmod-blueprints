@@ -20,3 +20,43 @@ dashboard:
     - key: "CriticalAddonsOnly"
       operator: "Exists"
       effect: "NoSchedule"
+
+# DORA deployment tracking (docs/dora-rollout-sqs-design.md): when a Rollout reaches
+# Healthy, or Degraded / aborted, send one event to this spoke's SQS queue. On the hub, the
+# spoke's EventSource and Sensor (devlake-spoke-queue addon) hand it to dora-record-deployment.
+# The per-cluster parts (the awssqs notifier's region and the subscription naming this
+# spoke's queue) are set in the registry (gitops/addons/registry/gitops.yaml). This file is a
+# plain values file, not templated by the ApplicationSet, so the {{ }} below reach the
+# Rollouts notification engine as written.
+notifications:
+  triggers:
+    # oncePer the Rollout revision, not the pod hash: notifications-engine never forgets an
+    # oncePer value, and a rollback brings back an old pod hash (but a new revision).
+    # observedGeneration: the trigger is also evaluated right after a spec change, when the
+    # revision is already the new one but the status still describes the previous one (seen on
+    # a cluster: a new revision with a bad image was sent as SUCCESS at the moment of the
+    # update). Success also needs the new ReplicaSet to be the stable one.
+    trigger.on-dora-success: |
+      - when: rollout.status.phase == 'Healthy' && rollout.status.observedGeneration == string(rollout.metadata.generation) && rollout.status.currentPodHash == rollout.status.stableRS
+        oncePer: rollout.metadata.annotations['rollout.argoproj.io/revision']
+        send: [dora-event-success]
+    trigger.on-dora-failure: |
+      - when: rollout.status.observedGeneration == string(rollout.metadata.generation) && (rollout.status.phase == 'Degraded' || rollout.status.abort == true)
+        oncePer: rollout.metadata.annotations['rollout.argoproj.io/revision']
+        send: [dora-event-failure]
+  templates:
+    # The event knows nothing about DevLake; the hub maps it. images lists every container,
+    # so a sidecar listed first does not hide the app image. finishedAt is the send time: the
+    # trigger fires in the reconcile that reaches the state, when the Healthy / Progressing
+    # conditions still carry the previous revision's lastTransitionTime (seen on a cluster:
+    # revision 2 went out stamped with revision 1's Healthy time).
+    template.dora-event-success: |
+      message: |
+        {{- $images := list -}}
+        {{- range .rollout.spec.template.spec.containers -}}{{- $images = append $images .image -}}{{- end -}}
+        {{- dict "result" "SUCCESS" "rollout" .rollout.metadata.name "uid" .rollout.metadata.uid "namespace" .rollout.metadata.namespace "images" $images "revision" (index .rollout.metadata.annotations "rollout.argoproj.io/revision") "podHash" .rollout.status.currentPodHash "finishedAt" (dateInZone "2006-01-02T15:04:05Z07:00" (now) "UTC") | toJson -}}
+    template.dora-event-failure: |
+      message: |
+        {{- $images := list -}}
+        {{- range .rollout.spec.template.spec.containers -}}{{- $images = append $images .image -}}{{- end -}}
+        {{- dict "result" "FAILURE" "rollout" .rollout.metadata.name "uid" .rollout.metadata.uid "namespace" .rollout.metadata.namespace "images" $images "revision" (index .rollout.metadata.annotations "rollout.argoproj.io/revision") "podHash" .rollout.status.currentPodHash "finishedAt" (dateInZone "2006-01-02T15:04:05Z07:00" (now) "UTC") | toJson -}}
