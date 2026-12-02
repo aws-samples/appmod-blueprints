@@ -101,6 +101,26 @@ pod IP **is** the node IP and the scrape target resolves to `<nodeIP>:9109`. A
 node's own interfaces, so gate it with a security group or NetworkPolicy admitting only
 the scraper.
 
+**Prerequisite this repo does not meet yet.** The scrape job exists, but on a `kro-ack`
+cluster nothing scrapes it: `observability-aws/templates/prometheus-scraper.yaml` renders
+only `if .Values.scraper.enabled and .Values.scraper.clusterArn`, and the registry feeds
+`clusterArn` from the `aws_cluster_arn` annotation — which the `EksCluster` resource group
+never stamps. `enable_observability_aws` is likewise set by no cluster provider. So
+enabling this add-on's OpenMetrics endpoint today yields metrics that no collector reads,
+and enabling `observability_aws` alone yields an AMP workspace with no Scraper. Closing
+that gap (stamping `aws_cluster_arn` in the resource group) is platform work outside this
+chart's scope, and it is the real blocker for a Grafana-based module.
+
+For reference, the metric surface the agent emits (read from `publisher_amp.rs` in
+`aws/network-flow-monitor-agent`; the scrape endpoint's formatter lives in a separate
+module and its names are not confirmed here): `nfm_bytes_received`,
+`nfm_bytes_delivered`, `nfm_segments_received`, `nfm_segments_delivered`,
+`nfm_retrans_syn`, `nfm_retrans_est`, `nfm_rtos_syn`, `nfm_rtos_est`,
+`nfm_sockets_established`, `nfm_sockets_completed`. Labels carry `protocol`, the address
+and port pairs, `instance_id`, `k8s_cluster`, `k8s_node`, and — the part VPC Flow Logs
+cannot give — `local_pod` / `local_namespace` / `local_service` and their `remote_*`
+counterparts. There is no RTT metric: the signal is retransmissions and RTOs.
+
 This does not make the add-on CloudWatch-free. The agent publishes to the Network Flow
 Monitor ingestion endpoint regardless — no schema knob disables publishing — so the IAM
 role and its publish policy stay required. `env.CUSTOM_INGESTION_ENDPOINT` exists and
