@@ -277,3 +277,126 @@ RGD compiles to `Active`/`GraphAccepted`.
 | `fleetRepoUrl` | `overlay_repo_url`, else `fleetRepoURL` if ≠ `addonsRepoURL` | **derived** by the registry entry (same resolution as `gitops/bootstrap/addons.yaml` `$overlay`); the chart strips scheme+host and `.git` to get the MR project. Empty ⇒ bridge dup-check off (fail-open) |
 | `forge` | — | optional override of the derived forge: `""`/`auto` (default), `gitlab`, `none` |
 | `gitlabMrProject` | — | **deprecated** explicit MR-project override; wins over `fleetRepoUrl` when set |
+
+## AWS read access and Ops skills (optional, both OFF by default)
+
+Two independent options let the agent run AI/ML operational reviews of an AWS account. Neither
+changes a default install: the render is identical except for an empty `OPTIONAL_SKILLS` env on
+`skills-mcp`.
+
+| Value | Default | What it does |
+|---|---|---|
+| `opsSkills.enabled` | `[]` | Serves the named skills from the skills-mcp image and lists them in the agent's system message. Names: `bedrock-operation-review`, `bedrock-adoption-readiness`, `agentcore-ops-review`, `agentcore-observability-setup`, `sagemaker-ai-ops-review`, `aiml-access-diagnostics`. |
+| `awsApiMcp.enabled` | `false` | Adds the `aws-api-mcp` component (one tool, `call_aws`) and its IAM role. Needs `images.awsApiMcp.tag` (no default: nothing is published). |
+| `awsApiMcp.extraReadActions` | `[]` | Extra `service:List*/Get*/Describe*` actions for the role. Anything else fails the render. |
+
+Enable the tool and the skills together: the skills read AWS state through the tool. Without the
+tool the agent uses them as a method and asks the user to run the CLI commands.
+
+```yaml
+# overlays/clusters/<cluster>/aiops-agent/values.yaml
+awsApiMcp:
+  enabled: true
+images:
+  awsApiMcp: { tag: "<your tag>" }      # built from src/aws-api-mcp
+opsSkills:
+  enabled: [bedrock-operation-review, agentcore-ops-review, sagemaker-ai-ops-review]
+```
+
+### Where the skills come from
+
+Six skills of [aws/tools-for-devops-agent](https://github.com/aws/tools-for-devops-agent), vendored
+at a pinned commit under `ops-skills/` with its Apache-2.0 `LICENSE` and `NOTICE`. **They are
+sample code**: test them outside production. `ops-skills/UPSTREAM.md` lists the exact edits (two
+tool names renamed) and what was checked. `ops-skills/sync.sh` re-vendors them; the large
+`aws-eks-operations-review` (about 5 MB) is not included. The skills are baked in the image at
+`/payload/skills-optional`, so **the skills-mcp image must be rebuilt** (`skills-overlay/Dockerfile`)
+from this repo before `opsSkills.enabled` has any effect. `list_skills` reads descriptions with a
+YAML parser, so folded (`>`) and multi-line descriptions are no longer cut to `>` or to their first line.
+
+### The `aws-api-mcp` tool and its role
+
+* The awslabs [AWS API MCP server](https://github.com/awslabs/mcp/tree/main/src/aws-api-mcp-server),
+  pinned in `src/aws-api-mcp/Dockerfile` (1.6.1), with `READ_OPERATIONS_ONLY=true`, telemetry off, no
+  local file access. Only `call_aws` is let through the gateway, and only the agent's
+  ServiceAccount may call it (a `Require` policy on `jwt.sub` on the HTTPRoute: the gateway's own
+  rule accepts any authenticated caller). The image installs with `src/aws-api-mcp/constraints.txt`,
+  which pins the transitive dependencies.
+* **Version and advisories.** The package has four published advisories (CVE-2026-16584 fixed in
+  1.3.47, CVE-2026-125271 fixed in 1.5.1, CVE-2026-115413 fixed in 1.6.0, CVE-2026-4270 fixed in
+  1.3.9, read on the repository's security advisories on 2026-12-03). 1.6.1 is above all of them.
+  CVE-2026-16584 is the one where the read-only policy check was skipped when its data failed to
+  load at startup. Re-check the advisories before changing the pin.
+* **IAM** (ACK `iam` Role + `eks` PodIdentityAssociation through the existing IAMRoleSelectors, no
+  Crossplane): `files/aws-api/read-actions.yaml` lists the allowed actions (List/Get/Describe on
+  Bedrock, AgentCore, SageMaker, CloudWatch, Service Quotas and the few services the skills read:
+  IAM policies, Organizations policies, VPC endpoints, CloudTrail selectors, Health, Cost
+  Explorer). The role carries an explicit Deny (`files/aws-api/deny-actions.yaml`) on model and
+  endpoint invocation, secrets and parameters, S3 objects, KMS decrypt, CloudWatch Logs content
+  and the Get* calls that return credentials or data (registry login credentials, Redshift
+  credentials, Glue connections, DynamoDB items, Kinesis records, EC2 password data and console
+  output, CodeCommit files, STS session credentials). Tests fail if an action outside
+  List/Get/Describe appears. `extraReadActions` checks only the verb shape, not the content of what
+  an action returns.
+* The trust policy is limited to the install's account and hub cluster (`aws:SourceAccount`,
+  `aws:SourceArn`).
+* **`eks get-token`**: the upstream server treats it as read-only, so `call_aws` can mint a
+  short-lived EKS bearer credential for this role. That is harmless while the role has no EKS
+  access entry. Never add an access entry for this role.
+* The role is created in the hub account and region of the install. For other accounts, deploy a
+  second instance or extend the role yourself: this chart does not assume a role in other accounts.
+
+### What the role does not allow
+
+Left out on purpose because the response can carry data: `bedrock-agentcore:GetAgentRuntime`
+(environment variables), `bedrock:GetAgent`, `GetAgentVersion`, `GetPrompt` (instructions and
+prompt text), `bedrock-agentcore:ListMemoryRecords` (memory content), CloudWatch Logs content,
+Lambda/ECS configuration, the SageMaker descriptions that return container environment,
+hyperparameters or pipeline definitions (`DescribeTrainingJob`, `DescribePipeline`,
+`DescribeInferenceRecommendationsJob`, `DescribeProject`; the SageMaker review then reports the
+affected check as a visibility limit), and the read-like `iam:SimulatePrincipalPolicy` and
+`cloudtrail:LookupEvents`. The skills then report a visibility limit for the affected check
+(runtime status details, agent configuration, memory record counts, "logs arriving",
+host-side configuration). Add `GetAgentRuntime` and similar through `awsApiMcp.extraReadActions`
+only after deciding that the output may reach the model.
+
+### Risks
+
+* **Read access is not harmless.** Allowed calls still return IAM and Organizations policy
+  documents, bucket and key policies, SageMaker `DescribeModel` and `DescribeInferenceComponent`
+  results (the container `Environment` map can hold secrets; the VpcConfig check needs them),
+  alarm and quota data, and account structure. All of it goes to the model and can show in chat.
+  The agent is told to summarise and not paste it. Where model environments may hold secrets,
+  leave `sagemaker-ai-ops-review` out of `opsSkills.enabled`.
+* **The server is `no-auth` on a ClusterIP**: the callers are limited by the `Require` policy on the
+  agent's ServiceAccount subject (a caller with any other valid identity is refused), the tool by
+  the gateway allow-list, and the network path by the NetworkPolicy (ingress from
+  `agentgateway-system` only; the gateway runs there, so it does not narrow the callers by itself).
+  A CNI that does not enforce NetworkPolicy removes that layer. The `jwt.sub` policy needs the
+  agent to present its own ServiceAccount identity (OAP default `propagateCallerToken: "false"`);
+  if it does not, `call_aws` is refused (fail closed). Check it on a live hub before relying on it.
+* `READ_OPERATIONS_ONLY` is a filter inside the server (and one of its advisories was a bypass).
+  The role is the real boundary.
+* The skills come from another product and were written for its tools and guardrails. The system
+  message says the DevOps Agent statements do not apply; treat results as advisory and review them
+  before acting.
+* `suggest_aws_commands` is not exposed because it sends the query text to an AWS-hosted
+  endpoint outside the cluster.
+
+### Upgrade note
+
+The default render adds an empty `OPTIONAL_SKILLS` env to `skills-mcp`, so an existing install
+rolls that pod once. Nothing else changes while both options stay off. The two options are
+independent: `opsSkills` (skills-mcp parser and optional skills) and `awsApiMcp` (the tool and its
+role) can be reviewed and enabled separately.
+
+### Not verified here
+
+The image was built locally only (not published), and nothing ran on a cluster. Open points: whether the hub's
+`<prefix>-cluster-mgmt-iam` role allows ACK to create `<prefix>-aws-api-mcp-role` (the incident
+bridge role follows the same naming); which `Host` header agentgateway sends to the Service (the
+server checks it against `AWS_API_MCP_ALLOWED_HOSTS`, set to the Service names); and the OAP
+`/ready` behaviour with one more MCP server in `mcpServers`; whether the agent presents its own
+ServiceAccount identity to the gateway (needed by the `jwt.sub` policy); and whether the
+`aws:SourceArn` trust condition matches what the Pod Identity service sends (the other roles of this
+chart do not use it; an error there fails closed, the pod gets no credentials).

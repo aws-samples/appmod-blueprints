@@ -1,0 +1,45 @@
+# Explicit Deny in the same role: defence in depth for the day someone widens the Allow list.
+# Reading data, secrets or log content, and invoking models or endpoints, is never needed by
+# the ops skills. An explicit Deny wins over any Allow, including awsApiMcp.extraReadActions.
+- bedrock-agentcore:InvokeAgentRuntime
+- bedrock-agentcore:ListMemoryRecords
+- bedrock-agentcore:RetrieveMemoryRecords
+- bedrock:InvokeModel
+- bedrock:InvokeModelWithResponseStream
+- bedrock:Converse
+- bedrock:ConverseStream
+- bedrock:GetAgent
+- bedrock:GetAgentVersion
+- bedrock:GetPrompt
+- sagemaker:InvokeEndpoint
+- sagemaker:InvokeEndpointAsync
+- sagemaker:InvokeEndpointWithResponseStream
+- logs:GetLogEvents
+- logs:FilterLogEvents
+- logs:GetLogRecord
+- logs:StartQuery
+- logs:GetQueryResults
+- secretsmanager:GetSecretValue
+- ssm:GetParameter*
+- s3:GetObject*
+- kms:Decrypt
+- lambda:GetFunction
+- lambda:GetFunctionConfiguration
+- ecs:DescribeTaskDefinition
+# Get* calls that return credentials, secrets or data. Not needed by the ops skills. Denied so
+# that awsApiMcp.extraReadActions (which only checks the List/Get/Describe verb shape) cannot
+# open them by mistake.
+- ecr:GetAuthorizationToken
+- codeartifact:GetAuthorizationToken
+- redshift:GetClusterCredentials*
+- glue:GetConnection*
+- dynamodb:GetItem
+- dynamodb:BatchGetItem
+- kinesis:GetRecords
+- ec2:GetPasswordData
+- ec2:GetConsoleOutput
+- ec2:GetConsoleScreenshot
+- codecommit:GetFile
+- codecommit:GetBlob
+- sts:GetFederationToken
+- sts:GetSessionToken

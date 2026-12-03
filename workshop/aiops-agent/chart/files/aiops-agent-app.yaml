@@ -29,6 +29,10 @@ spec:
   - name: skills-mcp
     properties:
       description: PEEKS + APEX skills and steering as MCP tools
+      # Optional baked-in skills the server may serve (chart value opsSkills.enabled; "" = none).
+      env:
+      - name: OPTIONAL_SKILLS
+        value: "REPLACE_OPTIONAL_SKILLS"
       image: REPLACE_REG_SKILLS_MCP/skills-mcp:REPLACE_TAG_SKILLS_MCP
       port: 8000
       registerWithGateway: true
@@ -75,6 +79,7 @@ spec:
     - aiops-agent-memory
     - skills-mcp
     - eks-read-mcp
+REPLACE_AWS_API_AGENT_DEPENDS
 REPLACE_FORGE_AGENT_DEPENDS
 REPLACE_ARGOCD_STATUS_AGENT_DEPENDS
     inputs:
@@ -89,6 +94,7 @@ REPLACE_ARGOCD_STATUS_AGENT_DEPENDS
       mcpServers:
       - name: skills-mcp
       - name: eks-read-mcp
+REPLACE_AWS_API_MCP_SERVERS
 REPLACE_FORGE_MCP_SERVERS
 REPLACE_ARGOCD_STATUS_MCP_SERVERS
       modelConfig:
@@ -155,7 +161,7 @@ REPLACE_ARGOCD_STATUS_MCP_SERVERS
         \ narrows server-side, through `label_selector` / `field_selector` (metadata fields; `status.*` is\
         \ rejected for custom resources), and it returns names/labels/annotations only, no status. Each\
         \ eks-read call runs in its own short-lived server process, so issue at most 4 eks-read calls in\
-        \ parallel in one turn; more at once can exhaust its memory and fail every call in the batch.REPLACE_FORGE_PROMPT_TOOL_NOTESREPLACE_ARGOCD_STATUS_PROMPT_TOOL_NOTES\n\n\n\
+        \ parallel in one turn; more at once can exhaust its memory and fail every call in the batch.REPLACE_FORGE_PROMPT_TOOL_NOTESREPLACE_ARGOCD_STATUS_PROMPT_TOOL_NOTESREPLACE_OPS_PROMPT_NOTES\n\n\n\
         # Skills index (pull the full method with skills.get_skill(<name>))\n- **eks-best-practices**\
         \ — Advisory guidance for Amazon EKS architecture and configuration decisions — compute strategy,\
         \ networking, security, reliability, cost, autoscaling, observability, multi-tenancy, and upgrade\
@@ -178,7 +184,7 @@ REPLACE_ARGOCD_STATUS_MCP_SERVERS
         \ Use when a Kro instance is stuck IN_PROGRESS, ACK resourc\n- **troubleshoot-platform** — Systematic\
         \ troubleshooting for the PEEKS workshop platform — EKS clusters, Terraform state, ingress, load\
         \ balancers, MCP tool failures, YAML validation. Use when something is broken, not deploying,\
-        \ or\n\n# PEEKS platform knowledge (distilled — full text via skills.get_steering(<name>))\n-\
+        \ orREPLACE_OPS_SKILLS_INDEX\n\n# PEEKS platform knowledge (distilled — full text via skills.get_steering(<name>))\n-\
         \ **Application Development Guidelines** (`application-development`): Each application in /applications\
         \ follows a consistent structure:\n- **AWS Environment Variables** (`aws-env-best-practices`):\
         \ Enforces environment variable usage for all AWS operations to prevent hardcoded values and ensure\
@@ -462,6 +468,7 @@ REPLACE_ARGOCD_STATUS_MCP_SERVERS
                   matchExpressions:
                   - 'mcp.tool.name in ["list_k8s_resources", "list_api_versions", "manage_k8s_resource", "get_pod_logs", "get_k8s_events", "get_cloudwatch_logs", "get_cloudwatch_metrics", "get_eks_metrics_guidance", "get_eks_insights", "get_eks_vpc_config", "get_policies_for_role", "search_eks_troubleshoot_guide"]'
 REPLACE_ARGOCD_STATUS_COMPONENT
+REPLACE_AWS_API_COMPONENT
 REPLACE_FORGE_WRITE_COMPONENT
   - name: chat-ui
     type: k8s-objects
