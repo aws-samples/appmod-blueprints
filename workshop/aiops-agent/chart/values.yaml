@@ -32,6 +32,10 @@ images:
   # v1 = PR #1243 head b241c904: one call for the fleet question, rows with destination
   # namespace, 50-row cap. Published to public.ecr.aws/seb-demo/argocd-status-mcp:v1.
   argocdStatusMcp: { registry: "", tag: "v1" }
+  # aws-api-mcp (src/aws-api-mcp): read-only AWS API tool, rendered ONLY when awsApiMcp.enabled
+  # is true. No default tag: nothing is published yet. Build src/aws-api-mcp, push it to your
+  # registry, then set the tag here (and registry if it differs from imageRegistry).
+  awsApiMcp:       { registry: "", tag: "" }
 
 # Per-deployment values — NOT hardcoded: injected from cluster-secret annotations by the
 # registry entry (the fleet-secret/ESO stamps resource_prefix, aws_account_id, aws_region,
@@ -76,3 +80,22 @@ gitlabMrProject: ""
 # default (bitnami/kubectl:latest); set it where Docker Hub is not reachable from the hub.
 crdWait:
   image: ""
+
+# Ops skills (optional, OFF by default): AI/ML operational-review skills vendored from the
+# Apache-2.0 sample repo aws/tools-for-devops-agent (workshop/aiops-agent/ops-skills). They are
+# baked in the skills-mcp image but served only when listed here. Allowed names:
+#   bedrock-operation-review, bedrock-adoption-readiness, agentcore-ops-review,
+#   agentcore-observability-setup, sagemaker-ai-ops-review, aiml-access-diagnostics
+# Needs a skills-mcp image built from this repo at or after the change that added them.
+# The skills read AWS state through the aws-api tool below; without it they only guide.
+opsSkills:
+  enabled: []
+
+# Optional read-only AWS API access for the agent (OFF by default). Adds the aws-api-mcp
+# component (one tool, call_aws) and its IAM role (ACK iam Role + eks PodIdentityAssociation).
+# Requires images.awsApiMcp.tag. The render fails when enabled without it.
+awsApiMcp:
+  enabled: false
+  # Extra IAM actions for the role, List*/Get*/Describe* only (anything else fails the render),
+  # e.g. ["bedrock-agentcore:GetAgentRuntime"]. The explicit Deny list still applies.
+  extraReadActions: []
