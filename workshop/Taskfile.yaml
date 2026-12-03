@@ -2808,14 +2808,16 @@ tasks:
             # that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator
             # credentials): the IDE role of those stacks is denied both.
             # list-stack-resources, not describe-stack-resources: the latter returns only the
-            # first 100 resources; the CLI paginates list-* and applies --query to the whole list.
+            # first 100 resources. --output json, not text: the CLI merges the pages before
+            # --query only for json/yaml; with text it applies --query to each page and prints one
+            # line per page (e.g. "None" then the role name), which no longer matches a role name.
             if [ -z "$ROLE_ARN" ]; then
               STACK=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
                 --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].StackName | [0]" --output text 2>/dev/null) || STACK=""
               case "$STACK" in ""|None) ;; *)
                 RN=$(aws cloudformation list-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
                   --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role' && contains(LogicalResourceId,'IdcConsoleRole')].PhysicalResourceId | [0]" \
-                  --output text 2>/dev/null) || RN=""
+                  --output json 2>/dev/null | jq -r '. // empty') || RN=""
                 case "$RN" in ""|None) ;; *)
                   ROLE_ARN=$(aws iam get-role --role-name "$RN" --query 'Role.Arn' --output text 2>/dev/null \
                     | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""

@@ -242,6 +242,9 @@ def test_credentials_without_the_build_role_still_use_the_ide_role(tmp_path):
 # Fake CLI that applies --query with jmespath, as the real CLI does, to a 144-resource stack: a
 # wrong filter or resource type in the lookup picks a decoy or nothing, and the test fails.
 # describe-stack-resources is not faked (it returns only the first 100 resources).
+# list-stack-resources is paginated in pages of 100, like the real CLI: with --output json/yaml
+# it merges the pages before --query; with --output text it applies --query to each page and
+# prints one line per page, so a text lookup sees "None" for the page without the role.
 FAKE_AWS_IDC_STACK = r'''#!{python} -I
 import json, os, sys
 import jmespath
@@ -268,12 +271,15 @@ if console:
                 "PhysicalResourceId": f"{stack}-ACMEIdcConsoleRole-x"})
 res += [{"LogicalResourceId": f"ACMEBucket{n:03d}", "ResourceType": "AWS::S3::Bucket",
          "PhysicalResourceId": f"b{n}"} for n in range(144 - len(res))]
+pages = None
 if (svc, op) == ("cloudformation", "describe-stacks"):
     out = {"Stacks": [{"StackName": stack, "Outputs": [
         {"OutputKey": "SharedRoleArn", "OutputValue": "arn:aws:iam::000000000000:role/shared"}]}]}
 elif (svc, op) == ("cloudformation", "list-stack-resources"):
     assert opts.get("stack-name") == stack, opts
     out = {"StackResourceSummaries": res}
+    if opts.get("output") == "text":
+        pages = [{"StackResourceSummaries": res[n:n + 100]} for n in range(0, len(res), 100)]
 elif (svc, op) == ("iam", "list-roles"):
     out = {"Roles": [{"RoleName": "acme-SharedRole-z", "Arn": "arn:aws:iam::000000000000:role/acme-SharedRole-z"}]}
 elif (svc, op) == ("iam", "get-role"):
@@ -288,14 +294,18 @@ elif (svc, op) == ("lambda", "invoke"):
     sys.exit(0)
 else:
     sys.stderr.write(f"fake aws: {svc} {op} not faked\n"); sys.exit(254)
-if "query" in opts:
-    out = jmespath.search(opts["query"], out)
 def text(v):
     if v is None:
         return "None"
     if isinstance(v, list):
         return "\t".join(text(x) for x in v)
     return json.dumps(v) if isinstance(v, dict) else str(v)
+if pages is not None:
+    for page in pages:
+        print(text(jmespath.search(opts["query"], page) if "query" in opts else page))
+    sys.exit(0)
+if "query" in opts:
+    out = jmespath.search(opts["query"], out)
 print(json.dumps(out) if opts.get("output") == "json" else text(out))
 '''
 
