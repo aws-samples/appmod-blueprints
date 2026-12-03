@@ -557,17 +557,23 @@ tasks:
       STATE: 'sh "{{.REPO}}/scripts/install-state.sh"'
     cmds:
       - |
+        FORCE=""
         if [ "{{.IDC_RETRY | default "false"}}" = "true" ]; then
           if ! grep -q '^FAILED' /tmp/idc-configure-status 2>/dev/null; then exit 0; fi
-          printf '{{.C_WARN}}⚠ Identity Center first pass: %s. Retrying idc:configure once.{{.C_RESET}}\n' "$(cat /tmp/idc-configure-status)"
+          printf '{{.C_INFO}}⚠ Identity Center first pass: %s. Retrying idc:configure once.{{.C_RESET}}\n' "$(cat /tmp/idc-configure-status)"
           {{.STATE}} "RUNNING step=idc:configure (retry)"
+          # The status: gate of idc:configure skips the task once the git user is in the identity
+          # store, which a failed first pass can leave behind (user exported, SCIM or group step
+          # failed after). Without --force the retry would do nothing and report UP-TO-DATE.
+          # Never forced with the skip knob: that would federate an IdC the knob protects.
+          [ "{{.IDC_CONFIGURE_SKIP | default "false"}}" = "true" ] || FORCE="--force"
         else
           {{.STATE}} "RUNNING step=idc:configure"
         fi
         rm -f /tmp/idc-configure-status
         # A nested `task` does not inherit CLI vars: forward the knob, so
         # `task install:remote IDC_CONFIGURE_SKIP=true` skips idc:configure too.
-        rc=0; task idc:configure IDC_STRICT=false IDC_CONFIGURE_SKIP='{{.IDC_CONFIGURE_SKIP | default "false"}}' || rc=$?
+        rc=0; task $FORCE idc:configure IDC_STRICT=false IDC_CONFIGURE_SKIP='{{.IDC_CONFIGURE_SKIP | default "false"}}' || rc=$?
         if [ ! -s /tmp/idc-configure-status ]; then
           if [ "{{.IDC_CONFIGURE_SKIP | default "false"}}" = "true" ]; then S="SKIPPED"
           elif [ "$rc" = "0" ]; then S="UP-TO-DATE"

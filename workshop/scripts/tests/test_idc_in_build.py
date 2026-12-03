@@ -226,6 +226,34 @@ def test_idc_wrapper_forwards_the_skip_knob_to_the_nested_task(tmp_path, args, e
         assert sf.read_text().startswith("SKIPPED")
 
 
+@pytest.mark.skipif(not (shutil.which("task") and shutil.which("yq")), reason="needs go-task and yq on PATH")
+@pytest.mark.parametrize("skip,body_runs,want", [
+    ("false", True, "SUCCESS"),   # the status: gate says up to date, the retry must still run the body
+    ("true", False, "SKIPPED"),   # the skip knob is never forced
+])
+def test_idc_retry_is_not_skipped_by_the_status_gate(tmp_path, skip, body_runs, want):
+    """Real go-task: first pass FAILED but left the git user in the identity store, so the
+    status: gate of idc:configure reports up to date. The retry must run the task body, not
+    publish UP-TO-DATE for work that never ran."""
+    doc = yaml.safe_load(open(os.path.join(REPO, "workshop", "Taskfile.yaml")))
+    sf = tmp_path / "idc-configure-status"
+    ran = tmp_path / "ran"
+    doc["tasks"]["idc:configure"] = {"status": ["true"], "cmds": [
+        f"touch {ran}", f'echo "SUCCESS 2026-12-03T00:00:00Z" > {sf}']}
+    doc["tasks"]["probe"] = {"vars": {"STATE": "true"}, "cmds": [IDC_WRAPPER.replace("/tmp/idc-configure-status", str(sf))]}
+    ws = tmp_path / "workshop"
+    ws.mkdir()
+    (ws / "Taskfile.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    (tmp_path / "config.local.yaml").write_text("aws: {region: us-west-2}\nhub: {clusterName: acme-hub}\n")
+    sf.write_text("FAILED 2026-11-30T18:50:31Z\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("IDC_CONFIGURE_SKIP", "IDC_RETRY")}
+    r = subprocess.run([shutil.which("task"), "-d", str(ws), "probe", "IDC_RETRY=true", f"IDC_CONFIGURE_SKIP={skip}"],
+                       env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ran.exists() is body_runs, r.stdout + r.stderr
+    assert sf.read_text().startswith(want), sf.read_text()
+
+
 # ---------------------------------------------------------------- credentials step of idc:configure
 
 CRED = [c for c in IDC if "DEBUG: LAMBDA_ARN" in c][0]
