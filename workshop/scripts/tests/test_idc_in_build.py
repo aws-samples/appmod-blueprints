@@ -48,15 +48,22 @@ IDC = _flat(WS["idc:configure"]["cmds"])
 
 
 def test_remote_runs_idc_after_keycloak_and_before_the_pivot():
-    order = ["task install:complete", "join cloudfront:attach", "task idc:configure", "task: wait-for-spokes", ":hub:pivot"]
+    order = ["task install:complete", "join cloudfront:attach", "task: install:remote:idc", "task: wait-for-spokes", ":hub:pivot"]
     idx = [_index(REMOTE, n) for n in order]
     assert idx == sorted(idx), dict(zip(order, idx))
-    line = REMOTE[_index(REMOTE, "task idc:configure")]
-    assert "IDC_STRICT=false" in line
+    assert "IDC_STRICT=false" in IDC_WRAPPER
+
+
+def test_remote_retries_idc_once_after_the_spokes_wait_and_before_the_pivot():
+    calls = [i for i, ln in enumerate(REMOTE) if ln.startswith("task: install:remote:idc")]
+    assert len(calls) == 2, calls
+    first, retry = (REMOTE[i] for i in calls)
+    assert "IDC_RETRY" not in first and "'IDC_RETRY': 'true'" in retry
+    assert calls[0] < _index(REMOTE, "task: wait-for-spokes") < calls[1] < _index(REMOTE, ":hub:pivot")
 
 
 def test_remote_records_the_idc_step():
-    assert any("step=idc:configure" in ln for ln in REMOTE)
+    assert "step=idc:configure" in IDC_WRAPPER
 
 
 def test_ide_half_does_not_configure_identity_center():
@@ -127,22 +134,23 @@ def test_idc_package_has_no_bare_sudo():
 
 # ---------------------------------------------------------------- idc:configure never stops the pivot
 
-IDC_WRAPPER = [c for c in REMOTE if "task idc:configure" in c][0]
+IDC_WRAPPER = WS["install:remote:idc"]["cmds"][0]
 
 
-def _run_wrapper(tmp_path, task_rc, status=None, skip="false"):
+def _run_wrapper(tmp_path, task_rc, status=None, skip="false", retry="false"):
     (tmp_path / "bin").mkdir(exist_ok=True)
     f = tmp_path / "bin" / "task"
-    body = "#!/bin/sh\n"
+    body = "#!/bin/sh\necho called >> \"$IDC_STATUS_FILE.calls\"\n"
     if status:
         body += f'echo "{status}" > "$IDC_STATUS_FILE"\n'
     body += f"exit {task_rc}\n"
     f.write_text(body)
     f.chmod(0o755)
     sf = tmp_path / "idc-configure-status"
-    block = IDC_WRAPPER.replace("/tmp/idc-configure-status", str(sf)).replace('{{.IDC_CONFIGURE_SKIP | default "false"}}', skip)
+    block = (IDC_WRAPPER.replace("/tmp/idc-configure-status", str(sf)).replace('{{.IDC_CONFIGURE_SKIP | default "false"}}', skip)
+             .replace('{{.IDC_RETRY | default "false"}}', retry).replace("{{.STATE}}", "true"))
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", IDC_STATUS_FILE=str(sf))
-    r = subprocess.run(["bash", "-c", "set -e\n" + block + "\necho AFTER"], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run(["bash", "-c", "set -e\n(\n" + block + "\n)\necho AFTER"], env=env, capture_output=True, text=True, timeout=30)
     return r, (sf.read_text() if sf.exists() else "")
 
 
@@ -157,6 +165,30 @@ def test_idc_wrapper_never_fails_the_build_and_always_leaves_a_status(tmp_path, 
     r, out = _run_wrapper(tmp_path, rc, status, skip)
     assert r.returncode == 0 and "AFTER" in r.stdout, r.stdout + r.stderr  # the pivot step after it still runs
     assert out.startswith(want), out
+
+
+@pytest.mark.parametrize("before,called,want", [
+    ("FAILED rc=201 2026-11-30T20:07:37Z", True, "SUCCESS"),   # first pass failed: retried, outcome replaced
+    ("FAILED 2026-11-30T18:50:31Z", True, "SUCCESS"),          # tolerant failure inside the task: retried too
+    ("SUCCESS 2026-11-30T18:00:07Z", False, "SUCCESS 2026-11-30T18:00:07Z"),  # no retry, status kept
+    ("SKIPPED 2026-11-30T18:00:07Z", False, "SKIPPED"),
+    ("UP-TO-DATE 2026-11-30T18:00:07Z", False, "UP-TO-DATE"),
+])
+def test_idc_retry_runs_only_after_a_failed_first_pass(tmp_path, before, called, want):
+    sf = tmp_path / "idc-configure-status"
+    sf.write_text(before + "\n")
+    r, out = _run_wrapper(tmp_path, 0, "SUCCESS 2026-11-30T21:00:00Z", "false", retry="true")
+    assert r.returncode == 0 and "AFTER" in r.stdout, r.stdout + r.stderr
+    assert (tmp_path / "idc-configure-status.calls").exists() is called
+    assert out.startswith(want), out
+
+
+def test_idc_retry_that_fails_again_leaves_the_new_failure(tmp_path):
+    sf = tmp_path / "idc-configure-status"
+    sf.write_text("FAILED rc=201 old\n")
+    r, out = _run_wrapper(tmp_path, 1, None, "false", retry="true")
+    assert r.returncode == 0 and "AFTER" in r.stdout, r.stdout + r.stderr
+    assert out.startswith("FAILED rc=1") and "old" not in out, out
 
 
 def test_idc_wrapper_clears_a_stale_status_file(tmp_path):
@@ -178,7 +210,7 @@ def test_idc_wrapper_forwards_the_skip_knob_to_the_nested_task(tmp_path, args, e
     sf = tmp_path / "idc-configure-status"
     seen = tmp_path / "seen"
     doc["tasks"]["idc:configure"] = {"cmds": [f'printf "%s" "{{{{.IDC_CONFIGURE_SKIP}}}}" > {seen}']}
-    doc["tasks"]["probe"] = {"cmds": [IDC_WRAPPER.replace("/tmp/idc-configure-status", str(sf))]}
+    doc["tasks"]["probe"] = {"vars": {"STATE": "true"}, "cmds": [IDC_WRAPPER.replace("/tmp/idc-configure-status", str(sf))]}
     ws = tmp_path / "workshop"
     ws.mkdir()
     (ws / "Taskfile.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
@@ -192,6 +224,34 @@ def test_idc_wrapper_forwards_the_skip_knob_to_the_nested_task(tmp_path, args, e
     assert seen.read_text() == want
     if want == "true":
         assert sf.read_text().startswith("SKIPPED")
+
+
+@pytest.mark.skipif(not (shutil.which("task") and shutil.which("yq")), reason="needs go-task and yq on PATH")
+@pytest.mark.parametrize("skip,body_runs,want", [
+    ("false", True, "SUCCESS"),   # the status: gate says up to date, the retry must still run the body
+    ("true", False, "SKIPPED"),   # the skip knob is never forced
+])
+def test_idc_retry_is_not_skipped_by_the_status_gate(tmp_path, skip, body_runs, want):
+    """Real go-task: first pass FAILED but left the git user in the identity store, so the
+    status: gate of idc:configure reports up to date. The retry must run the task body, not
+    publish UP-TO-DATE for work that never ran."""
+    doc = yaml.safe_load(open(os.path.join(REPO, "workshop", "Taskfile.yaml")))
+    sf = tmp_path / "idc-configure-status"
+    ran = tmp_path / "ran"
+    doc["tasks"]["idc:configure"] = {"status": ["true"], "cmds": [
+        f"touch {ran}", f'echo "SUCCESS 2026-12-03T00:00:00Z" > {sf}']}
+    doc["tasks"]["probe"] = {"vars": {"STATE": "true"}, "cmds": [IDC_WRAPPER.replace("/tmp/idc-configure-status", str(sf))]}
+    ws = tmp_path / "workshop"
+    ws.mkdir()
+    (ws / "Taskfile.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    (tmp_path / "config.local.yaml").write_text("aws: {region: us-west-2}\nhub: {clusterName: acme-hub}\n")
+    sf.write_text("FAILED 2026-11-30T18:50:31Z\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("IDC_CONFIGURE_SKIP", "IDC_RETRY")}
+    r = subprocess.run([shutil.which("task"), "-d", str(ws), "probe", "IDC_RETRY=true", f"IDC_CONFIGURE_SKIP={skip}"],
+                       env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ran.exists() is body_runs, r.stdout + r.stderr
+    assert sf.read_text().startswith(want), sf.read_text()
 
 
 # ---------------------------------------------------------------- credentials step of idc:configure
