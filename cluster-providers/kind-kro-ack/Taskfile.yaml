@@ -1306,6 +1306,28 @@ tasks:
                 kubectl delete roles.iam.aws.upbound.io "$R" -n {{.HUB_CLUSTER_NAME}} --ignore-not-found 2>/dev/null || true
               done
             fi
+            # Retried install: a previous build created the hub's pod identity associations, then
+            # died with its kind cluster. This kind cluster's ACK holds no record of them and does
+            # not adopt them (seen in production: every Create answers ResourceInUseException
+            # "Association already exists", the CRs never sync, and this wait times out). For a
+            # CR that ACK never created (no status.associationID) and that reports that error,
+            # delete the live association on the same (cluster, namespace, serviceAccount): ACK
+            # creates it again on its next reconcile, with the same role. A CR ACK already holds
+            # is never touched, so a healthy re-run does nothing here.
+            STUCK=$(kubectl get podidentityassociations.eks.services.k8s.aws -n {{.HUB_CLUSTER_NAME}} -o json 2>/dev/null \
+              | jq -r '.items[] | select((.status.associationID // "") == "")
+                  | select(any(.status.conditions[]?; (.message // "") | test("already exists|ResourceInUseException")))
+                  | "\(.spec.clusterName) \(.spec.namespace) \(.spec.serviceAccount)"' 2>/dev/null) || STUCK=""
+            printf '%s\n' "$STUCK" | while read -r C N S; do
+              [ -n "$S" ] || continue
+              for A in $(aws eks list-pod-identity-associations --cluster-name "$C" --namespace "$N" --service-account "$S" \
+                  --region {{.AWS_REGION}} --query 'associations[].associationId' --output text 2>/dev/null); do
+                case "$A" in a-*) ;; *) continue ;; esac
+                printf '{{.C_INFO}}  ♻ pod identity association %s (%s/%s on %s) predates this ACK and blocks its Create: deleting it so ACK recreates it.{{.C_RESET}}\n' "$A" "$N" "$S" "$C"
+                aws eks delete-pod-identity-association --cluster-name "$C" --association-id "$A" --region {{.AWS_REGION}} >/dev/null 2>&1 \
+                  || printf '{{.C_INFO}}  ⚠ could not delete %s; the wait goes on.{{.C_RESET}}\n' "$A"
+              done
+            done
           fi
           sleep {{.WAIT_INTERVAL_SEC}}
         done
