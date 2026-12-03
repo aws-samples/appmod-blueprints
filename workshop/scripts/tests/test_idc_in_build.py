@@ -239,6 +239,99 @@ def test_credentials_without_the_build_role_still_use_the_ide_role(tmp_path):
     assert "role/shared" in log.split("payload=")[1]
 
 
+# Fake CLI that applies --query with jmespath, as the real CLI does, to a 144-resource stack: a
+# wrong filter or resource type in the lookup picks a decoy or nothing, and the test fails.
+# describe-stack-resources is not faked (it returns only the first 100 resources).
+# list-stack-resources is paginated in pages of 100, like the real CLI: with --output json/yaml
+# it merges the pages before --query; with --output text it applies --query to each page and
+# prints one line per page, so a text lookup sees "None" for the page without the role.
+FAKE_AWS_IDC_STACK = r'''#!{python} -I
+import json, os, sys
+import jmespath
+svc, op, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+with open(os.environ["LOG"], "a") as f:
+    f.write("aws " + " ".join(sys.argv[1:]) + "\n")
+opts, i = {}, 0
+while i < len(rest):
+    if rest[i].startswith("--") and i + 1 < len(rest) and not rest[i + 1].startswith("--"):
+        opts[rest[i][2:]] = rest[i + 1]; i += 2
+    else:
+        opts[rest[i][2:]] = ""; i += 1
+console = os.environ["FAKE_CONSOLE"] == "1"
+stack = "acme-workshop-team-stack"
+res = [{"LogicalResourceId": f"ACMERole{n:03d}", "ResourceType": "AWS::IAM::Role",
+        "PhysicalResourceId": f"{stack}-ACMERole{n:03d}-y"} for n in range(110)]
+# decoys before the real role: a policy whose logical ID contains the name, another role type
+res.append({"LogicalResourceId": "ACMEIdcConsoleRoleDefaultPolicy1A2B", "ResourceType": "AWS::IAM::Policy",
+            "PhysicalResourceId": "decoy-policy"})
+res.append({"LogicalResourceId": "ACMEIdcConsoleRoleProfile", "ResourceType": "AWS::IAM::InstanceProfile",
+            "PhysicalResourceId": "decoy-profile"})
+if console:
+    res.append({"LogicalResourceId": "ACMEIdcConsoleRole1C2D3E4F", "ResourceType": "AWS::IAM::Role",
+                "PhysicalResourceId": f"{stack}-ACMEIdcConsoleRole-x"})
+res += [{"LogicalResourceId": f"ACMEBucket{n:03d}", "ResourceType": "AWS::S3::Bucket",
+         "PhysicalResourceId": f"b{n}"} for n in range(144 - len(res))]
+pages = None
+if (svc, op) == ("cloudformation", "describe-stacks"):
+    out = {"Stacks": [{"StackName": stack, "Outputs": [
+        {"OutputKey": "SharedRoleArn", "OutputValue": "arn:aws:iam::000000000000:role/shared"}]}]}
+elif (svc, op) == ("cloudformation", "list-stack-resources"):
+    assert opts.get("stack-name") == stack, opts
+    out = {"StackResourceSummaries": res}
+    if opts.get("output") == "text":
+        pages = [{"StackResourceSummaries": res[n:n + 100]} for n in range(0, len(res), 100)]
+elif (svc, op) == ("iam", "list-roles"):
+    out = {"Roles": [{"RoleName": "acme-SharedRole-z", "Arn": "arn:aws:iam::000000000000:role/acme-SharedRole-z"}]}
+elif (svc, op) == ("iam", "get-role"):
+    out = {"Role": {"Arn": "arn:aws:iam::000000000000:role/" + opts["role-name"]}}
+elif (svc, op) == ("lambda", "list-functions"):
+    out = {"Functions": [{"FunctionName": "acme-KeycloakIDCIntegration",
+                          "FunctionArn": "arn:aws:lambda:us-west-2:000000000000:function:kc"}]}
+elif (svc, op) == ("lambda", "invoke"):
+    open(os.environ["LAST"], "w").write('{"ParameterName":"p"}')
+    with open(os.environ["LOG"], "a") as f:
+        f.write("payload=" + opts.get("payload", "") + "\n")
+    sys.exit(0)
+else:
+    sys.stderr.write(f"fake aws: {svc} {op} not faked\n"); sys.exit(254)
+def text(v):
+    if v is None:
+        return "None"
+    if isinstance(v, list):
+        return "\t".join(text(x) for x in v)
+    return json.dumps(v) if isinstance(v, dict) else str(v)
+if pages is not None:
+    for page in pages:
+        print(text(jmespath.search(opts["query"], page) if "query" in opts else page))
+    sys.exit(0)
+if "query" in opts:
+    out = jmespath.search(opts["query"], out)
+print(json.dumps(out) if opts.get("output") == "json" else text(out))
+'''
+
+
+@pytest.mark.parametrize("console,want", [(True, "ACMEIdcConsoleRole-x"), (False, "SharedRole-z")])
+def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, console, want):
+    """`task idc:configure` re-run without IDC_CONSOLE_ROLE_ARN: a stack with an IdcConsoleRole
+    uses it (the Lambda may assume only that role); an older stack keeps the SharedRole fallback."""
+    pytest.importorskip("jmespath")
+    (tmp_path / "bin").mkdir()
+    for n, body in (("aws", FAKE_AWS_IDC_STACK.replace("{python}", sys.executable)),
+                    ("curl", '#!/bin/sh\necho "curl $*" >> "$LOG"\n')):
+        (tmp_path / "bin" / n).write_text(body)
+        (tmp_path / "bin" / n).chmod(0o755)
+    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
+    env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
+               LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0")
+    env.pop("IDC_CONSOLE_ROLE_ARN", None)
+    (tmp_path / "log").write_text("")
+    r = subprocess.run(["bash", "-c", block], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = (tmp_path / "log").read_text()
+    assert want in log.split("payload=")[1], log
+    assert ("SharedRoleArn" in log) is (not console)
+
+
 def test_no_lambda_in_the_build_is_an_error_not_an_instance_profile_fallback(tmp_path):
     r, log = _run_cred(tmp_path, False, "arn:aws:iam::000000000000:role/idc-console")
     assert r.returncode == 1, r.stdout + r.stderr
