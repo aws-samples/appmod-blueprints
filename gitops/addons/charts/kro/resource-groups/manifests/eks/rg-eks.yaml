@@ -1216,6 +1216,9 @@ spec:
     # ACK.ResourceSynced=Unknown forever. adopt-or-create adopts the live
     # association (ACK matches it by clusterName+namespace+serviceAccount, no
     # adoption-fields needed) and reconciles its roleARN to the desired value.
+    # Not with the self-hosted eks-controller 1.13.0 of the kind bootstrap: it cannot
+    # adopt a PodIdentityAssociation (its ReadOne needs status.associationID), and
+    # kind-kro-ack hub:wait-for-eks deletes the stale association instead.
     # retain avoids de-authenticating a running controller on an ArgoCD prune;
     # it does not leak on teardown because the association is cluster-scoped and
     # dies with the EKS Cluster (which is delete, not retain).
@@ -1893,9 +1896,12 @@ spec:
             # adopt-or-create: on kro-ack the provider-aws-iam SA may already carry a
             # PodIdentityAssociation (e.g. bootstrap-created, or a prior role name). ACK
             # otherwise does a bare Create and fails with 409 ResourceInUseException,
-            # leaving the CR permanently SYNCED=Unknown. adopt-or-create adopts the live
-            # association (looked up by clusterName+namespace+serviceAccount) and updates
-            # its roleARN to the unified crossplane-provider role. retain keeps the live
+            # leaving the CR permanently SYNCED=Unknown. adopt-or-create asks ACK to adopt
+            # the live association and update its roleARN to the unified crossplane-provider
+            # role. Limit: the self-hosted eks-controller 1.13.0 of the kind bootstrap cannot
+            # adopt a PodIdentityAssociation (its ReadOne needs status.associationID), so there
+            # the CR keeps answering ResourceInUseException; kind-kro-ack hub:wait-for-eks
+            # deletes such a stale association and ACK creates it again. retain keeps the live
             # association on prune so a running provider is never de-authenticated.
             services.k8s.aws/adoption-policy: adopt-or-create
             services.k8s.aws/deletion-policy: "${schema.spec.deletionPolicy}"
@@ -1929,9 +1935,12 @@ spec:
             # adopt-or-create: on kro-ack the provider-aws-eks SA may already carry a
             # PodIdentityAssociation (e.g. bootstrap-created, or a prior role name). ACK
             # otherwise does a bare Create and fails with 409 ResourceInUseException,
-            # leaving the CR permanently SYNCED=Unknown. adopt-or-create adopts the live
-            # association (looked up by clusterName+namespace+serviceAccount) and updates
-            # its roleARN to the unified crossplane-provider role. retain keeps the live
+            # leaving the CR permanently SYNCED=Unknown. adopt-or-create asks ACK to adopt
+            # the live association and update its roleARN to the unified crossplane-provider
+            # role. Limit: the self-hosted eks-controller 1.13.0 of the kind bootstrap cannot
+            # adopt a PodIdentityAssociation (its ReadOne needs status.associationID), so there
+            # the CR keeps answering ResourceInUseException; kind-kro-ack hub:wait-for-eks
+            # deletes such a stale association and ACK creates it again. retain keeps the live
             # association on prune so a running provider is never de-authenticated.
             services.k8s.aws/adoption-policy: adopt-or-create
             services.k8s.aws/deletion-policy: "${schema.spec.deletionPolicy}"
