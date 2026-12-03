@@ -2801,16 +2801,20 @@ tasks:
             # flow uses (it holds the Identity Center rights; the IDE role holds none). Otherwise
             # (inline install on the IDE) the IDE role, as before.
             ROLE_ARN="${IDC_CONSOLE_ROLE_ARN:-}"
-            # Outside the build (an operator re-running `task idc:configure` on the IDE) the
-            # variable is not set. A stack that has an IdcConsoleRole only lets the Lambda assume
-            # that role, so look it up in the stack before the SharedRole fallback below, which
-            # the Lambda can no longer assume there (AssumeRole AccessDenied).
+            # Outside the build (an operator re-running `task idc:configure`) the variable is not
+            # set. A stack that has an IdcConsoleRole only lets the Lambda assume that role, so
+            # look it up in the stack before the SharedRole fallback below, which the Lambda can
+            # no longer assume there (AssumeRole AccessDenied). Such a re-run needs credentials
+            # that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator
+            # credentials): the IDE role of those stacks is denied both.
+            # list-stack-resources, not describe-stack-resources: the latter returns only the
+            # first 100 resources; the CLI paginates list-* and applies --query to the whole list.
             if [ -z "$ROLE_ARN" ]; then
               STACK=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
                 --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].StackName | [0]" --output text 2>/dev/null) || STACK=""
               case "$STACK" in ""|None) ;; *)
-                RN=$(aws cloudformation describe-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
-                  --query "StackResources[?ResourceType=='AWS::IAM::Role' && contains(LogicalResourceId,'IdcConsoleRole')].PhysicalResourceId | [0]" \
+                RN=$(aws cloudformation list-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
+                  --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role' && contains(LogicalResourceId,'IdcConsoleRole')].PhysicalResourceId | [0]" \
                   --output text 2>/dev/null) || RN=""
                 case "$RN" in ""|None) ;; *)
                   ROLE_ARN=$(aws iam get-role --role-name "$RN" --query 'Role.Arn' --output text 2>/dev/null \
@@ -2843,7 +2847,7 @@ tasks:
                 if python3 -c "import json,sys; d=json.load(open('/tmp/lambda-response.json')); sys.exit(0 if 'ParameterName' in d else 1)" 2>/dev/null; then
                   echo "Credentials refreshed via Lambda and stored in SSM"
                 else
-                  echo "WARN: Lambda invocation did not return credentials."
+                  echo "WARN: Lambda invocation did not return credentials (the IDE role may not invoke it: use facilitator credentials)."
                   cat /tmp/lambda-response.json 2>/dev/null || true
                 fi
               ;;
@@ -2930,7 +2934,7 @@ tasks:
           printf '{{.C_OK}}✓ IDC configured with Keycloak federation and SCIM sync.{{.C_RESET}}\n'
           echo "SUCCESS $(date -u +%FT%TZ)" > "$IDC_STATUS_FILE"
         else
-          printf '{{.C_ERR}}⚠ IDC configuration failed. Federation is NOT active — ArgoCD SSO will not work. Re-run: task idc:configure{{.C_RESET}}\n'
+          printf '{{.C_ERR}}⚠ IDC configuration failed. Federation is NOT active — ArgoCD SSO will not work. Re-run: task idc:configure, with credentials that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator credentials; the IDE role cannot).{{.C_RESET}}\n'
           echo "FAILED $(date -u +%FT%TZ)" > "$IDC_STATUS_FILE"
           # Standalone `task idc:configure` hard-fails by default (an operator re-run must
           # not report success on failure). `post-install` (the `task install` path)
