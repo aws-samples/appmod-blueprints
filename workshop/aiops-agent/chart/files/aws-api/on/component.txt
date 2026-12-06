@@ -1,0 +1,266 @@
+  # ▶AWS-API: optional READ-ONLY AWS API tool (awslabs aws-api-mcp-server, src/aws-api-mcp),
+  # rendered only when the chart value awsApiMcp.enabled is true (default false). It gives the
+  # agent ONE tool, `call_aws`, so the vendored ops skills (opsSkills.enabled) can read Bedrock,
+  # AgentCore, SageMaker, CloudWatch and Service Quotas state.
+  # Layers, outermost first (the IAM role is the boundary that matters, the others are extra):
+  #   1. IAM role below (ACK iam Role + eks PodIdentityAssociation, no Crossplane): List/Get/
+  #      Describe only, plus an explicit Deny on data, secrets, log content and invocations.
+  #   2. Gateway: only the agent's ServiceAccount may call (Require on jwt.sub), and only the tool
+  #      `call_aws` (suggest_aws_commands sends query text to an
+  #      AWS-hosted endpoint outside the cluster and is not exposed).
+  #   3. READ_OPERATIONS_ONLY=true in the server (refuses operations not on its read list).
+  #   4. NetworkPolicy: only the agent gateway namespace can reach the Pod (the server runs with
+  #      AUTH_TYPE=no-auth, the only mode it allows over plain HTTP besides OAuth).
+  # Output of read calls can still hold sensitive values: see chart/README.md.
+  - name: aws-api-mcp-access
+    type: k8s-objects
+    # CARM: the iam and eks CRs are routed by the IAMRoleSelectors of incident-bridge-selectors.
+    dependsOn:
+    - incident-bridge-selectors
+    properties:
+      objects:
+      - apiVersion: iam.services.k8s.aws/v1alpha1
+        kind: Role
+        metadata:
+          name: REPLACE_CLUSTER_PREFIX-aws-api-mcp-role
+          namespace: aiops-agent
+        spec:
+          name: REPLACE_CLUSTER_PREFIX-aws-api-mcp-role
+          description: "Read-only AWS access for the aiops-agent aws-api-mcp tool"
+          assumeRolePolicyDocument: |
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"pods.eks.amazonaws.com"},"Action":["sts:AssumeRole","sts:TagSession"],"Condition":{"StringEquals":{"aws:SourceAccount":"REPLACE_ACCOUNT_ID"},"ArnEquals":{"aws:SourceArn":"arn:aws:eks:REPLACE_REGION:REPLACE_ACCOUNT_ID:cluster/REPLACE_CLUSTER_PREFIX-hub"}}}]}
+          inlinePolicies:
+            aws-api-read: 'REPLACE_AWS_API_POLICY'
+      - apiVersion: eks.services.k8s.aws/v1alpha1
+        kind: PodIdentityAssociation
+        metadata:
+          name: REPLACE_CLUSTER_PREFIX-aws-api-mcp
+          namespace: aiops-agent
+        spec:
+          clusterName: REPLACE_CLUSTER_PREFIX-hub
+          namespace: aiops-agent
+          serviceAccount: aws-api-mcp
+          roleRef:
+            from:
+              name: REPLACE_CLUSTER_PREFIX-aws-api-mcp-role
+  - name: aws-api-mcp
+    type: k8s-objects
+    dependsOn:
+    - aws-api-mcp-access
+    properties:
+      objects:
+      - apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          labels:
+            app.kubernetes.io/name: aws-api-mcp
+          name: aws-api-mcp
+          namespace: aiops-agent
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app.kubernetes.io/name: aws-api-mcp
+          template:
+            metadata:
+              labels:
+                app.kubernetes.io/name: aws-api-mcp
+            spec:
+              containers:
+              - env:
+                # Same values as the image ENV (src/aws-api-mcp/Dockerfile): repeated so the
+                # read-only posture is visible and tested here, not only in the image.
+                - name: READ_OPERATIONS_ONLY
+                  value: "true"
+                - name: AWS_API_MCP_TRANSPORT
+                  value: streamable-http
+                - name: AUTH_TYPE
+                  value: no-auth
+                - name: AWS_API_MCP_HOST
+                  value: 0.0.0.0
+                - name: AWS_API_MCP_PORT
+                  value: "8000"
+                - name: AWS_API_MCP_TELEMETRY
+                  value: "false"
+                - name: AWS_API_MCP_ALLOW_UNRESTRICTED_LOCAL_FILE_ACCESS
+                  value: no-access
+                # Host header check of the server: the names the gateway can use to reach the Service.
+                - name: AWS_API_MCP_ALLOWED_HOSTS
+                  value: aws-api-mcp-stable,aws-api-mcp-stable.aiops-agent,aws-api-mcp-stable.aiops-agent.svc,aws-api-mcp-stable.aiops-agent.svc.cluster.local,localhost,127.0.0.1
+                - name: AWS_REGION
+                  value: REPLACE_REGION
+                - name: AWS_DEFAULT_REGION
+                  value: REPLACE_REGION
+                image: REPLACE_REG_AWS_API_MCP/aws-api-mcp:REPLACE_TAG_AWS_API_MCP
+                imagePullPolicy: IfNotPresent
+                name: aws-api-mcp
+                ports:
+                - containerPort: 8000
+                  name: mcp
+                  protocol: TCP
+                # The server has no plain HTTP health route: a TCP check says the process listens.
+                readinessProbe:
+                  tcpSocket:
+                    port: 8000
+                  initialDelaySeconds: 10
+                  periodSeconds: 10
+                livenessProbe:
+                  tcpSocket:
+                    port: 8000
+                  initialDelaySeconds: 30
+                  periodSeconds: 20
+                resources:
+                  limits:
+                    memory: 1Gi
+                  requests:
+                    cpu: 100m
+                    memory: 384Mi
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                    - ALL
+                  runAsNonRoot: true
+                  seccompProfile:
+                    type: RuntimeDefault
+              restartPolicy: Always
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                seccompProfile:
+                  type: RuntimeDefault
+              # Pod Identity does not use the Kubernetes API token and the SA has no RBAC.
+              automountServiceAccountToken: false
+              serviceAccountName: aws-api-mcp
+              terminationGracePeriodSeconds: 30
+      # Identity anchor: the Pod Identity association above binds the role to this ServiceAccount.
+      - apiVersion: v1
+        kind: ServiceAccount
+        metadata:
+          labels:
+            app.kubernetes.io/name: aws-api-mcp
+          name: aws-api-mcp
+          namespace: aiops-agent
+      - apiVersion: v1
+        kind: Service
+        metadata:
+          labels:
+            agentgateway.dev/target: aws-api-mcp
+            app.kubernetes.io/name: aws-api-mcp
+          name: aws-api-mcp-stable
+          namespace: aiops-agent
+        spec:
+          ports:
+          - appProtocol: agentgateway.dev/mcp
+            name: mcp
+            port: 80
+            protocol: TCP
+            targetPort: 8000
+          selector:
+            app.kubernetes.io/name: aws-api-mcp
+          type: ClusterIP
+      # Only the agent gateway namespace may reach the Pod (no-auth server). Egress is open: the
+      # Pod must reach the AWS APIs and the Pod Identity agent.
+      - apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          labels:
+            app.kubernetes.io/name: aws-api-mcp
+          name: aws-api-mcp-ingress
+          namespace: aiops-agent
+        spec:
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: aws-api-mcp
+          policyTypes:
+          - Ingress
+          ingress:
+          - from:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: agentgateway-system
+            ports:
+            - port: 8000
+              protocol: TCP
+      - apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          labels:
+            app.kubernetes.io/name: aws-api-mcp
+          name: aws-api-mcp
+          namespace: aiops-agent
+        spec:
+          parentRefs:
+          - group: gateway.networking.k8s.io
+            kind: Gateway
+            name: agentgateway-proxy
+            namespace: agentgateway-system
+          rules:
+          - backendRefs:
+            - group: agentgateway.dev
+              kind: AgentgatewayBackend
+              name: aws-api-mcp-backend
+              weight: 1
+            matches:
+            - path:
+                type: PathPrefix
+                value: /mcp/aws-api-mcp
+      - apiVersion: agentgateway.dev/v1alpha1
+        kind: AgentgatewayBackend
+        metadata:
+          labels:
+            app.kubernetes.io/name: aws-api-mcp
+          name: aws-api-mcp-backend
+          namespace: aiops-agent
+        spec:
+          mcp:
+            sessionRouting: Stateful
+            targets:
+            - name: aws-api-mcp-target
+              selector:
+                services:
+                  matchLabels:
+                    agentgateway.dev/target: aws-api-mcp
+      # Tool allow-list at the gateway (`Require`, same shape as eks-read-mcp-tool-access).
+      # Who may call: only the agent's ServiceAccount (same shape as the OAP mcp-server
+      # `allowed-agents` policy). The Gateway's own rule accepts ANY authenticated caller, and
+      # Allow rules are ORed, so this must be a `Require` (all Require rules must match).
+      # It needs the agent to present its own ServiceAccount token (OAP default
+      # propagateCallerToken "false"): with another token the tool is refused (fail closed).
+      - apiVersion: agentgateway.dev/v1alpha1
+        kind: AgentgatewayPolicy
+        metadata:
+          labels:
+            app.kubernetes.io/name: aws-api-mcp
+          name: aws-api-mcp-allowed-agents
+          namespace: aiops-agent
+        spec:
+          targetRefs:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+            name: aws-api-mcp
+          traffic:
+            authorization:
+              action: Require
+              policy:
+                matchExpressions:
+                - 'jwt.sub in ["system:serviceaccount:aiops-agent:aiops-agent"]'
+      - apiVersion: agentgateway.dev/v1alpha1
+        kind: AgentgatewayPolicy
+        metadata:
+          labels:
+            app.kubernetes.io/name: aws-api-mcp
+          name: aws-api-mcp-tool-access
+          namespace: aiops-agent
+        spec:
+          targetRefs:
+          - group: agentgateway.dev
+            kind: AgentgatewayBackend
+            name: aws-api-mcp-backend
+          backend:
+            mcp:
+              authorization:
+                action: Require
+                policy:
+                  matchExpressions:
+                  - 'mcp.tool.name in ["call_aws"]'

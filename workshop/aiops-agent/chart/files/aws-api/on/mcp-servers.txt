@@ -1,0 +1,3 @@
+      # ▶AWS-API: read-only AWS API tool (aws-api-mcp component). Rendered only when
+      # awsApiMcp.enabled is true.
+      - name: aws-api-mcp

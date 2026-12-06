@@ -15,3 +15,9 @@ COPY .kiro/skills /payload/skills
 # backing (the base image ships none → those tools returned empty before). Served
 # read-only by the skills-mcp server from $PAYLOAD_DIR/steering.
 COPY .kiro/steering /payload/steering
+# Optional AI/ML review skills (Apache-2.0, sample code, pinned upstream commit; see
+# workshop/aiops-agent/ops-skills/UPSTREAM.md). Baked OUTSIDE /payload/skills: the server
+# serves them only when OPTIONAL_SKILLS names them (chart value opsSkills.enabled, empty by
+# default). Needs a skills-mcp base built from src/skills-mcp at or after this change.
+COPY workshop/aiops-agent/ops-skills/skills /payload/skills-optional
+COPY workshop/aiops-agent/ops-skills/LICENSE workshop/aiops-agent/ops-skills/NOTICE workshop/aiops-agent/ops-skills/UPSTREAM.md /licenses/ops-skills/

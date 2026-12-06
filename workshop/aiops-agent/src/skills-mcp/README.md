@@ -23,3 +23,14 @@ COPY my-skills/ /payload/skills/
 
 …or mount a volume / ConfigMap at `/payload/skills`. The bundled
 `example-skills/` are only a placeholder so the image runs standalone.
+
+## Optional skills (served only when enabled)
+
+Skills baked under `$OPTIONAL_SKILLS_DIR` (default `/payload/skills-optional`) are **not**
+served unless their name is listed in `OPTIONAL_SKILLS` (comma-separated). Unknown names are
+ignored. The aiops-agent chart sets it from `opsSkills.enabled` (empty by default).
+
+## SKILL.md descriptions
+
+`list_skills` reads `description` with a real YAML parser (PyYAML), so plain, quoted, folded
+(`>`) and literal (`|`) multi-line values all come back as one line.
