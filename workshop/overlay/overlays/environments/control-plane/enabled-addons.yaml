@@ -35,3 +35,7 @@ enabledAddons:
   # turned on by a workshop module that edits hub-config and re-runs). Flip to true —
   # here or in the fleet-config overlay — to deploy the agent on the hub.
   aiops_agent: false
+  # AWS Ops Agent Space IAM roles (ACK, hub). Registry entry: gitops/addons/registry/platform.yaml
+  # (chart gitops/addons/charts/ops-agent-space). DISABLED BY DEFAULT: opt-in, and it needs
+  # the Agent Space CloudFormation template run separately (see the chart README).
+  ops_agent_space: false

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ops-agent-space
+description: ACK-managed IAM roles for an AWS Ops Agent Space (agent space role and operator app role; secondary accounts are handled by the CloudFormation template). The Agent Space itself is created by the CloudFormation template in cloudformation/.
+type: application
+version: 0.1.0

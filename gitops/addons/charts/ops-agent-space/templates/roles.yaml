@@ -1,0 +1,60 @@
+{{- /*
+ACK IAM roles for an AWS Ops Agent Space. Trust and managed policies follow the AWS
+getting-started-with-CloudFormation guide (see README.md, Sources). The roles can exist
+before the Agent Space: the trust uses a wildcard aws:SourceArn on agentspace/*.
+*/ -}}
+{{- $cluster := required "aws.clusterName is required (set by the registry entry)" .Values.aws.clusterName -}}
+{{- $account := required "aws.accountId is required (set by the registry entry)" (.Values.aws.accountId | toString) -}}
+{{- if not (regexMatch "^[0-9]{12}$" $account) }}{{ fail (printf "aws.accountId must be exactly 12 digits (quote it in values files so YAML keeps it a string), got %q" $account) }}{{ end -}}
+{{- $region := required "aws.region is required (set by the registry entry)" .Values.aws.region -}}
+{{- $part := .Values.aws.partition | default "aws" -}}
+{{- $spaceRegion := .Values.agentSpace.region | default $region -}}
+{{- $spaceRole := .Values.agentSpaceRoleName | default (printf "%s-ops-agent-space" $cluster) -}}
+{{- $opRole := .Values.operatorRoleName | default (printf "%s-ops-agent-operator" $cluster) -}}
+{{- if gt (len $spaceRole) 64 }}{{ fail (printf "IAM role name %q is longer than 64 characters: set agentSpaceRoleName" $spaceRole) }}{{ end -}}
+{{- if gt (len $opRole) 64 }}{{ fail (printf "IAM role name %q is longer than 64 characters: set operatorRoleName" $opRole) }}{{ end -}}
+{{- $wild := printf "arn:%s:aidevops:%s:%s:agentspace/*" $part $spaceRegion $account -}}
+---
+apiVersion: iam.services.k8s.aws/v1alpha1
+kind: Role
+metadata:
+  name: {{ $spaceRole | lower | replace "_" "-" }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    services.k8s.aws/region: {{ $region }}
+    # adopt-or-create: a pre-existing IAM role with the same name is ADOPTED and its trust
+    # policy and managed policies are overwritten by this spec (see README).
+    services.k8s.aws/adoption-policy: adopt-or-create
+    {{- if .Values.retainRoles }}
+    services.k8s.aws/deletion-policy: retain
+    {{- end }}
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  name: {{ $spaceRole }}
+  description: "Assumed by the AWS Ops Agent service to monitor this account"
+  assumeRolePolicyDocument: {{ include "ops-agent-space.trust" (dict "actions" (list "sts:AssumeRole") "sourceAccount" $account "sourceArn" $wild) | quote }}
+  policies:
+    - {{ printf "arn:%s:iam::aws:policy/AIDevOpsAgentAccessPolicy" $part | quote }}
+  inlinePolicies:
+    AllowCreateServiceLinkedRoles: {{ include "ops-agent-space.slr" (dict "partition" $part "account" $account) | quote }}
+---
+apiVersion: iam.services.k8s.aws/v1alpha1
+kind: Role
+metadata:
+  name: {{ $opRole | lower | replace "_" "-" }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    services.k8s.aws/region: {{ $region }}
+    # adopt-or-create: a pre-existing IAM role with the same name is ADOPTED and its trust
+    # policy and managed policies are overwritten by this spec (see README).
+    services.k8s.aws/adoption-policy: adopt-or-create
+    {{- if .Values.retainRoles }}
+    services.k8s.aws/deletion-policy: retain
+    {{- end }}
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  name: {{ $opRole }}
+  description: "Assumed by the AWS Ops Agent operator web app"
+  assumeRolePolicyDocument: {{ include "ops-agent-space.trust" (dict "actions" (list "sts:AssumeRole" "sts:TagSession") "sourceAccount" $account "sourceArn" $wild) | quote }}
+  policies:
+    - {{ printf "arn:%s:iam::aws:policy/AIDevOpsOperatorAppAccessPolicy" $part | quote }}
