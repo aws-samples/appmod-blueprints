@@ -48,8 +48,9 @@ customNodepools:
             # `math.MaxInt32` and takes the minimum), and the `nodes: 10%` default is
             # a CRD default that applies ONLY when `budgets` is UNDEFINED — it does
             # NOT come back during the gap. Without the always-on entry, EVERY node in
-            # this pool could be consolidated concurrently at 02:00 UTC, which is the
-            # cascading shape #892 was about. See issue #1332 for the code references.
+            # this pool could be consolidated concurrently during the 02:00-03:00 UTC
+            # gap, which is the cascading shape #892 was about. See issue #1332 for
+            # the code references.
             #
             # Window below: BLOCK 03:00->02:00 (next day) UTC = 23h; the 02:00-03:00
             # UTC gap is the only time consolidation runs, and then one node at a
