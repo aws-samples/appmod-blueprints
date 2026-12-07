@@ -87,7 +87,8 @@ without one the internet-facing load balancers in the public subnets are unreach
 - **Quota:** each opted-in cluster uses 2 of the 50 exclusions per account and region.
 - **Lifecycle:** a Job creates the exclusions (idempotent per subnet) and a guard Pod deletes
   them when the cluster's `Vpc` is deleted or the flag is turned off. With
-  `deletionPolicy: retain` the exclusions are kept on delete, because the retained VPC keeps
+  `deletionPolicy: retain` (read from the live `Vpc` at delete time, so it can be set on a
+  running cluster) the exclusions are kept on delete, because the retained VPC keeps
   running in AWS and its public load balancers still need them; they then keep counting
   against the quota until deleted by hand or by the teardown sweep.
 - **Limits:** same account as the hub only (the render fails for a cluster whose `accountId`

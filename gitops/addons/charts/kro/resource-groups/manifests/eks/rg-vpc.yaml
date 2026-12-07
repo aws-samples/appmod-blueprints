@@ -375,9 +375,12 @@ spec:
   #            -> wait.
   #   delete   Pod vpcBpaExclusionGuard: preStop deletes both exclusions, but only when
   #            the flag is false (includeWhen prune), or when this Vpc instance is being
-  #            deleted (deletionTimestamp / 404) and deletionPolicy is not retain: a
+  #            deleted (deletionTimestamp) and its live deletionPolicy is not retain: a
   #            retained VPC keeps running in AWS and its public load balancers still need
-  #            the exclusions. An eviction or a manual pod delete keeps them.
+  #            the exclusions. The preStop reads deletionPolicy from the instance, not
+  #            from its env, so a retain set on a live instance applies. An eviction, a
+  #            manual pod delete, an API error or a 404 keeps them. The preStop requests
+  #            both deletes before it polls them.
   #   (guard)  A bare Pod (not a Deployment) on purpose: kro deletes in apply-order
   #            waves and waits for a wave to disappear before the next one, and a Pod
   #            object stays until its preStop has finished, so the Role/association
@@ -708,8 +711,8 @@ spec:
                 value: ${schema.metadata.name}
               - name: INSTANCE_NAMESPACE
                 value: ${schema.metadata.namespace}
-              - name: DELETION_POLICY
-                value: ${schema.spec.deletionPolicy}
+              # No DELETION_POLICY env: a Pod's env cannot change in place, so the
+              # preStop reads deletionPolicy from the live instance instead.
             resources:
               requests:
                 cpu: 5m
@@ -732,9 +735,10 @@ spec:
                       if [ "$CODE" = "200" ] && grep -Eq '"vpcBlockPublicAccessExclusion": *false' /tmp/instance.json; then
                         # Flag turned off: delete whatever the deletionPolicy.
                         echo "Vpc $INSTANCE has its exclusions turned off: deleting the exclusions of $VPC_ID"
-                      elif [ "$CODE" = "404" ] \
-                        || { [ "$CODE" = "200" ] && grep -q '"deletionTimestamp"' /tmp/instance.json; }; then
-                        if [ "$DELETION_POLICY" = "retain" ]; then
+                      elif [ "$CODE" = "200" ] && grep -q '"deletionTimestamp"' /tmp/instance.json; then
+                        # deletionPolicy comes from the live instance, not the Pod env, so a
+                        # retain set after the guard was created still applies.
+                        if grep -Eq '"deletionPolicy": *"retain"' /tmp/instance.json; then
                           # The VPC outlives the instance and its public load balancers still
                           # need the exclusions.
                           echo "Vpc $INSTANCE is being deleted with deletionPolicy retain: keeping the exclusions of $VPC_ID"
@@ -742,21 +746,31 @@ spec:
                         fi
                         echo "Vpc $INSTANCE is being deleted: deleting the exclusions of $VPC_ID"
                       else
-                        # Eviction, node drain, manual pod delete, API error: keep them.
-                        echo "Vpc $INSTANCE still wants its exclusions (HTTP $CODE): keeping them"
+                        # Eviction, node drain, manual pod delete, API error, or 404 (the
+                        # deletionPolicy is unknown then): keep them. DeleteSubnet reclaims a
+                        # subnet exclusion, and the teardown sweep covers the rest.
+                        echo "Vpc $INSTANCE still wants its exclusions or cannot be read (HTTP $CODE): keeping them"
                         exit 0
                       fi
                       # Only exclusions this graph created (tags), never one made by hand.
                       # Both subnet exclusions carry the vpc-id tag.
-                      for ID in $(aws ec2 describe-vpc-block-public-access-exclusions --max-results 1000 \
+                      IDS=$(aws ec2 describe-vpc-block-public-access-exclusions --max-results 1000 \
                         --filters Name=tag:platform.gitops.io/vpc-id,Values="$VPC_ID" Name=tag:managed-by,Values=kro Name=tag:platform.gitops.io/cluster,Values="$CLUSTER" \
-                        --query "VpcBlockPublicAccessExclusions[?State=='create-complete' || State=='update-complete' || State=='create-in-progress'].ExclusionId" --output text); do
+                        --query "VpcBlockPublicAccessExclusions[?State=='create-complete' || State=='update-complete' || State=='create-in-progress'].ExclusionId" --output text)
+                      # Request every delete first, then poll them together: the 300 s grace
+                      # must cover one wait, not one per exclusion.
+                      for ID in $IDS; do
                         aws ec2 delete-vpc-block-public-access-exclusion --exclusion-id "$ID" >/dev/null && echo "delete requested for $ID"
-                        for i in $(seq 1 25); do
+                      done
+                      for i in $(seq 1 25); do
+                        PENDING=""
+                        for ID in $IDS; do
                           STATE=$(aws ec2 describe-vpc-block-public-access-exclusions --exclusion-ids "$ID" \
                             --query "VpcBlockPublicAccessExclusions[0].State" --output text 2>/dev/null || echo gone)
                           echo "exclusion $ID state=$STATE"
-                          case "$STATE" in delete-complete|gone|None) break ;; esac
-                          sleep 10
+                          case "$STATE" in delete-complete|gone|None) ;; *) PENDING="$PENDING $ID" ;; esac
                         done
+                        IDS=$PENDING
+                        [ -z "$IDS" ] && break
+                        sleep 10
                       done
