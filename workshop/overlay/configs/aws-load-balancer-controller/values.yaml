@@ -10,3 +10,17 @@ tolerations:
   - key: CriticalAddonsOnly
     operator: Exists
     effect: NoSchedule
+
+# Tags the controller stamps on EVERY AWS resource it creates — ALBs, NLBs,
+# target groups and the LBC-managed backend security groups — on ALL workshop
+# clusters (hub + peeks-spoke-dev/prod, like the keys above). This closes the
+# SpringClean gap: those ELBv2 resources are created out-of-band by the
+# controller (not by CloudFormation or a kro RGD), so without this they carry no
+# auto-delete=no and the janitor reaps live load balancers. `defaultTags` must be
+# a real map here (the chart does `range .Values.defaultTags`), which the addon
+# ApplicationSet valuesObject cannot produce from the `platform_tags` annotation
+# (a templated value renders as a string), so it is set literally in this
+# workshop overlay — the same layer and value as config.yaml's platformTags
+# default. A per-Ingress/Service tag annotation still overrides it per resource.
+defaultTags:
+  auto-delete: "no"

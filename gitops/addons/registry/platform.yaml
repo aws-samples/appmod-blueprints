@@ -544,6 +544,11 @@ devlake:
     clusterName: '{{.metadata.annotations.aws_cluster_name}}'
     clusterRegion: '{{.metadata.annotations.aws_region}}'
     awsAccountId: '{{.metadata.annotations.aws_account_id}}'
+    # Platform-wide AWS tags (compact JSON string) from the cluster-secret
+    # `platform_tags` annotation, forwarded verbatim to the devlake chart which
+    # fromJson-parses it onto the RelationalDatabase RGD awsTags (SpringClean
+    # auto-delete=no on the RDS cluster/instance/subnet group/SG). Empty/absent -> "".
+    platformTags: '{{default "" (index .metadata.annotations "platform_tags")}}'
     namespace: devlake
     rds:
       vpcId: '{{default "" (index .metadata.annotations "aws_vpc_id")}}'
