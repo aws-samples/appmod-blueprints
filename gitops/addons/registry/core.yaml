@@ -14,6 +14,14 @@ default-storage-class:
     argocd.argoproj.io/sync-wave: '-1'
   goTemplateOptions:
     - "missingkey=zero"
+  valuesObject:
+    # Forward the cluster-secret `platform_tags` annotation (compact JSON, default
+    # "{}") to the chart so every dynamically-provisioned EBS volume gets a
+    # tagSpecification_N entry (SpringClean auto-delete=no, cost, compliance). Same
+    # pattern as backstage/devlake in registry/platform.yaml. The matching custom-tag
+    # IAM policy on the cluster role (eks/rg-eks.yaml clusterRole.inlinePolicies) is
+    # what makes CreateVolume accept the custom key.
+    platformTags: '{{default "{}" (index .metadata.annotations "platform_tags")}}'
   selector:
     matchExpressions:
       - key: enable_default_storage_class
