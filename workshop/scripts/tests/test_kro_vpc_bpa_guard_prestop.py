@@ -17,6 +17,7 @@ import os
 import stat
 import subprocess
 
+import pytest
 import yaml
 
 RG = os.path.join(
@@ -40,15 +41,18 @@ def _write_exe(path, body):
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
 
 
-def _run(tmp_path, code, instance, slow_polls=0):
-    """Run the preStop; return the ordered list of stub aws calls and the output."""
+def _run(tmp_path, code, instance, slow_polls=0, compact=True):
+    """Run the preStop; return the ordered list of stub aws calls and the output.
+
+    compact=True writes the JSON the way the API server returns it (no spaces)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "aws.log"
     log.touch()
     inst = tmp_path / "instance.json"
     fixture = tmp_path / "fixture.json"
-    fixture.write_text(json.dumps(instance) if instance is not None else "{}")
+    seps = (",", ":") if compact else (", ", ": ")
+    fixture.write_text(json.dumps(instance, separators=seps) if instance is not None else "{}")
     _write_exe(bin_dir / "curl", f"""
 out=""
 while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
@@ -104,8 +108,9 @@ def _deletes(calls):
     return [c for c in calls if c.startswith("ec2 delete-vpc-block-public-access-exclusion")]
 
 
-def test_retain_on_live_instance_keeps_both(tmp_path):
-    calls, out = _run(tmp_path, "200", _instance(policy="retain"))
+@pytest.mark.parametrize("compact", [True, False])
+def test_retain_on_live_instance_keeps_both(tmp_path, compact):
+    calls, out = _run(tmp_path, "200", _instance(policy="retain"), compact=compact)
     assert _deletes(calls) == []
     assert "deletionPolicy retain" in out
 

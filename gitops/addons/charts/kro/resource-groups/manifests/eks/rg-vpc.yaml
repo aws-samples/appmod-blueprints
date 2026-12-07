@@ -388,8 +388,9 @@ spec:
   #            background propagation would disappear at once and let kro delete the
   #            credentials while the pod is still terminating.
   #   update   A Job and a bare Pod cannot be changed in place, so their names carry a
-  #            version suffix (-v1). Bump it with any change to their spec (script, env,
-  #            image) so the new object replaces the old one instead of failing the apply.
+  #            version suffix (Job -v1, guard Pod -v2). Bump it with any change to their
+  #            spec (script, env, image) so the new object replaces the old one instead
+  #            of failing the apply.
   #            From the kro v0.9.4 source (instance/applyset): the old object is no longer
   #            in the applied set, so the instance's prune deletes it as an orphan. Not
   #            tested live, and the EKS managed kro build is not checked against it.
@@ -674,8 +675,9 @@ spec:
       kind: Pod
       metadata:
         namespace: ${schema.spec.name}
-        # -v1: bump with any change to this Pod's spec (see "update" above).
-        name: ${schema.spec.name}-vpc-bpa-guard-v1
+        # -v2: bump with any change to this Pod's spec (see "update" above).
+        # v2: deletionPolicy read from the live instance, both deletes before polling.
+        name: ${schema.spec.name}-vpc-bpa-guard-v2
         ownerReferences:
           - apiVersion: kro.run/v1alpha1
             kind: ${schema.kind}
@@ -772,5 +774,5 @@ spec:
                         done
                         IDS=$PENDING
                         [ -z "$IDS" ] && break
-                        sleep 10
+                        if [ "$i" -lt 25 ]; then sleep 10; fi
                       done
