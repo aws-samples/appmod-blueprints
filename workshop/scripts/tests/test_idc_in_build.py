@@ -201,7 +201,7 @@ CRED = [c for c in IDC if "DEBUG: LAMBDA_ARN" in c][0]
 FAKE_AWS_IDC = r"""#!/bin/sh
 echo "aws $*" >> "$LOG"
 case "$1 $2" in
-  "cloudformation describe-stacks") case "$*" in *SharedRoleArn*) echo arn:aws:iam::000000000000:role/shared;; *) echo None;; esac ;;
+  "cloudformation describe-stacks") case "$*" in *SharedRoleArn*) echo '"arn:aws:iam::000000000000:role/shared"';; *) echo null;; esac ;;
   "lambda list-functions") [ "$FAKE_LAMBDA" = 1 ] && echo arn:aws:lambda:us-west-2:000000000000:function:kc || echo None ;;
   "lambda invoke") echo '{"ParameterName":"p"}' > "$LAST" ; echo "payload=$*" >> "$LOG" ;;
 esac
@@ -273,8 +273,19 @@ res += [{"LogicalResourceId": f"ACMEBucket{n:03d}", "ResourceType": "AWS::S3::Bu
          "PhysicalResourceId": f"b{n}"} for n in range(144 - len(res))]
 pages = None
 if (svc, op) == ("cloudformation", "describe-stacks"):
-    out = {"Stacks": [{"StackName": stack, "Outputs": [
-        {"OutputKey": "SharedRoleArn", "OutputValue": "arn:aws:iam::000000000000:role/shared"}]}]}
+    # Listed before the workshop stack: a nested stack of it (its name starts with the root's)
+    # and another prefix's workshop stack whose name contains this one. Each has its own outputs.
+    def outs(tag):
+        return [{"OutputKey": "SharedRoleArn", "OutputValue": f"arn:aws:iam::000000000000:role/shared-{tag}"},
+                {"OutputKey": "KeycloakIDCCredentialsLambdaArn",
+                 "OutputValue": f"arn:aws:lambda:us-west-2:000000000000:function:kc-{tag}"}]
+    stacks = [{"StackName": f"{stack}-Nested-1", "ParentId": "arn:parent", "RootId": "arn:parent",
+               "Outputs": outs("nested")},
+              {"StackName": "x" + stack, "Outputs": outs("other")},
+              {"StackName": stack, "Outputs": outs("own")}]
+    out = {"Stacks": stacks}
+    if opts.get("output") == "text":  # paginated like the real CLI: --query per page
+        pages = [{"Stacks": [s]} for s in stacks]
 elif (svc, op) == ("cloudformation", "list-stack-resources"):
     assert opts.get("stack-name") == stack, opts
     out = {"StackResourceSummaries": res}
@@ -310,10 +321,12 @@ print(json.dumps(out) if opts.get("output") == "json" else text(out))
 '''
 
 
-@pytest.mark.parametrize("console,want", [(True, "ACMEIdcConsoleRole-x"), (False, "SharedRole-z")])
+@pytest.mark.parametrize("console,want", [(True, "ACMEIdcConsoleRole-x"), (False, "role/shared-own")])
 def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, console, want):
     """`task idc:configure` re-run without IDC_CONSOLE_ROLE_ARN: a stack with an IdcConsoleRole
-    uses it (the Lambda may assume only that role); an older stack keeps the SharedRole fallback."""
+    uses it (the Lambda may assume only that role); an older stack keeps the SharedRole fallback.
+    Both, and the Lambda, come from the workshop stack: not a nested stack of it, nor another
+    prefix's stack listed first; and from its outputs, not the by-name fallbacks."""
     pytest.importorskip("jmespath")
     (tmp_path / "bin").mkdir()
     for n, body in (("aws", FAKE_AWS_IDC_STACK.replace("{python}", sys.executable)),
@@ -330,6 +343,8 @@ def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, console, w
     log = (tmp_path / "log").read_text()
     assert want in log.split("payload=")[1], log
     assert ("SharedRoleArn" in log) is (not console)
+    assert "--function-name arn:aws:lambda:us-west-2:000000000000:function:kc-own " in log, log
+    assert "lambda list-functions" not in log and "iam list-roles" not in log, log
 
 
 def test_no_lambda_in_the_build_is_an_error_not_an_instance_profile_fallback(tmp_path):

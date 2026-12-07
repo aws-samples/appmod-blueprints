@@ -2768,8 +2768,15 @@ tasks:
       - printf '{{.C_STEP}}▸ Refreshing IDC integration credentials via Lambda...{{.C_RESET}}\n'
       - |
         [ "${DEBUG:-false}" = "true" ] && set -x
+        # The workshop stack: the root stack whose name starts with "<prefix>-workshop". Not
+        # contains(): a nested stack of it, or another prefix's stack (xacme vs acme), would match
+        # too. Pipe "| [0]" before .Outputs: a filter after .Outputs would apply to the list of
+        # Outputs lists, not to each stack's outputs, and never match. --output json: describe-stacks
+        # is paginated, and with text the CLI applies --query to each page (one line per page).
+        STACK_Q="Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId]"
         LAMBDA_ARN=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-          --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].Outputs[?OutputKey=='KeycloakIDCCredentialsLambdaArn'].OutputValue | [0][0]" --output text 2>/dev/null) || LAMBDA_ARN=""
+          --query "$STACK_Q | [0].Outputs[?OutputKey=='KeycloakIDCCredentialsLambdaArn'].OutputValue | [0]" \
+          --output json 2>/dev/null | jq -r '. // empty') || LAMBDA_ARN=""
         # Fallback: find Lambda by name pattern if not in CFN outputs
         case "$LAMBDA_ARN" in
           ""|None)
@@ -2813,7 +2820,7 @@ tasks:
             # line per page (e.g. "None" then the role name), which no longer matches a role name.
             if [ -z "$ROLE_ARN" ]; then
               STACK=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-                --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].StackName | [0]" --output text 2>/dev/null) || STACK=""
+                --query "$STACK_Q.StackName | [0]" --output json 2>/dev/null | jq -r '. // empty') || STACK=""
               case "$STACK" in ""|None) ;; *)
                 RN=$(aws cloudformation list-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
                   --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role' && contains(LogicalResourceId,'IdcConsoleRole')].PhysicalResourceId | [0]" \
@@ -2826,8 +2833,8 @@ tasks:
               ;; esac
             fi
             [ -n "$ROLE_ARN" ] || ROLE_ARN=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-              --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].Outputs[?OutputKey=='SharedRoleArn'].OutputValue | [0][0]" \
-              --output text 2>/dev/null | grep -o 'arn:aws:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+              --query "$STACK_Q | [0].Outputs[?OutputKey=='SharedRoleArn'].OutputValue | [0]" \
+              --output json 2>/dev/null | jq -r '. // empty' | grep -o 'arn:aws:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
             case "$ROLE_ARN" in
               ""|None)
                 ROLE_ARN=$(aws iam list-roles --region {{.AWS_REGION}} \
