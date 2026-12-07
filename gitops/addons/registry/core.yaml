@@ -21,6 +21,17 @@ default-storage-class:
     # pattern as backstage/devlake in registry/platform.yaml. The matching custom-tag
     # IAM policy on the cluster role (eks/rg-eks.yaml clusterRole.inlinePolicies) is
     # what makes CreateVolume accept the custom key.
+    #
+    # PROVIDER SCOPE: this entry is provider-agnostic (selected by
+    # enable_default_storage_class on any cluster), but the custom-tag IAM relaxation
+    # lives ONLY in the kro/ACK path (eks/rg-eks.yaml). The crossplane/terraform/byoc
+    # Auto Mode cluster role attaches the managed AmazonEKSBlockStoragePolicy with no
+    # such relaxation, so a non-empty platform_tags there would make CreateVolume fail
+    # with UnauthorizedOperation and break PVC provisioning. This is safe today because
+    # platform_tags is set ONLY by clusters-kro.yaml (kro/ACK) — crossplane/terraform
+    # clusters render empty platformTags and emit no custom tag. SUPPORTED ONLY on the
+    # kro/ACK provider: do NOT give a non-empty platform_tags to a non-kro/ACK cluster
+    # until the same relaxation is added to that provider's cluster-role composition.
     platformTags: '{{default "{}" (index .metadata.annotations "platform_tags")}}'
   selector:
     matchExpressions:
