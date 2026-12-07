@@ -201,8 +201,9 @@ CRED = [c for c in IDC if "DEBUG: LAMBDA_ARN" in c][0]
 FAKE_AWS_IDC = r"""#!/bin/sh
 echo "aws $*" >> "$LOG"
 case "$1 $2" in
-  "cloudformation describe-stacks") case "$*" in *SharedRoleArn*) echo '"arn:aws:iam::000000000000:role/shared"';; *) echo null;; esac ;;
-  "lambda list-functions") [ "$FAKE_LAMBDA" = 1 ] && echo arn:aws:lambda:us-west-2:000000000000:function:kc || echo None ;;
+  "cloudformation describe-stacks") echo '[{"StackName": "acme-workshop", "Outputs": [{"OutputKey": "SharedRoleArn", "OutputValue": "arn:aws:iam::000000000000:role/shared"}]}]' ;;
+  "cloudformation list-stack-resources") echo null ;;
+  "lambda list-functions") [ "$FAKE_LAMBDA" = 1 ] && echo '"arn:aws:lambda:us-west-2:000000000000:function:kc"' || echo null ;;
   "lambda invoke") echo '{"ParameterName":"p"}' > "$LAST" ; echo "payload=$*" >> "$LOG" ;;
 esac
 exit 0
@@ -242,9 +243,17 @@ def test_credentials_without_the_build_role_still_use_the_ide_role(tmp_path):
 # Fake CLI that applies --query with jmespath, as the real CLI does, to a 144-resource stack: a
 # wrong filter or resource type in the lookup picks a decoy or nothing, and the test fails.
 # describe-stack-resources is not faked (it returns only the first 100 resources).
-# list-stack-resources is paginated in pages of 100, like the real CLI: with --output json/yaml
-# it merges the pages before --query; with --output text it applies --query to each page and
-# prints one line per page, so a text lookup sees "None" for the page without the role.
+# list-stack-resources (100 per page), describe-stacks (1 stack per page here) and list-functions
+# (50 per page) are paginated like the real CLI: with --output json/yaml it merges the pages
+# before --query; with --output text it applies --query to each page and prints one line per
+# page, so a text lookup sees "None" for a page without the match.
+# describe-stacks lists, before the workshop stack, a nested stack of it and another prefix's
+# workshop stack (xacme vs acme), each with its own outputs and resources. FAKE_SHAPE:
+#   outputs     the workshop stack exports SharedRoleArn and KeycloakIDCCredentialsLambdaArn
+#               (stacks before v0.3.0);
+#   no-outputs  the current template shape: neither output, the Lambda is a stack resource;
+#   two-roots   no-outputs plus a sibling root stack "acme-workshop-test" listed first.
+# FAKE_FAIL=<op> makes that operation fail like an expired session (exit 254).
 FAKE_AWS_IDC_STACK = r'''#!{python} -I
 import json, os, sys
 import jmespath
@@ -257,37 +266,57 @@ while i < len(rest):
         opts[rest[i][2:]] = rest[i + 1]; i += 2
     else:
         opts[rest[i][2:]] = ""; i += 1
+if os.environ.get("FAKE_FAIL") == op:
+    sys.stderr.write(f"An error occurred (ExpiredToken) when calling the {op} operation: expired\n")
+    sys.exit(254)
 console = os.environ["FAKE_CONSOLE"] == "1"
+shape = os.environ.get("FAKE_SHAPE", "outputs")
 stack = "acme-workshop-team-stack"
-res = [{"LogicalResourceId": f"ACMERole{n:03d}", "ResourceType": "AWS::IAM::Role",
-        "PhysicalResourceId": f"{stack}-ACMERole{n:03d}-y"} for n in range(110)]
-# decoys before the real role: a policy whose logical ID contains the name, another role type
-res.append({"LogicalResourceId": "ACMEIdcConsoleRoleDefaultPolicy1A2B", "ResourceType": "AWS::IAM::Policy",
-            "PhysicalResourceId": "decoy-policy"})
-res.append({"LogicalResourceId": "ACMEIdcConsoleRoleProfile", "ResourceType": "AWS::IAM::InstanceProfile",
-            "PhysicalResourceId": "decoy-profile"})
-if console:
-    res.append({"LogicalResourceId": "ACMEIdcConsoleRole1C2D3E4F", "ResourceType": "AWS::IAM::Role",
-                "PhysicalResourceId": f"{stack}-ACMEIdcConsoleRole-x"})
-res += [{"LogicalResourceId": f"ACMEBucket{n:03d}", "ResourceType": "AWS::S3::Bucket",
-         "PhysicalResourceId": f"b{n}"} for n in range(144 - len(res))]
+def fn(tag):
+    return f"{stack}-KeycloakIDCIntegrationFun-{tag}"
+def resources(tag, with_console):
+    res = [{"LogicalResourceId": f"ACMERole{n:03d}", "ResourceType": "AWS::IAM::Role",
+            "PhysicalResourceId": f"{tag}-ACMERole{n:03d}-y"} for n in range(110)]
+    # decoys before the real ones: a policy whose logical ID contains the name, another role
+    # type, the Lambda's own service role and the custom resource that calls it
+    res.append({"LogicalResourceId": "ACMEIdcConsoleRoleDefaultPolicy1A2B", "ResourceType": "AWS::IAM::Policy",
+                "PhysicalResourceId": "decoy-policy"})
+    res.append({"LogicalResourceId": "ACMEIdcConsoleRoleProfile", "ResourceType": "AWS::IAM::InstanceProfile",
+                "PhysicalResourceId": "decoy-profile"})
+    res.append({"LogicalResourceId": "KeycloakIDCIntegrationFunctionServiceRole9B2E5182",
+                "ResourceType": "AWS::IAM::Role", "PhysicalResourceId": f"{tag}-KeycloakServiceRole"})
+    res.append({"LogicalResourceId": "KeycloakIDCIntegrationResource", "ResourceType": "AWS::CloudFormation::CustomResource",
+                "PhysicalResourceId": "decoy-custom"})
+    res.append({"LogicalResourceId": "KeycloakIDCIntegrationFunction6062B9EC", "ResourceType": "AWS::Lambda::Function",
+                "PhysicalResourceId": fn(tag)})
+    if with_console:
+        res.append({"LogicalResourceId": "ACMEIdcConsoleRole1C2D3E4F", "ResourceType": "AWS::IAM::Role",
+                    "PhysicalResourceId": f"{tag}-ACMEIdcConsoleRole-x"})
+    res += [{"LogicalResourceId": f"ACMEBucket{n:03d}", "ResourceType": "AWS::S3::Bucket",
+             "PhysicalResourceId": f"b{n}"} for n in range(144 - len(res))]
+    return res
+def outs(tag):
+    if shape != "outputs":
+        return [{"OutputKey": "IdeUrl", "OutputValue": "https://ide.example"}]
+    return [{"OutputKey": "SharedRoleArn", "OutputValue": f"arn:aws:iam::000000000000:role/shared-{tag}"},
+            {"OutputKey": "KeycloakIDCCredentialsLambdaArn",
+             "OutputValue": f"arn:aws:lambda:us-west-2:000000000000:function:kc-{tag}"}]
+stacks = [{"StackName": f"{stack}-Nested-1", "ParentId": "arn:parent", "RootId": "arn:parent",
+           "Outputs": outs("nested")},
+          {"StackName": "x" + stack, "Outputs": outs("other")},
+          {"StackName": stack, "Outputs": outs("own")}]
+tags = {f"{stack}-Nested-1": "nested", "x" + stack: "other", stack: "own"}
+if shape == "two-roots":
+    stacks.insert(0, {"StackName": "acme-workshop-test", "Outputs": outs("test")})
+    tags["acme-workshop-test"] = "test"
 pages = None
 if (svc, op) == ("cloudformation", "describe-stacks"):
-    # Listed before the workshop stack: a nested stack of it (its name starts with the root's)
-    # and another prefix's workshop stack whose name contains this one. Each has its own outputs.
-    def outs(tag):
-        return [{"OutputKey": "SharedRoleArn", "OutputValue": f"arn:aws:iam::000000000000:role/shared-{tag}"},
-                {"OutputKey": "KeycloakIDCCredentialsLambdaArn",
-                 "OutputValue": f"arn:aws:lambda:us-west-2:000000000000:function:kc-{tag}"}]
-    stacks = [{"StackName": f"{stack}-Nested-1", "ParentId": "arn:parent", "RootId": "arn:parent",
-               "Outputs": outs("nested")},
-              {"StackName": "x" + stack, "Outputs": outs("other")},
-              {"StackName": stack, "Outputs": outs("own")}]
     out = {"Stacks": stacks}
-    if opts.get("output") == "text":  # paginated like the real CLI: --query per page
+    if opts.get("output") == "text":
         pages = [{"Stacks": [s]} for s in stacks]
 elif (svc, op) == ("cloudformation", "list-stack-resources"):
-    assert opts.get("stack-name") == stack, opts
+    tag = tags[opts["stack-name"]]
+    res = resources(tag, console)
     out = {"StackResourceSummaries": res}
     if opts.get("output") == "text":
         pages = [{"StackResourceSummaries": res[n:n + 100]} for n in range(0, len(res), 100)]
@@ -296,8 +325,14 @@ elif (svc, op) == ("iam", "list-roles"):
 elif (svc, op) == ("iam", "get-role"):
     out = {"Role": {"Arn": "arn:aws:iam::000000000000:role/" + opts["role-name"]}}
 elif (svc, op) == ("lambda", "list-functions"):
-    out = {"Functions": [{"FunctionName": "acme-KeycloakIDCIntegration",
-                          "FunctionArn": "arn:aws:lambda:us-west-2:000000000000:function:kc"}]}
+    # another stack's integration function is the first match, on page 2
+    funcs = [{"FunctionName": f"f{n}", "FunctionArn": f"arn:aws:lambda:us-west-2:000000000000:function:f{n}"}
+             for n in range(55)]
+    funcs.append({"FunctionName": fn("other"),
+                  "FunctionArn": "arn:aws:lambda:us-west-2:000000000000:function:" + fn("other")})
+    out = {"Functions": funcs}
+    if opts.get("output") == "text":
+        pages = [{"Functions": funcs[n:n + 50]} for n in range(0, len(funcs), 50)]
 elif (svc, op) == ("lambda", "invoke"):
     open(os.environ["LAST"], "w").write('{"ParameterName":"p"}')
     with open(os.environ["LOG"], "a") as f:
@@ -321,30 +356,71 @@ print(json.dumps(out) if opts.get("output") == "json" else text(out))
 '''
 
 
-@pytest.mark.parametrize("console,want", [(True, "ACMEIdcConsoleRole-x"), (False, "role/shared-own")])
-def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, console, want):
-    """`task idc:configure` re-run without IDC_CONSOLE_ROLE_ARN: a stack with an IdcConsoleRole
-    uses it (the Lambda may assume only that role); an older stack keeps the SharedRole fallback.
-    Both, and the Lambda, come from the workshop stack: not a nested stack of it, nor another
-    prefix's stack listed first; and from its outputs, not the by-name fallbacks."""
+def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None):
     pytest.importorskip("jmespath")
-    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin").mkdir(exist_ok=True)
     for n, body in (("aws", FAKE_AWS_IDC_STACK.replace("{python}", sys.executable)),
                     ("curl", '#!/bin/sh\necho "curl $*" >> "$LOG"\n')):
         (tmp_path / "bin" / n).write_text(body)
         (tmp_path / "bin" / n).chmod(0o755)
     block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
-               LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0")
+               LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0",
+               FAKE_SHAPE=shape, FAKE_FAIL=fail or "")
     env.pop("IDC_CONSOLE_ROLE_ARN", None)
+    env.pop("WORKSHOP_STACK_NAME", None)
+    if stack_env:
+        env["WORKSHOP_STACK_NAME"] = stack_env
     (tmp_path / "log").write_text("")
-    r = subprocess.run(["bash", "-c", block], env=env, capture_output=True, text=True, timeout=30)
+    # the Taskfile's own shell options (set: [errexit, nounset, pipefail])
+    r = subprocess.run(["bash", "-euo", "pipefail", "-c", block], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stdout + r.stderr
     log = (tmp_path / "log").read_text()
-    assert want in log.split("payload=")[1], log
-    assert ("SharedRoleArn" in log) is (not console)
-    assert "--function-name arn:aws:lambda:us-west-2:000000000000:function:kc-own " in log, log
-    assert "lambda list-functions" not in log and "iam list-roles" not in log, log
+    (invoke,) = [line for line in log.splitlines() if line.startswith("aws lambda invoke")]
+    return r.stdout + r.stderr, log, invoke, log.split("payload=")[1]
+
+
+@pytest.mark.parametrize("shape", ["outputs", "no-outputs"])
+@pytest.mark.parametrize("console,want", [(True, "own-ACMEIdcConsoleRole-x"), (False, None)])
+def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, shape, console, want):
+    """`task idc:configure` re-run without IDC_CONSOLE_ROLE_ARN: a stack with an IdcConsoleRole
+    uses it (the Lambda may assume only that role); an older stack keeps the SharedRole fallback.
+    The role and the Lambda come from the workshop stack, not from a nested stack of it nor from
+    another prefix's stack listed first, and not from the first match by name in the account."""
+    out, log, invoke, payload = _run_stack(tmp_path, console, shape)
+    if want is None:  # the stack's SharedRoleArn output where it exists, else the by-name fallback
+        want = "role/shared-own" if shape == "outputs" else "role/acme-SharedRole-z"
+    assert want in payload, log
+    assert "--function-name acme-workshop-team-stack-KeycloakIDCIntegrationFun-own " in invoke, log
+    assert "lambda list-functions" not in log, log
+    assert ("iam list-roles" in log) is (not console and shape != "outputs"), log
+    assert "WARN" not in out, out
+
+
+def test_several_root_stacks_warn_and_can_be_chosen(tmp_path):
+    out, log, invoke, _ = _run_stack(tmp_path, True, "two-roots")
+    assert "WARN: several workshop stacks (acme-workshop-test, acme-workshop-team-stack)" in out, out
+    assert "WORKSHOP_STACK_NAME" in out and "KeycloakIDCIntegrationFun-test " in invoke, log
+    out, log, invoke, payload = _run_stack(tmp_path, True, "two-roots", stack_env="acme-workshop-team-stack")
+    assert "WARN" not in out, out
+    assert "KeycloakIDCIntegrationFun-own " in invoke and "own-ACMEIdcConsoleRole-x" in payload, log
+
+
+@pytest.mark.parametrize("fail,what", [("describe-stacks", "describe-stacks"),
+                                       ("list-stack-resources", "list-stack-resources acme-workshop-team-stack"),
+                                       ("get-role", "iam get-role own-ACMEIdcConsoleRole-x")])
+def test_a_failed_lookup_warns_before_the_fallback(tmp_path, fail, what):
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs", fail=fail)
+    assert f"WARN: {what} failed: An error occurred (ExpiredToken)" in out, out
+    assert "role/acme-SharedRole-z" in payload, log  # the fallback still runs, as before
+
+
+def test_by_name_lambda_fallback_reads_every_page(tmp_path):
+    # describe-stacks fails, so no stack is known: the Lambda comes from list-functions, whose
+    # first match is on page 2
+    out, log, invoke, _ = _run_stack(tmp_path, False, "no-outputs", fail="describe-stacks")
+    assert invoke.startswith("aws lambda invoke --function-name arn:aws:lambda:us-west-2:000000000000:function:"
+                             "acme-workshop-team-stack-KeycloakIDCIntegrationFun-other "), log
 
 
 def test_no_lambda_in_the_build_is_an_error_not_an_instance_profile_fallback(tmp_path):

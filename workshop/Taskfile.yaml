@@ -2770,19 +2770,52 @@ tasks:
         [ "${DEBUG:-false}" = "true" ] && set -x
         # The workshop stack: the root stack whose name starts with "<prefix>-workshop". Not
         # contains(): a nested stack of it, or another prefix's stack (xacme vs acme), would match
-        # too. Pipe "| [0]" before .Outputs: a filter after .Outputs would apply to the list of
-        # Outputs lists, not to each stack's outputs, and never match. --output json: describe-stacks
-        # is paginated, and with text the CLI applies --query to each page (one line per page).
-        STACK_Q="Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId]"
-        LAMBDA_ARN=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-          --query "$STACK_Q | [0].Outputs[?OutputKey=='KeycloakIDCCredentialsLambdaArn'].OutputValue | [0]" \
-          --output json 2>/dev/null | jq -r '. // empty') || LAMBDA_ARN=""
-        # Fallback: find Lambda by name pattern if not in CFN outputs
+        # too. WORKSHOP_STACK_NAME picks one when the account has several (e.g. a test stack).
+        # --output json: describe-stacks, list-stack-resources and list-functions are paginated,
+        # and with text the CLI applies --query to each page and prints one line per page. A
+        # failed lookup prints a WARN with its first error line, then falls back as before.
+        IDC_ERR=/tmp/idc-configure-lookup.err
+        warn_lookup() { echo "WARN: $1 failed: $(head -1 "$IDC_ERR" 2>/dev/null)" >&2; }  # stderr: also called in $(...)
+        command -v jq >/dev/null 2>&1 || echo "WARN: jq not found: the workshop stack lookups are skipped."
+        ROOTS=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
+          --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, Outputs: Outputs}" \
+          --output json 2>"$IDC_ERR") || { warn_lookup "describe-stacks"; ROOTS=""; }
+        [ -n "$ROOTS" ] || ROOTS='[]'
+        STACK="${WORKSHOP_STACK_NAME:-}"
+        if [ -z "$STACK" ]; then
+          STACK=$(echo "$ROOTS" | jq -r '.[0].StackName // empty' 2>/dev/null) || STACK=""
+          N_ROOTS=$(echo "$ROOTS" | jq length 2>/dev/null) || N_ROOTS=0
+          if [ "${N_ROOTS:-0}" -gt 1 ]; then
+            echo "WARN: several workshop stacks ($(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")')); using $STACK. Set WORKSHOP_STACK_NAME to choose."
+          fi
+        fi
+        # An output of the workshop stack, or empty.
+        stack_output() {
+          echo "$ROOTS" | jq -r --arg s "$STACK" --arg k "$1" \
+            '[.[] | select(.StackName == $s) | .Outputs[]? | select(.OutputKey == $k) | .OutputValue][0] // empty' 2>/dev/null || true
+        }
+        # The physical ID of the workshop stack's first resource of type $1 whose logical ID
+        # contains $2, or empty. list-stack-resources, not describe-stack-resources: the latter
+        # returns only the first 100 resources, and the workshop stack has more.
+        stack_resource() {
+          _out=$(aws cloudformation list-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
+            --query "StackResourceSummaries[?ResourceType=='$1' && contains(LogicalResourceId,'$2')].PhysicalResourceId | [0]" \
+            --output json 2>"$IDC_ERR") || { warn_lookup "list-stack-resources $STACK"; return 0; }
+          echo "$_out" | jq -r '. // empty' 2>/dev/null || true
+        }
+        # The stack's own IDC credentials Lambda (current stacks have no output for it); stacks
+        # before v0.3.0 export it as KeycloakIDCCredentialsLambdaArn.
+        LAMBDA_ARN=""
+        if [ -n "$STACK" ]; then
+          LAMBDA_ARN=$(stack_resource AWS::Lambda::Function KeycloakIDCIntegration) || LAMBDA_ARN=""
+        fi
+        [ -n "$LAMBDA_ARN" ] || LAMBDA_ARN=$(stack_output KeycloakIDCCredentialsLambdaArn) || LAMBDA_ARN=""
+        # Fallback: the first function by name in the account
         case "$LAMBDA_ARN" in
           ""|None)
             LAMBDA_ARN=$(aws lambda list-functions --region {{.AWS_REGION}} \
               --query "Functions[?contains(FunctionName,'KeycloakIDCIntegration')].FunctionArn | [0]" \
-              --output text 2>/dev/null) || LAMBDA_ARN=""
+              --output json 2>/dev/null | jq -r '. // empty') || LAMBDA_ARN=""
             case "$LAMBDA_ARN" in None) LAMBDA_ARN="" ;; esac
           ;;
         esac
@@ -2814,32 +2847,23 @@ tasks:
             # no longer assume there (AssumeRole AccessDenied). Such a re-run needs credentials
             # that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator
             # credentials): the IDE role of those stacks is denied both.
-            # list-stack-resources, not describe-stack-resources: the latter returns only the
-            # first 100 resources. --output json, not text: the CLI merges the pages before
-            # --query only for json/yaml; with text it applies --query to each page and prints one
-            # line per page (e.g. "None" then the role name), which no longer matches a role name.
-            if [ -z "$ROLE_ARN" ]; then
-              STACK=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-                --query "$STACK_Q.StackName | [0]" --output json 2>/dev/null | jq -r '. // empty') || STACK=""
-              case "$STACK" in ""|None) ;; *)
-                RN=$(aws cloudformation list-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
-                  --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role' && contains(LogicalResourceId,'IdcConsoleRole')].PhysicalResourceId | [0]" \
-                  --output json 2>/dev/null | jq -r '. // empty') || RN=""
-                case "$RN" in ""|None) ;; *)
-                  ROLE_ARN=$(aws iam get-role --role-name "$RN" --query 'Role.Arn' --output text 2>/dev/null \
-                    | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
-                  [ -z "$ROLE_ARN" ] || echo "  console role: IdcConsoleRole of stack $STACK (IDC_CONSOLE_ROLE_ARN not set)"
-                ;; esac
-              ;; esac
+            if [ -z "$ROLE_ARN" ] && [ -n "$STACK" ]; then
+              RN=$(stack_resource AWS::IAM::Role IdcConsoleRole) || RN=""
+              if [ -n "$RN" ]; then
+                if ROLE_OUT=$(aws iam get-role --role-name "$RN" --query 'Role.Arn' --output text 2>"$IDC_ERR"); then
+                  ROLE_ARN=$(echo "$ROLE_OUT" | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                else
+                  warn_lookup "iam get-role $RN"
+                fi
+                [ -z "$ROLE_ARN" ] || echo "  console role: IdcConsoleRole of stack $STACK (IDC_CONSOLE_ROLE_ARN not set)"
+              fi
             fi
-            [ -n "$ROLE_ARN" ] || ROLE_ARN=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-              --query "$STACK_Q | [0].Outputs[?OutputKey=='SharedRoleArn'].OutputValue | [0]" \
-              --output json 2>/dev/null | jq -r '. // empty' | grep -o 'arn:aws:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+            [ -n "$ROLE_ARN" ] || ROLE_ARN=$(stack_output SharedRoleArn | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
             case "$ROLE_ARN" in
               ""|None)
                 ROLE_ARN=$(aws iam list-roles --region {{.AWS_REGION}} \
                   --query "Roles[?contains(RoleName,'SharedRole')].Arn | [0]" \
-                  --output text 2>/dev/null | grep -o 'arn:aws:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                  --output text 2>/dev/null | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
                 case "$ROLE_ARN" in None) ROLE_ARN="" ;; esac
               ;;
             esac
