@@ -13,8 +13,9 @@ spec:
     consolidationPolicy: WhenEmpty
     consolidateAfter: 5m
     budgets:
-    # ONE always-on cap, deliberately NOT "0" and deliberately without `reasons`.
-    # Full rationale and the upstream code references are in issue #1332. In short:
+    # ONE always-on cap, deliberately NOT "0" and deliberately without `reasons`,
+    # plus ONE scheduled hold on Drift only. Full rationale and the upstream code
+    # references are in issue #1332. In short:
     #
     #  - The most restrictive ACTIVE budget wins, and an UNscheduled budget is active
     #    at every hour. The unscheduled `nodes: "0"` this pool used to carry therefore
@@ -27,17 +28,29 @@ spec:
     #    COMPLEMENTARY SCHEDULED budgets, because next to an always-on cap a window
     #    can only narrow and is dead config. One always-on cap is simpler, so that is
     #    what this pool keeps.
-    #  - Leaving `reasons` unset lets the CRD default it to Empty, Drifted and
-    #    Underutilized, so this one cap bounds all three at one node at a time (node
-    #    repair, `Unhealthy`, is not among them). Narrowing it to `reasons: ["Empty"]`
-    #    would leave Drifted covered by no active budget, and a reason that no active
-    #    budget covers is UNBOUNDED upstream — drift would then be free to replace
-    #    every accelerator node concurrently.
+    #  - An unset `reasons` applies this cap to every disruption reason (Karpenter
+    #    v1.14/v1.15: `budget.Reasons == nil` matches all of them, `Unhealthy` node
+    #    repair included on v1.15), so it bounds Empty and Drifted at one node at a
+    #    time. Narrowing it to `reasons: ["Empty"]` would leave Drifted covered by no
+    #    active budget during the window, and a reason that no active budget covers
+    #    is UNBOUNDED upstream — drift could then replace every accelerator node
+    #    concurrently.
+    #  - EKS Auto Mode drifts nodes whenever it releases a new AMI (roughly weekly).
+    #    Without a hold, every node here would be replaced at whatever hour the AMI
+    #    lands, evicting a loaded model or a running job mid-session. The scheduled
+    #    `Drifted` budget blocks drift 03:00->02:00 (next day) UTC, the same 02:00-03:00
+    #    UTC window as the `*-peeks` pools; inside the window the `"1"` cap applies.
+    #    Empty nodes are still reclaimed at any hour.
     #
     # UPGRADE NOTE: on a cluster where `nodes: "0"` had been blocking Drift, nodes
-    # that are already drifted become replaceable on the next sync — one at a time,
-    # within terminationGracePeriod — which evicts their pods.
+    # that are already drifted become replaceable in the next 02:00-03:00 UTC window
+    # — one at a time, within terminationGracePeriod — which evicts their pods. Each
+    # new Auto Mode AMI drifts the nodes again, and they are replaced in the window.
     - nodes: "1"
+    - nodes: "0"
+      reasons: ["Drifted"]
+      schedule: "0 3 * * *"
+      duration: 23h
   template:
     metadata:
       labels:
