@@ -441,6 +441,9 @@ data:
       aws_account_id: '{{ .Values.global.accountId }}'
       admin_role_name: '{{ .Values.admin_role_name }}'
       resource_prefix: '{{ .Values.global.resource_prefix }}'
+      # Platform-wide AWS tags (compact JSON string) the ddb-table scaffolder reads
+      # to tag self-service DynamoDB tables (SpringClean auto-delete=no). "{}" if unset.
+      platform_tags: '{{ .Values.platform_tags | default "{}" }}'
       hub_cluster_name: '{{ .Values.global.clusterName }}'
       spoke_dev_cluster_name: '{{ .Values.spoke_dev_cluster_name | default (printf "%s-spoke-dev" .Values.global.resource_prefix) }}'
       spoke_prod_cluster_name: '{{ .Values.spoke_prod_cluster_name | default (printf "%s-spoke-prod" .Values.global.resource_prefix) }}'

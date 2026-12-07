@@ -2,6 +2,10 @@ backstage_image: ""
 git_username: ""
 gitlab_domain_name: ""
 working_repo: ""
+# Platform-wide AWS tags (compact JSON string, e.g. '{"auto-delete":"no"}') surfaced
+# on the system-info entity for the ddb-table scaffolder. Set by the registry from the
+# cluster-secret platform_tags annotation; "{}" = no extra tags.
+platform_tags: "{}"
 ingress_domain_name: ""
 workshop_git_branch: "main"
 # Upstream repo URLs exposed in the system-info entity (set from the hub cluster secret

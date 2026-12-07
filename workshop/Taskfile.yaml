@@ -2299,6 +2299,12 @@ tasks:
     desc: "Pre-deploy the Rust app to dev with kro (Path A 30_CD kro tab, dev only) via the event GitLab repo (flagged, idempotent, non-fatal)"
     vars:
       APP_NAME: '{{.PREWARM_RUST_APP | default "rust"}}'
+      # Platform-wide AWS tags (compact JSON) threaded onto the AppmodService
+      # awsTags so the Rust app's DynamoDB table carries auto-delete=no. Sourced
+      # from config's platformTags (same value hub:seed stamps on the cluster-secret
+      # platform_tags annotation). Empty/absent -> {} (the template default stands).
+      PLATFORM_TAGS:
+        sh: yq -o=json -I=0 '.platformTags // {}' {{.CONFIG_FILE}} 2>/dev/null || echo '{}'
       ENABLED:
         sh: |
           ENV_OVERRIDE="${PREWARM_PATH_A:-}"
@@ -2446,6 +2452,15 @@ tasks:
           -e "s|\${AWS_ACCOUNT_ID}|${ACC}|" \
           -e "s|\${AWS_REGION}|${REGION}|" \
           deployment/dev/application.yaml || RENDER_OK=""; }
+        # Thread the live platform tags onto the AppmodService awsTags (overrides the
+        # template's auto-delete=no default). yq writes the parsed map, so JSON quotes
+        # are handled natively (no shell/sed quoting hazard). Only when platform_tags is
+        # a NON-EMPTY map — an empty/invalid value leaves the template's auto-delete=no
+        # default in place rather than wiping it.
+        [ -n "$RENDER_OK" ] && { PT='{{.PLATFORM_TAGS}}'; \
+          if printf '%s' "$PT" | yq -e 'type == "!!map" and length > 0' >/dev/null 2>&1; then \
+            PT="$PT" yq -i '.spec.awsTags = (strenv(PT) | from_json)' deployment/dev/application.yaml || RENDER_OK=""; \
+          fi; }
         FILES="deployment/dev/application.yaml"
         if [ -n "$WRITE_SVC" ]; then
           [ -n "$RENDER_OK" ] && { cp deployment/templates/kro/services.yaml deployment/dev/services.yaml \

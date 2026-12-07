@@ -9,3 +9,5 @@ spec:
   accountId: "${{values.accountId}}"
   attributeName: ${{values.attributeName}}
   attributeType: ${{values.attributeType}}
+  # Platform AWS tags (flow mapping, e.g. {"auto-delete":"no"}) from system-info.
+  awsTags: ${{values.awsTags}}
