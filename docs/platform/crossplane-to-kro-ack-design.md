@@ -13,14 +13,18 @@ which `kind-kro-ack` installs on top of the platform.
 Conventions used below:
 
 - File paths are relative to the root of each repo. `oap/...` means the OAP repo. Line
-  numbers are against `main` at `9c1454d4` (appmod) and may drift.
-- **Verified** means read in the code or in upstream docs. **Hypothesis** means it still has
-  to be confirmed, usually by a read-only check on a live hub (see
-  [Live checks](#live-checks-batch-l0)). Nothing in this document has been tested on a live
-  cluster yet.
+  numbers are against `main` at `9c1454d4` (appmod) and `9483a5b` (OAP), and may drift.
+- **Verified** means read in the code at those SHAs, or in upstream docs. **Hypothesis** means
+  it still has to be confirmed, usually by a read-only check on a live hub (see
+  [Live checks](#live-checks-batch-l0)). Facts about upstream ACK and kro controllers (CRD
+  lists, enums, feature gates, resync period) were read in the upstream repos and docs, not
+  re-checked against the version served by the managed capability; L0 does that. Nothing in
+  this document has been tested on a live cluster yet.
 
-Related: #813 (duplicate `IAMRoleSelector` scope causes a silent ACK reconcile loop),
-#1233 (why the `rg-eks` addons JSON is not used to carry new flags),
+Related: #813 (an `S3Bucket` RGD created `IAMRoleSelector`s with a duplicate scope, which put
+ACK in a silent reconcile loop), #1233 (day-2 re-push of a spoke config: it explains why a spec
+change of the `rg-eks` config node would overwrite keys of the pivoted hub config, and why
+`omit()` is not available on managed kro),
 `docs/platform/ack-pod-identity-design.md` (the `ack-pod-identity` model reused here).
 
 ## Contents
@@ -55,8 +59,9 @@ costs that ACK as a managed capability does not have:
 - **In-cluster footprint.** Crossplane core and each `provider-aws-*` run as pods, with their
   own memory, RBAC, webhooks and credential bootstrap. ACK controllers run in the EKS-managed
   control plane; no controller pod runs in the cluster.
-- **API budget.** The hub serves about 830 Crossplane CRDs, 188 of which are already avoided by
-  `defaultActivations` (comment in `gitops/addons/registry/platform.yaml:19-29`). ACK CRDs
+- **API budget.** With every managed resource activated, a fresh hub would create about 830
+  Crossplane CRDs; `defaultActivations` already avoids 188 of them, so the hub still serves
+  about 640 (comment in `gitops/addons/registry/platform.yaml:19-29`). ACK CRDs
   still count in the cluster API, so the gain comes from removing Crossplane CRDs and pods,
   not from ACK CRDs being free.
 - **Operational load.** Provider pods have been OOMKilled during installs (the OAP AgentCore
@@ -73,6 +78,8 @@ Goals:
    or Helm templates) instead of Crossplane, wherever an ACK controller exists.
 2. Reach zero Crossplane on `kind-kro-ack` spokes, then on the hub when the remaining
    resources have a non-Crossplane home (see [L10](#l10-crossplane-off-on-the-hub-conditional)).
+   For workshop installs this is L9. For OAP installs, which also enable AgentCore on spokes,
+   it also needs L7 (see [L9](#l9-crossplane-off-on-spokes)).
 3. Keep `kind-crossplane`, `byoc` and `terraform` byte-identical in rendered output for every
    shared chart touched.
 4. Make every switch opt-in behind a flag that defaults to Crossplane until the batch is
@@ -108,8 +115,8 @@ batch.
 
 - Enablement comes from `enabled-addons.yaml` overlays. The fleet repo (`$values`) is appmod
   for appmod/workshop installs or OAP for OAP installs, never both. It is followed by the
-  deployment overlay (`$overlay`, the fleet-config repo seeded from `workshop/overlay`), which
-  is read last.
+  deployment overlay (`$overlay`, the fleet-config repo seeded from `workshop/overlay`), whose
+  files are read after the fleet repo's (environment files, then per-cluster overrides).
 - `platform-charts/fleet-secret/templates/external-secret.yaml:76-83` turns each key set to
   `true` into a cluster-secret label `enable_<addon>: 'true'`. A key set to `false` emits no
   label.
@@ -119,8 +126,8 @@ batch.
 - The `enable_crossplane` and `enable_kubevela` selectors in the registries do not look at the
   `provider` label, so they serve every provider.
 - The `provider` selector exists: `crossplane-pod-identity` uses `provider NotIn [kro-ack]`
-  (`gitops/addons/registry/core.yaml:94-98`) and `ack-pod-identity` uses `provider In [kro-ack]`
-  (`core.yaml:203-207`). The `kind-kro-ack` hub also carries `provider: kro-ack`
+  (`gitops/addons/registry/core.yaml:96-98`) and `ack-pod-identity` uses `provider In [kro-ack]`
+  (`core.yaml:205-207`). The `kind-kro-ack` hub also carries `provider: kro-ack`
   (`cluster-providers/kind-kro-ack/Taskfile.yaml:1621`), and spokes inherit it, so a
   `provider` selector alone cannot target spokes without the hub.
 - Precedent for a backend chosen per cluster: Keycloak computes
@@ -135,9 +142,9 @@ batch.
 | Engine | `gitops/addons/registry/platform.yaml` (`crossplane`) | Crossplane v2 | hub and spokes |
 | Providers | `gitops/addons/charts/crossplane-base/templates/providers.yaml`, versions in `registry/platform.yaml` | family, iam, ec2, eks, rds, dynamodb, amp, grafana, kubernetes. `s3` and `secretsmanager` are not installed by GitOps (empty version) | hub and spokes |
 | EnvironmentConfig | `gitops/addons/charts/crossplane-env-config/` | EnvironmentConfig | hub and spokes |
-| Provider role bootstrap | `gitops/addons/charts/kro/resource-groups/manifests/rg-eks.yaml` (gated on `provider == "kro-ack" && enable_crossplane_aws == "true"`), defaults in `rg-eks-vpc.yaml` | IAM roles for the providers, created by ACK | cut last |
+| Provider role bootstrap | `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml` (gated on `provider == "kro-ack" && enable_crossplane_aws == "true"`), defaults in `rg-eks-vpc.yaml` | IAM roles for the providers, created by ACK | cut last |
 | Karpenter | `gitops/addons/charts/karpenter/templates/{controller-identity,node-identity,eks-addons}.yaml` | Role, Policy, attachment, PodIdentityAssociation, AccessEntry, 2 Addons | only when OAP enables Karpenter |
-| Observability | `gitops/addons/charts/observability-aws/templates/{amp-workspace,amp-alerting-rules,amp-recording-rules,amg-iam-role,amg-saml,prometheus-scraper,spoke-scrapers}.yaml` | AMP Workspace, rule groups, AMG role, SAML config, Scrapers (hub and one per spoke) | Crossplane |
+| Observability | `gitops/addons/charts/observability-aws/templates/{amp-workspace,amp-alerting-rules,amp-recording-rules,amg-iam-role,amg-saml,prometheus-scraper,spoke-scrapers}.yaml`, and `amg-workspace.yaml` (a `GrafanaWorkspaceWithVpc` instance of the AMG RGD) | AMP Workspace, rule groups, AMG role, SAML config, Scrapers (hub and one per spoke), AMG instance | Crossplane |
 | AMG RGD | `gitops/addons/charts/kro/resource-groups/manifests/grafana/amg-workspace-rgd.yaml` | security group, VPC endpoints, Grafana Workspace | Crossplane composed by kro |
 | AmpIncident RGD | `gitops/addons/charts/kro/resource-groups/manifests/amp-incident/ampincident-rgd.yaml` | read-only `externalRef` to the Crossplane AMP Workspace; SNS, SQS and AlertManagerDefinition are already ACK | mixed |
 | KubeVela components and traits | `gitops/addons/charts/kubevela/templates/components/{rds-cluster,rds-cluster-mysql,s3-bucket,ddbtable-component,service-account}.yaml`, `traits/{aws-service-identity,component-policy}.yaml` | RDS, S3, DynamoDB, IAM Role/Policy, PodIdentityAssociation | Crossplane (S3 paths are not reconciled on `kind-kro-ack`, no S3 provider) |
@@ -164,11 +171,11 @@ the `dynamodb-ack` and `s3-bucket-ack` KubeVela components.
 
 | Element | Files (OAP repo) | Notes |
 |---|---|---|
-| AgentCore provider | `gitops/addons/charts/crossplane-agentcore/` (Provider, 3 XRDs and Compositions: Memory, Browser, CodeInterpreter), registry `gitops/addons/registry/agentcore.yaml` | candidate for the ACK `bedrockagentcorecontrol` controller (D5) |
+| AgentCore provider | `gitops/addons/charts/crossplane-agentcore/` (Provider, 3 XRDs and Compositions: Memory, Browser, CodeInterpreter), registry `gitops/addons/registry/agentcore.yaml` (selected by `enable_agent_core`) | candidate for the ACK `bedrockagentcorecontrol` controller (D5). The XRD kinds are only used by the chart's own claims (`20-claims.yaml`) |
 | Identities | `crossplane-agentcore/templates/03-pod-identity.yaml`, `bifrost/templates/pod-identity.yaml`, `langfuse/templates/pod-identity.yaml`, `otel-collector/templates/pod-identity.yaml` | Role + PodIdentityAssociation (upbound) |
 | Platform resources (plain Helm) | `oam-agent-components/templates/cw-observability-role.yaml` | Role + PodIdentityAssociation |
-| OAM definitions (CUE rendered by Helm) | `oam-agent-components/templates/{agent,mcp-server,sandbox,agentcore-*,eks-read-access}.yaml`, trait `decentralized-observability-identity.yaml` | some emit upbound IAM and Pod Identity |
-| OAM usage | 34 files: examples, scripts, live test fixtures, workshop agent application | public API of OAP |
+| OAM definitions (CUE rendered by Helm) | `oam-agent-components/templates/{agent,mcp-server,sandbox,agentcore-memory,agentcore-browser,agentcore-code-interpreter,eks-read-access}.yaml`, trait `decentralized-observability-identity.yaml` | `agentcore-memory` emits upbound `bedrockagentcore` `Memory` and one `MemoryStrategy` per entry (`agentcore-memory.yaml:103`, `:133`); `agentcore-browser` and `agentcore-code-interpreter` emit upbound `Browser` and `CodeInterpreter` (`:70`, `:75`). These components, not the XRDs, are the AgentCore path used by the examples. All three also emit an upbound IAM Policy. `eks-read-access` emits upbound IAM; the trait emits an upbound PodIdentityAssociation |
+| OAM usage | 34 files outside the charts and docs that reference `core.oam.dev` (examples, scripts, live test fixtures, workshop agent application) | public API of OAP |
 | CI | `.github/workflows/isolation-matrix.yml` (offline `vela dry-run` on `platform/oam/**`, `oam-agent-components/**`, `agent-sandbox/**`) | does not cover the other charts listed here |
 
 OAP carries no `IAMRoleSelector` today.
@@ -179,7 +186,7 @@ These decisions were taken before writing this design and frame it.
 
 | # | Question | Decision | Effect |
 |---|---|---|---|
-| D1 | Target on `kind-kro-ack` | (a) Reduced hub first: AMP, Grafana and AgentCore stay on Crossplane. (b) Then zero Crossplane on `kind-kro-ack`, if the hub inventory allows it. | L9 removes Crossplane from spokes; L10 has a full case and a reduced case. |
+| D1 | Target on `kind-kro-ack` | (a) Reduced hub first: AMP, Grafana and AgentCore stay on Crossplane. (b) Then zero Crossplane on `kind-kro-ack`, if the hub inventory allows it. | L9 removes Crossplane from workshop spokes; on OAP installs AgentCore is also enabled on spokes, so their Crossplane removal waits for L7; L10 has a full case and a reduced case. |
 | D2 | Resources with no ACK controller | (a) Keep Crossplane AMP and Grafana providers short term. (b) Move only the hub Grafana Workspace, its SAML configuration and the hub AMP Scraper into the workshop CloudFormation stack. Spoke Scrapers stay on Crossplane or move to an in-cluster collector. | L8, optional L4b. |
 | D3 | Java on kro | Java migrates to the `AppmodService` RGD, together with the Java workshop module content. | L6. |
 | D4 | OAP OAM API | Both APIs (OAM and an Agent RGD) coexist for one release, with the OAP maintainers' agreement. | L11. |
@@ -203,7 +210,8 @@ Hub                                        kro  -> rg-eks, AppmodService, AMG RG
   Crossplane: absent (L10 case a) or limited to an exception list (L10 case b)
 Spokes
   workloads: AppmodService (kro) -> ACK
-  Crossplane: absent (L9)
+  OAP agentcore-* components -> ACK bedrockagentcorecontrol (L7, OAP installs)
+  Crossplane: absent (L9 for workshop installs; L9 + L7 for OAP installs)
   KubeVela: kept until L11
 ```
 
@@ -220,12 +228,16 @@ Placement of ACK resources (verified):
   same `platform-charts/appset-chart`, so it is available there too. **This is the default for
   chart identities** (L2, L3): no new selector.
 - **Local model.** Resources in the application namespace with a selector in that namespace,
-  always with a `resourceLabelSelector` (model: `appmod-service.yaml`). Reserved for resources
-  emitted per instance or per trait (L5, L7).
+  always with a `resourceLabelSelector` (model: the `AppmodService` RGD,
+  `gitops/addons/charts/kro/resource-groups/manifests/appmod-service.yaml`). Reserved for
+  resources emitted per instance or per OAM component or trait (L5, L7).
 - **One selector per (namespace, API group).** Two selectors with the same scope put the ACK
-  controller in a silent loop (#813). No chart or trait may duplicate the scope of an
-  `AppmodService` instance, another trait, `multi-acct` or `kro-clusters`. The render script of
-  L1 counts these pairs and fails on a duplicate.
+  controller in a silent loop (#813). The rule applies to **every** rendered
+  `IAMRoleSelector`, whoever owns it. Today they come from `multi-acct`,
+  `gitops/abstractions/kro/kro-clusters/templates/iam-role-selectors.yaml`, the `AppmodService`,
+  `cicd-pipeline` and `rg-s3-bucket` RGDs, the `devlake` and `platform-manifests` charts, and
+  the AIOps agent chart. The render script of L1 counts every (namespace, group) pair in the
+  rendered output, without a fixed owner list, and fails on a duplicate.
 
 Resources with no ACK controller (verified against upstream ACK: there is no Managed Grafana
 controller, and `prometheusservice-controller` v1.10.0 serves `workspaces`,
@@ -250,9 +262,11 @@ The flag must:
 3. target the hub only, spokes only, or a named cluster;
 4. use existing mechanisms, with no new field in the `rg-eks` RGD.
 
-Requirement 4 rules out the addons JSON written by `rg-eks`. The pivoted hub shares the same
-ACK configuration resource, and its config secret holds keys that kro does not know; a
-template change would overwrite them (see #1233).
+Requirement 4 rules out the addons JSON written by `rg-eks`. On a pivoted hub, the same ACK
+Secrets Manager node of `rg-eks` manages the hub config secret, which also holds keys seeded
+outside kro. Any spec change of that node makes ACK overwrite them, and skipping the hub would
+need kro `omit()`, which managed kro rejects without a feature gate the capability does not
+expose. PR #1233 records this analysis (section "Options considered").
 
 ### Mechanism
 
@@ -300,7 +314,10 @@ selector is a pure AND (`enable_agent_core`, `provider In [kro-ack]`,
 `enable_oap_ack_agentcore`), so it cannot remove anything from another provider. The existing
 `crossplane-agentcore` entry keeps its selector, receives the same computed backend, and its
 chart renders nothing when the backend is `ack` (an empty Application stays Healthy;
-`allowEmpty: true` is the OAP default).
+`allowEmpty: true` is the OAP default). The `oam-agent-components` entry receives the same
+computed backend, so its `agentcore-*` ComponentDefinitions emit ACK resources on that cluster
+(L7). Both must switch together: removing the Crossplane provider while the components still
+emit upbound `bedrockagentcore` resources would leave those resources without a controller.
 
 The existing `provider` selectors of `crossplane-pod-identity` and `ack-pod-identity` are not
 touched. They already select the identity mechanism of the appmod platform addons.
@@ -310,7 +327,7 @@ touched. They already select the identity mechanism of the appmod platform addon
 | Overlay key | Repo | Batch | Covers |
 |---|---|---|---|
 | `oap_ack_identities` | OAP | L2 | identities of bifrost, langfuse, otel-collector, `cw-observability-role`, `eks-read-access`, `decentralized-observability-identity`, the AgentCore provider identity |
-| `oap_ack_agentcore` | OAP | L7 | AgentCore Memory, Browser, CodeInterpreter via ACK; Crossplane AgentCore provider not rendered on that cluster |
+| `oap_ack_agentcore` | OAP | L7 | AgentCore Memory, Browser, CodeInterpreter via ACK, both in the `ack-agentcore` RGD and in the `agentcore-*` OAM components (with their workload Policies); Crossplane AgentCore provider not rendered on that cluster |
 | `oap_kro_agents` | OAP | L11 | additive install of the Agent/McpServer RGDs |
 | `karpenter_ack` | appmod | L3 | Karpenter IAM, Pod Identity, AccessEntry, Addons |
 | `observability_ack` | appmod | L4 | AMP Workspace and rules, AMG role, AMG security group and endpoints, AmpIncident `externalRef` |
@@ -354,17 +371,31 @@ parallel, then L10, then L11.
 | L6 | Java to `AppmodService`, Java workshop module, Java kro prewarm | appmod, workshop content | L1 | M | medium |
 | L7 | AgentCore on ACK behind `oap_ack_agentcore` | OAP | L0 (go for D5), L1b, L2 | L | high |
 | L8 | hub Grafana Workspace, SAML and hub Scraper in the workshop CloudFormation stack | workshop stack, appmod | L4 | M | medium |
-| L9 | Crossplane off on `kind-kro-ack` spokes | appmod | L2, L3, L5, L6 | M | medium |
+| L9 | Crossplane off on `kind-kro-ack` spokes (workshop installs) | appmod | L2, L3, L5, L6 (and L7 for OAP installs) | M | medium |
 | L10 | Crossplane off on the hub (case a) or reduced hub (case b), Taskfile and sweeps | appmod, OAP | L4, L8, L9, and L7 or the D5 fallback | L | medium-high |
 | L11 | KubeVela on `kind-kro-ack` (separate, last) | OAP, appmod | L6, L10, D4 agreement | L | high |
 
 A shared file has one owning batch at a time. Later batches touch it after the owner merges,
-by rebasing on `main`. Notable owners: L1 for the registry entries (computed values), L1b for
-the management-role block of `kind-kro-ack/Taskfile.yaml` and
-`cluster-providers/common/scripts/mgmt-roles-verify.sh`, L5 for the shared `kubevela` CUE, L4
-for `observability-aws`, L9 for the spoke generator of `abstractions.yaml` and
-`workshop/overlay`, L10 for the hub generator of `abstractions.yaml` and the rest of the
-Taskfile.
+by rebasing on `main`.
+
+| Shared artifact | Owner | Then |
+|---|---|---|
+| `oap/gitops/addons/registry/{gateway,observability,agentcore}.yaml` | L1 (computed values for all batches) | L7 (new `ack-agentcore` entry), L10, L11 |
+| `gitops/addons/registry/{core,platform,observability}.yaml` | L1 (computed values) | L10 (`provider NotIn` selectors), L11 (`podidentity-pod-restart`, `kubevela`) |
+| `gitops/bootstrap/abstractions.yaml` | L9 (spoke generator, if a change is needed; `abstractions: false` should suffice) | L10 (hub generator, case a) |
+| `cluster-providers/kind-kro-ack/Taskfile.yaml`, management-role block | L1b | L10 (settle, destroy, sweeps), L11 |
+| `cluster-providers/common/scripts/mgmt-roles-verify.sh` | L1b | L10 |
+| `cluster-providers/kind-kro-ack/Taskfile.yaml`, rest of the file | L10 | L11 |
+| `gitops/addons/charts/multi-acct/templates/iam-role-selectors.yaml` | L1b (selectors of the new groups in the hub namespace, if the Taskfile path is chosen) | L10 |
+| `gitops/abstractions/kro/kro-clusters/templates/iam-role-selectors.yaml` | L1b (if a new group must also be served in a spoke namespace) | L10 |
+| `gitops/addons/charts/kubevela/templates/**` (CUE shared with `kind-crossplane`) | L5 | L11 |
+| `oap/gitops/addons/charts/oam-agent-components/templates/**` | L2 (identities: `cw-observability-role`, `eks-read-access`, `decentralized-observability-identity`) | L7 (`agentcore-memory`, `agentcore-browser`, `agentcore-code-interpreter`), L11 |
+| `oap/gitops/addons/charts/crossplane-agentcore/**` | L2 (`03-pod-identity.yaml` only) | L7 |
+| `oap/.github/workflows/isolation-matrix.yml` | L1 (extended paths) | L7, L11 |
+| `gitops/addons/charts/observability-aws/**` | L4 | L4b (`spoke-scrapers`), L8 (hub objects) |
+| `gitops/addons/charts/kro/resource-groups/manifests/amp-incident/ampincident-rgd.yaml` | L4 (`externalRef` of the Workspace) | L10 |
+| `workshop/overlay/overlays/**` (fleet-config seed) | L9 | L10, L11 |
+| `workshop/Taskfile.yaml` | L6 (new Java kro prewarm) | L11 |
 
 ### Criteria common to every batch
 
@@ -381,12 +412,13 @@ Taskfile.
 - **Naming.** Every IAM role created by ACK in this effort starts with `<prefix>-`. Roles of the
   `ack-pod-identity` model carry `services.k8s.aws/deletion-policy: retain`
   (`ack-pod-identity/templates/role.yaml`), so only the prefix-based destroy sweep removes them.
-- **kro deletion.** Managed kro is 0.9.4 (Verified only from a comment in
-  `kind-kro-ack/Taskfile.yaml:5178`; re-read in L0), which has no `kro.run/deletion-policy`. The
-  only protection is the ACK deletion-policy annotation set **in the RGD template** (model:
-  `rg-eks.yaml`). `IAMRoleSelector`s and Namespaces stay **outside** the instance that owns the
-  resources they cover, with `Prune=false,Delete=false` (model:
-  `kro-clusters/templates/iam-role-selectors.yaml`).
+- **kro deletion.** **Hypothesis:** managed kro is a 0.9.4 build. The repo only records it in
+  a comment (`0.9.4-eks-1`, `kind-kro-ack/Taskfile.yaml:5178`) and in PR #1233 (`0.9.4-eks-2`);
+  L0 reads the served version. kro 0.9.4 has no `kro.run/deletion-policy`. The only protection
+  is the ACK deletion-policy annotation set **in the RGD template** (model: `eks/rg-eks.yaml`).
+  `IAMRoleSelector`s and Namespaces stay **outside** the instance that owns the resources they
+  cover, with `Prune=false,Delete=false` (model:
+  `gitops/abstractions/kro/kro-clusters/templates/iam-role-selectors.yaml`).
 - **Readiness.** Argo CD marks an app Synced when the CRs are applied, not when
   `ACK.ResourceSynced=True` (`core.yaml:183-188`). A pod can start without credentials until
   `podidentity-pod-restart` restarts it. Each batch keeps a gate: CRD-wait hook, `readyWhen` on
@@ -416,8 +448,11 @@ version, and whether an ACK `prometheusservice` resource needs a dedicated manag
 
 - If L0 shows it is needed, a `<prefix>-cluster-mgmt-prometheusservice` role; if L0 gives the
   D5 go, a `<prefix>-cluster-mgmt-bedrockagentcore` role. Both scoped to least privilege.
-- The matching `IAMRoleSelector`s in the namespace that will hold the CRs (hub by default), with
-  no duplicate scope.
+- The matching `IAMRoleSelector`s in the namespace that will hold the CRs, with no duplicate
+  scope: in `gitops/addons/charts/multi-acct/templates/iam-role-selectors.yaml` for the hub
+  namespace, and in `gitops/abstractions/kro/kro-clusters/templates/iam-role-selectors.yaml` if a
+  group must also be served in a spoke namespace. Selectors for the per-application namespaces
+  used by the `agentcore-*` OAM components are local and emitted in L7.
 - `mgmt-roles-verify.sh` extended to the new services.
 - Two ways to create the roles exist in the code: the Taskfile loop that creates the existing
   management roles, or an ACK-created role as the AIOps agent chart does. The proposal is the
@@ -455,8 +490,10 @@ version, and whether an ACK `prometheusservice` resource needs a dedicated manag
 ### L4. AMP and AMG roles, flag `observability_ack`
 
 - `observability-aws` AMP Workspace, alerting and recording rules and AMG role in ACK
-  (`prometheusservice`, `iam`). The ACK CRs go to a namespace covered by a selector, not to
-  `crossplane-system` where `amp-workspace.yaml` creates them today.
+  (`prometheusservice`, `iam`). Today the upbound `Workspace` is cluster-scoped, and the
+  Application deploys to `crossplane-system` (`gitops/addons/registry/observability.yaml:5`).
+  ACK CRs are namespaced, so the ACK branch places them in a namespace covered by a selector (the
+  hub namespace), not in the Application namespace `crossplane-system`.
 - AMG RGD: security group and VPC endpoints in ACK `ec2`; its Grafana Workspace stays Crossplane.
 - AmpIncident RGD: the `externalRef` to the AMP Workspace follows the Workspace backend.
 - Out of scope: Scrapers, Grafana Workspace and SAML.
@@ -496,17 +533,39 @@ version, and whether an ACK `prometheusservice` resource needs a dedicated manag
 
 Entry condition: L0 finds the `*.bedrockagentcorecontrol.services.k8s.aws` CRDs and no
 `disabledServices` entry that disables them, and L1b delivered the management role. Otherwise
-the D5 fallback applies: the Crossplane AgentCore provider stays on the `kind-kro-ack` hub and
-L10 stays in case b.
+the D5 fallback applies: the Crossplane AgentCore provider stays on every `kind-kro-ack`
+cluster where `enable_agent_core` is set (the hub, and on OAP installs the spokes too), and L10
+stays in case b.
 
-Mapping of the three OAP XRDs to ACK CRDs (from the upstream controller CRDs; to be checked
-against the served version, see [Limits](#kro-and-ack-limits-and-workarounds)):
+L7 covers two AgentCore paths in OAP, which switch together on the same computed backend:
 
-| OAP (Crossplane) | ACK CRD | Differences to handle |
+1. **The `agentcore-*` OAM components** (`oam-agent-components/templates/agentcore-memory.yaml`,
+   `agentcore-browser.yaml`, `agentcore-code-interpreter.yaml`). They emit upbound
+   `bedrockagentcore` resources directly, and the OAP examples and scripts use them. Each gets an
+   ACK branch, chosen by a Helm value injected into the CUE (same technique as L2 for
+   `decentralized-observability-identity`):
+   - `agentcore-memory` emits one ACK `Memory` whose `spec.memoryStrategies[]` holds the
+     strategies inline, instead of one upbound `MemoryStrategy` per entry. Component health is
+     read from `status.id` and `status.strategies` instead of the per-strategy objects.
+   - `agentcore-browser` and `agentcore-code-interpreter` emit ACK `Browser` and
+     `CodeInterpreter`.
+   - The workload IAM Policy of each component moves to `iam.services.k8s.aws` Policy, keeping
+     the naming contract of `scripts/check-iam-names.sh`.
+   - The CRs live in the application namespace, so each component also needs a local
+     `IAMRoleSelector` for `bedrockagentcorecontrol` (and `iam`) with a `resourceLabelSelector`
+     per instance, following the one-selector-per-scope rule.
+2. **The `crossplane-agentcore` XRDs** (`AgentCoreMemory`, `AgentCoreBrowser`,
+   `AgentCoreCodeInterpreter`), whose kinds are only used by the chart's own claims. They are
+   replaced by an `ack-agentcore` RGD chart under a distinct API group, so both can coexist.
+
+Mapping to ACK CRDs (from the upstream controller CRDs; to be checked against the served
+version, see [Limits](#kro-and-ack-limits-and-workarounds)):
+
+| OAP (XRD and OAM component) | ACK CRD | Differences to handle |
 |---|---|---|
-| `AgentCoreMemory` (+ per-entry `MemoryStrategy`) | `Memory` | no `spec.region`, use the `services.k8s.aws/region` annotation; strategies inline in `spec.memoryStrategies[]` (no separate CR), IDs in `status.strategies`; `name` and `eventExpiryDuration` required; `name` immutable |
-| `AgentCoreBrowser` | `Browser` | `networkConfiguration` required; most of the spec is immutable; the XRD accepts `SANDBOX`, which `BrowserNetworkMode` (`PUBLIC`, `VPC`) does not, so the RGD exposes `PUBLIC` and optionally `VPC` |
-| `AgentCoreCodeInterpreter` | `CodeInterpreter` | same as Browser without recording or signing; `PUBLIC` and `SANDBOX` both valid |
+| `AgentCoreMemory` XRD; `agentcore-memory` component, which also emits one `MemoryStrategy` per entry | `Memory` | no `spec.region`, use the `services.k8s.aws/region` annotation; strategies inline in `spec.memoryStrategies[]` (no separate CR), IDs in `status.strategies`; `name` and `eventExpiryDuration` required; `name` immutable |
+| `AgentCoreBrowser` XRD; `agentcore-browser` component | `Browser` | `networkConfiguration` required; most of the spec is immutable; the XRD accepts `SANDBOX`, which `BrowserNetworkMode` (`PUBLIC`, `VPC`) does not, so the ACK branch exposes `PUBLIC` and optionally `VPC` |
+| `AgentCoreCodeInterpreter` XRD; `agentcore-code-interpreter` component | `CodeInterpreter` | same as Browser without recording or signing; `PUBLIC` and `SANDBOX` both valid |
 
 Other points:
 
@@ -517,20 +576,25 @@ Other points:
   in OAP.
 - Immutable objects: name Browser and CodeInterpreter from a hash of their config when a clean
   recreation is wanted.
-- Workload Policies of the `agentcore-*` components move to `iam.services.k8s.aws` Policy,
-  keeping the naming contract of `scripts/check-iam-names.sh`.
-- The `ack-agentcore` RGD chart uses an API group distinct from the XRDs, so the two can coexist.
 - Not migrated: other CRDs of the controller (AgentRuntime, Gateway, WorkloadIdentity), unused
   by OAP.
-- Done when: AgentCore examples work on a fresh environment, CI green with ACK cases, no
-  AccessDenied on create and delete, `crossplane-agentcore` renders nothing on that cluster and
-  is unchanged on `kind-crossplane`.
+- Done when, on a fresh environment with the flag:
+  - AgentCore examples work, including the memory, browser and code-interpreter examples that
+    use the `agentcore-*` components;
+  - no `bedrockagentcore.aws.upbound.io` resource is emitted, neither by `crossplane-agentcore`
+    nor by an OAM component (`kubectl get managed -A`);
+  - CI green with ACK cases (`isolation-matrix` and the L1 render job);
+  - no AccessDenied on create and delete;
+  - `crossplane-agentcore` renders nothing on that cluster, and both charts are unchanged on
+    `kind-crossplane`.
 
 ### L8. Grafana, SAML and hub Scraper in the workshop CloudFormation stack
 
 - `AWS::Grafana::Workspace` with `SamlConfiguration`, and `AWS::APS::Scraper` for the hub, in
   the workshop stack. `observability-aws` stops creating them when the stack provides them
-  (annotation read from the cluster secret, like `aws_grafana_url`).
+  (annotation read from the cluster secret, like `aws_grafana_url`): `amg-saml.yaml`,
+  `prometheus-scraper.yaml`, and the Grafana Workspace of the AMG RGD instance rendered by
+  `amg-workspace.yaml`.
 - Hypothesis to settle first: the hub Scraper depends on the hub cluster and the AMP Workspace,
   which the install creates after the stack starts. If CloudFormation cannot order this, the hub
   Scraper stays Crossplane and L10 stays in case b.
@@ -539,14 +603,22 @@ Other points:
 
 - In `workshop/overlay/overlays/environments/{dev,prod}/enabled-addons.yaml`: `crossplane:
   false`, `crossplane_aws: false`, `abstractions: false`, and the L2/L3/L5 flags `true`.
-  `kubevela` and `oam_components` stay `true` until L11. This file is read last for spokes; the
-  hub reads `control-plane` and is not affected.
+  `kubevela` and `oam_components` stay `true` until L11. This file is the last environment
+  file read for spokes (`gitops/bootstrap/fleet-secrets.yaml:113`); only the per-cluster
+  `overlays/clusters/<spoke>/addon-overrides.yaml` comes after it (`:114`). The hub reads
+  `control-plane` and is not affected.
 - `abstractions: false` removes `enable_abstractions`, so the spoke generator of
   `gitops/bootstrap/abstractions.yaml` stops selecting spokes.
+- Scope: **workshop installs**. In the workshop overlay, `agent_core` is only enabled for the
+  hub (`workshop/overlay/overlays/environments/control-plane/enabled-addons.yaml`). OAP installs
+  enable `agent_core` on spokes too (`oap/gitops/overlays/environments/{dev,prod}/enabled-addons.yaml`),
+  which deploys the Crossplane AgentCore provider there (`crossplane-agentcore` is selected by
+  `enable_agent_core`). For OAP installs, Crossplane removal on spokes therefore depends on L7
+  as well; under the D5 fallback, the AgentCore provider on spokes is an accepted exception.
 - Caveat: this level applies to every workshop deployment, not to one provider. That is
   acceptable while the workshop ships `kind-kro-ack` only, and must be documented otherwise.
-- Done when: install and destroy without `crossplane-system` or `*.upbound.io` CRDs on spokes,
-  spoke apps Healthy, no residue.
+- Done when: install and destroy without `crossplane-system` or `*.upbound.io` CRDs on workshop
+  spokes, spoke apps Healthy, no residue.
 
 ### L10. Crossplane off on the hub (conditional)
 
@@ -572,7 +644,8 @@ falls back, objects of the `abstractions/crossplane/*` hub generator).
 ## KubeVela: a separate, last batch
 
 KubeVela is decoupled from the Crossplane removal. Spokes can drop Crossplane (L9) as soon as
-the OAM components and traits that emit upbound resources have an ACK branch (L2, L5). KubeVela
+the OAM components and traits that emit upbound resources have an ACK branch (L2, L5, and L7
+for the `agentcore-*` components on OAP installs). KubeVela
 keeps running, without Crossplane behind it, until L11.
 
 Prerequisites:
@@ -629,9 +702,9 @@ Two kinds of checks:
 | I0 | L0 | E, read-only (plus a disposable environment for the selector test) | live checks table |
 | I1 | L1, L1b | E | same app count, all Synced/Healthy, empty diffs, render script green |
 | I2 | L2-L6 | N1: workshop install (`oap_ack_identities`, `observability_ack`, L5 branch, Java kro). N2: OAP install on `kind-kro-ack` (`oap_ack_identities`, `karpenter_ack`) | no upbound resource for migrated areas; ACK CRs `ResourceSynced=True`; no duplicate selector; no "no EC2 IMDS role found" after the last wave; Bifrost and Langfuse traces; Kata nodes (N2); Java modules and prewarm (N1) |
-| I3 | L4b, L7, L8 | N3: I2 flags + `oap_ack_agentcore` (+ collector if L4b), stack with Grafana and hub Scraper | AgentCore CRs Synced with expected status; Browser `SANDBOX` refused at RGD schema; no AgentCore provider pod; Grafana SSO; hub metrics in AMP |
-| I4 | L9 | N4: I3 + no Crossplane on spokes | no `crossplane-system` or upbound CRD on spokes; spoke apps Healthy; hub `managed` inventory recorded as L10 entry |
-| I5 | L10 | N5 + a `kind-crossplane` install for non-regression | case a or b criteria; destroy skips Crossplane steps cleanly; `kind-crossplane` identical to its reference |
+| I3 | L4b, L7, L8 | N3: I2 flags + `oap_ack_agentcore` (+ collector if L4b), stack with Grafana and hub Scraper | AgentCore CRs Synced with expected status, both from the RGD and from the `agentcore-*` components; no `bedrockagentcore.aws.upbound.io` resource emitted by any OAM component; memory, browser and code-interpreter examples work; Browser `SANDBOX` refused at schema; no AgentCore provider pod; Grafana SSO; hub metrics in AMP |
+| I4 | L9 | N4: I3 + no Crossplane on workshop spokes; plus a fresh OAP install on `kind-kro-ack` (as N2) with `oap_ack_agentcore` set on hub and spokes | no `crossplane-system` or upbound CRD on spokes; no `provider-aws-bedrockagentcore` on spokes of the OAP install (unless the D5 fallback applies); spoke apps Healthy; hub `managed` inventory recorded as L10 entry |
+| I5 | L10 | N5 + a `kind-crossplane` install for non-regression | case a or b criteria; in case a, `argocd app list` shows no `abstractions` Application on the hub; destroy skips Crossplane steps cleanly; `kind-crossplane` identical to its reference |
 | I6 | L11 | N6 + OAP install on `kind-kro-ack` | no `*.oam.dev` CRD; RGD agents Ready; `kind-crossplane` keeps OAM |
 
 Fresh environments are required for every flag switch (I2-I6), every modified destroy (I5),
@@ -691,7 +764,7 @@ means the CR is never reconciled.
 | CRDs owned by the capability | Enabling a service reconciles its CRDs to the embedded version. | Write RGDs against the served version. |
 | Adoption | `adopt-or-create` keys differ per resource (Policy needs `adoption-fields`). | Not used (D6). |
 | kro deletion order | Dependents are deleted before dependencies, wave by wave; a stuck finalizer blocks the instance. | Keep selectors and Namespaces outside instances. |
-| kro deletion policy | `kro.run/deletion-policy` arrives in kro v0.10.0 behind an alpha feature gate; managed kro is 0.9.4 (to confirm in L0). | ACK `services.k8s.aws/deletion-policy` in the RGD template. |
+| kro deletion policy | `kro.run/deletion-policy` arrives in kro v0.10.0 behind an alpha feature gate. **Hypothesis:** managed kro is a 0.9.4 build (`0.9.4-eks-1` in a Taskfile comment, `0.9.4-eks-2` in PR #1233); L0 confirms. | ACK `services.k8s.aws/deletion-policy` in the RGD template. |
 | Readiness | Argo CD reports Synced before ACK reports `ResourceSynced`. | Gates: CRD-wait hook, `readyWhen` on ARN or status, restart CronJob. |
 | Drift | ACK resync defaults to 10 hours. **Hypothesis:** the capability does not expose this setting. | Argo CD `selfHeal` on the CRs; CloudTrail for IAM. |
 | Composition logic | No equivalent of Crossplane Functions or KubeVela workflows. | Argo Rollouts, Kargo, Jobs. |
@@ -708,12 +781,14 @@ means the CR is never reconciled.
 | In-place flag switch deletes IAM roles (OAP `prune: true`) | all OAP batches | not supported; fresh install only; documented rollback |
 | New ACK service groups need new IAM delegation | L1b, L7 | dedicated least-privilege roles, maintainer review |
 | AgentCore not served by the capability | L7, L10 | D5 fallback; L10 case b |
+| The Crossplane AgentCore provider is removed while `agentcore-*` OAM components still emit upbound resources | L7 | both charts read the same computed backend; L7 and I3 check that no OAM component emits `bedrockagentcore.aws.upbound.io` |
+| OAP installs keep the AgentCore provider on spokes | L9, L10 | L9 scoped to workshop installs; spokes of OAP installs wait for L7; I4 checks the OAP install |
 | AgentCore Memory strategy updates, immutable Browser/CodeInterpreter | L7 | live tests in I3; hash-based names |
 | CloudFormation cannot order the hub Scraper | L8, L10 | hub Scraper stays Crossplane; L10 case b |
 | Destroy and sweeps miss new resources | L4, L7, L8, L10 | `<prefix>-` naming; residue checklist per phase |
 | Workshop content drifts from the platform (Java) | L6 | content and platform changes merged together |
 | OAM API change for OAP users | L11 | additive RGDs, one-release coexistence, maintainer agreement |
-| Number of fresh installs needed | all | up to nine fresh installs plus one disposable environment; I3 and I4 can merge if I3 is green first time |
+| Number of fresh installs needed | all | up to ten fresh installs (including the OAP install of I4) plus one disposable environment; I3 and I4 can merge if I3 is green first time |
 
 ## Open questions
 
