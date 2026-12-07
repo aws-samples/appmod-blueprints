@@ -22,16 +22,19 @@ spec:
     #    won at every hour: it masked the scheduled 30% window (dead config) and left
     #    consolidation inert, so no node here was ever consolidated — not even an
     #    empty one. Only forceful methods reclaimed it (expiration, spot interruption,
-    #    manual delete), i.e. at worst `expireAfter` (336h by default on Auto Mode).
+    #    manual delete), i.e. at worst `expireAfter` or Auto Mode's 21-day maximum
+    #    node lifetime.
     #    Issue #892 shape; #1133 fixed the two `*-peeks` pools and flagged this one.
     #  - A second, faster off-hours window would have to be expressed as two
     #    COMPLEMENTARY SCHEDULED budgets, because next to an always-on cap a window
     #    can only narrow and is dead config. One always-on cap is simpler, so that is
     #    what this pool keeps.
-    #  - An unset `reasons` applies this cap to every disruption reason (Karpenter
-    #    v1.14/v1.15: `budget.Reasons == nil` matches all of them, `Unhealthy` node
-    #    repair included on v1.15), so it bounds Empty and Drifted at one node at a
-    #    time. Narrowing it to `reasons: ["Empty"]` would leave Drifted covered by no
+    #  - An unset `reasons` applies this cap to every disruption reason (upstream
+    #    Karpenter v1.14/v1.15 semantics: `budget.Reasons == nil` matches all of them,
+    #    `Unhealthy` node repair included on v1.15; these pools are reconciled by the
+    #    Auto Mode managed controller, whose version is not published, and on
+    #    upstream main's default `reasons` the shape still caps Empty and Drifted),
+    #    so it bounds Empty and Drifted at one node at a time. Narrowing it to `reasons: ["Empty"]` would leave Drifted covered by no
     #    active budget during the window, and a reason that no active budget covers
     #    is UNBOUNDED upstream — drift could then replace every accelerator node
     #    concurrently.
@@ -40,12 +43,17 @@ spec:
     #    lands, evicting a loaded model or a running job mid-session. The scheduled
     #    `Drifted` budget blocks drift 03:00->02:00 (next day) UTC, the same 02:00-03:00
     #    UTC window as the `*-peeks` pools; inside the window the `"1"` cap applies.
-    #    Empty nodes are still reclaimed at any hour.
+    #    Empty nodes are reclaimed at any hour, one at a time, unless another
+    #    disruption is already in flight in the pool (a draining or NotReady node
+    #    counts against every reason's budget).
     #
     # UPGRADE NOTE: on a cluster where `nodes: "0"` had been blocking Drift, nodes
     # that are already drifted become replaceable in the next 02:00-03:00 UTC window
     # — one at a time, within terminationGracePeriod — which evicts their pods. Each
-    # new Auto Mode AMI drifts the nodes again, and they are replaced in the window.
+    # new Auto Mode AMI drifts the nodes again. At most one drift starts per window
+    # and a draining node stays counted until it terminates, so on a large pool some
+    # nodes may not be reached; Auto Mode's 21-day node lifetime limit replaces those
+    # at any hour.
     - nodes: "1"
     - nodes: "0"
       reasons: ["Drifted"]
