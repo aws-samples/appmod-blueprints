@@ -2776,13 +2776,20 @@ tasks:
         # failed lookup prints a WARN with its first error line, then falls back as before.
         IDC_ERR=/tmp/idc-configure-lookup.err
         warn_lookup() { echo "WARN: $1 failed: $(head -1 "$IDC_ERR" 2>/dev/null)" >&2; }  # stderr: also called in $(...)
-        command -v jq >/dev/null 2>&1 || echo "WARN: jq not found: the workshop stack lookups are skipped."
+        command -v jq >/dev/null 2>&1 || { echo "ERROR: idc:configure needs jq."; exit 1; }
         ROOTS=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
           --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, Outputs: Outputs}" \
           --output json 2>"$IDC_ERR") || { warn_lookup "describe-stacks"; ROOTS=""; }
         [ -n "$ROOTS" ] || ROOTS='[]'
         STACK="${WORKSHOP_STACK_NAME:-}"
-        if [ -z "$STACK" ]; then
+        if [ -n "$STACK" ]; then
+          # Only a root stack found above: a typo or a nested stack would send the task to the
+          # by-name fallbacks (another stack's Lambda, the account's first SharedRole).
+          if ! echo "$ROOTS" | jq -e --arg s "$STACK" 'any(.[]; .StackName == $s)' >/dev/null 2>&1; then
+            echo "ERROR: WORKSHOP_STACK_NAME=$STACK is not a {{.RESOURCE_PREFIX}}-workshop root stack (found: $(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")'))."
+            exit 1
+          fi
+        else
           STACK=$(echo "$ROOTS" | jq -r '.[0].StackName // empty' 2>/dev/null) || STACK=""
           N_ROOTS=$(echo "$ROOTS" | jq length 2>/dev/null) || N_ROOTS=0
           if [ "${N_ROOTS:-0}" -gt 1 ]; then

@@ -252,7 +252,8 @@ def test_credentials_without_the_build_role_still_use_the_ide_role(tmp_path):
 #   outputs     the workshop stack exports SharedRoleArn and KeycloakIDCCredentialsLambdaArn
 #               (stacks before v0.3.0);
 #   no-outputs  the current template shape: neither output, the Lambda is a stack resource;
-#   two-roots   no-outputs plus a sibling root stack "acme-workshop-test" listed first.
+#   two-roots   no-outputs plus a sibling root stack "acme-workshop-test" listed first;
+#   two-roots-outputs  outputs plus that sibling root stack.
 # FAKE_FAIL=<op> makes that operation fail like an expired session (exit 254).
 FAKE_AWS_IDC_STACK = r'''#!{python} -I
 import json, os, sys
@@ -296,9 +297,10 @@ def resources(tag, with_console):
              "PhysicalResourceId": f"b{n}"} for n in range(144 - len(res))]
     return res
 def outs(tag):
-    if shape != "outputs":
+    if shape not in ("outputs", "two-roots-outputs"):
         return [{"OutputKey": "IdeUrl", "OutputValue": "https://ide.example"}]
-    return [{"OutputKey": "SharedRoleArn", "OutputValue": f"arn:aws:iam::000000000000:role/shared-{tag}"},
+    part = "aws-us-gov" if tag == "own" else "aws"  # the ARN pattern covers every partition
+    return [{"OutputKey": "SharedRoleArn", "OutputValue": f"arn:{part}:iam::000000000000:role/shared-{tag}"},
             {"OutputKey": "KeycloakIDCCredentialsLambdaArn",
              "OutputValue": f"arn:aws:lambda:us-west-2:000000000000:function:kc-{tag}"}]
 stacks = [{"StackName": f"{stack}-Nested-1", "ParentId": "arn:parent", "RootId": "arn:parent",
@@ -306,7 +308,7 @@ stacks = [{"StackName": f"{stack}-Nested-1", "ParentId": "arn:parent", "RootId":
           {"StackName": "x" + stack, "Outputs": outs("other")},
           {"StackName": stack, "Outputs": outs("own")}]
 tags = {f"{stack}-Nested-1": "nested", "x" + stack: "other", stack: "own"}
-if shape == "two-roots":
+if shape.startswith("two-roots"):
     stacks.insert(0, {"StackName": "acme-workshop-test", "Outputs": outs("test")})
     tags["acme-workshop-test"] = "test"
 pages = None
@@ -315,6 +317,10 @@ if (svc, op) == ("cloudformation", "describe-stacks"):
     if opts.get("output") == "text":
         pages = [{"Stacks": [s]} for s in stacks]
 elif (svc, op) == ("cloudformation", "list-stack-resources"):
+    if opts["stack-name"] not in tags:
+        sys.stderr.write(f"An error occurred (ValidationError) when calling the ListStackResources operation: "
+                         f"Stack with id {opts['stack-name']} does not exist\n")
+        sys.exit(254)
     tag = tags[opts["stack-name"]]
     res = resources(tag, console)
     out = {"StackResourceSummaries": res}
@@ -356,7 +362,7 @@ print(json.dumps(out) if opts.get("output") == "json" else text(out))
 '''
 
 
-def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None):
+def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc=0):
     pytest.importorskip("jmespath")
     (tmp_path / "bin").mkdir(exist_ok=True)
     for n, body in (("aws", FAKE_AWS_IDC_STACK.replace("{python}", sys.executable)),
@@ -374,8 +380,11 @@ def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None):
     (tmp_path / "log").write_text("")
     # the Taskfile's own shell options (set: [errexit, nounset, pipefail])
     r = subprocess.run(["bash", "-euo", "pipefail", "-c", block], env=env, capture_output=True, text=True, timeout=30)
-    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.returncode == rc, r.stdout + r.stderr
     log = (tmp_path / "log").read_text()
+    if rc:
+        assert "lambda invoke" not in log, log
+        return r.stdout + r.stderr, log, None, None
     (invoke,) = [line for line in log.splitlines() if line.startswith("aws lambda invoke")]
     return r.stdout + r.stderr, log, invoke, log.split("payload=")[1]
 
@@ -404,6 +413,17 @@ def test_several_root_stacks_warn_and_can_be_chosen(tmp_path):
     out, log, invoke, payload = _run_stack(tmp_path, True, "two-roots", stack_env="acme-workshop-team-stack")
     assert "WARN" not in out, out
     assert "KeycloakIDCIntegrationFun-own " in invoke and "own-ACMEIdcConsoleRole-x" in payload, log
+
+
+def test_the_chosen_stack_gives_its_own_outputs(tmp_path):
+    out, log, invoke, payload = _run_stack(tmp_path, False, "two-roots-outputs", stack_env="acme-workshop-team-stack")
+    assert "arn:aws-us-gov:iam::000000000000:role/shared-own" in payload and "WARN" not in out, log
+
+
+@pytest.mark.parametrize("name", ["acme-workshop-tem-stack", "acme-workshop-team-stack-Nested-1"])
+def test_unknown_workshop_stack_name_stops_before_the_lambda(tmp_path, name):
+    out, log, _, _ = _run_stack(tmp_path, True, "no-outputs", stack_env=name, rc=1)
+    assert f"ERROR: WORKSHOP_STACK_NAME={name} is not a acme-workshop root stack (found: " in out, out
 
 
 @pytest.mark.parametrize("fail,what", [("describe-stacks", "describe-stacks"),
