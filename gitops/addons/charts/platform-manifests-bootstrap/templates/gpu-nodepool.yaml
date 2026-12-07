@@ -34,10 +34,10 @@ spec:
     #    `Unhealthy` node repair included on v1.15; these pools are reconciled by the
     #    Auto Mode managed controller, whose version is not published, and on
     #    upstream main's default `reasons` the shape still caps Empty and Drifted),
-    #    so it bounds Empty and Drifted at one node at a time. Narrowing it to `reasons: ["Empty"]` would leave Drifted covered by no
-    #    active budget during the window, and a reason that no active budget covers
-    #    is UNBOUNDED upstream — drift could then replace every accelerator node
-    #    concurrently.
+    #    so it bounds Empty and Drifted at one node at a time. Narrowing it to
+    #    `reasons: ["Empty"]` would leave Drifted covered by no active budget during
+    #    the window, and a reason that no active budget covers is UNBOUNDED upstream
+    #    — drift could then replace every accelerator node concurrently.
     #  - EKS Auto Mode drifts nodes whenever it releases a new AMI (roughly weekly).
     #    Without a hold, every node here would be replaced at whatever hour the AMI
     #    lands, evicting a loaded model or a running job mid-session. The scheduled
