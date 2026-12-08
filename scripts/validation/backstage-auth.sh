@@ -33,6 +33,15 @@ backstage_get_token() (
   # zsh (`trap ... RETURN` is bash-only). The paths are expanded now and quoted
   # with printf %q, so a TMPDIR that contains spaces or quotes is removed too.
   trap "rm -f $(printf %q "${COOKIE_JAR}"); rm -rf $(printf %q "${BS_TMP}")" EXIT
+  # zsh does not run an EXIT trap when the shell is killed by a signal, so a Ctrl-C or a
+  # kill during the login left ${BS_TMP} behind — and it holds the token frame. Measured
+  # on zsh 5.9: INT and TERM leaked, HUP already cleaned up; bash 5.2 cleaned up on all
+  # three. Turning each signal into an exit makes the EXIT trap above run in both shells,
+  # and covers HUP too rather than relying on the one case that happened to work. The
+  # codes are the conventional 128+signo.
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 
   # Step 1: Session cookie
   curl -sLk -c "${COOKIE_JAR}" "${BACKSTAGE_URL}" -o /dev/null

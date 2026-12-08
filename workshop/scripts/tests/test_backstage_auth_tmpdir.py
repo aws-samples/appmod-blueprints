@@ -24,7 +24,9 @@ Run:  python -m pytest workshop/scripts/tests/test_backstage_auth_tmpdir.py -q
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 
 import pytest
 
@@ -194,3 +196,77 @@ def test_get_token_tmpdir_with_space_or_quote(tmp_path, shell, name):
     assert len(logged(tmp_path)) == 4
     assert all(p.startswith(str(td) + "/") for p, _ in logged(tmp_path))
     assert os.listdir(td) == [], f"left {os.listdir(td)}"
+
+
+# Blocks inside the login, right after the first request, so a signal can be delivered
+# while the private directory exists and holds the step files.
+FAKE_CURL_BLOCKING = r'''#!/usr/bin/env bash
+hdr=""
+while [ $# -gt 0 ]; do
+  case "$1" in -D) hdr="$2"; shift ;; esac
+  shift
+done
+case "$hdr" in
+  *_bs_s2.txt) : > "$FAKE_T/in-login"; sleep 60 ;;
+esac
+exit 0
+'''
+
+SIGNALS = [("INT", signal.SIGINT), ("TERM", signal.SIGTERM), ("HUP", signal.SIGHUP)]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,sig", SIGNALS, ids=[s[0] for s in SIGNALS])
+def test_signal_during_login_still_removes_the_private_tmpdir(tmp_path, shell, name, sig):
+    """A Ctrl-C or a kill during the login must not leave the token behind.
+
+    zsh does not run an EXIT trap when the shell is killed by a signal, so a signal
+    during the login left $TMPDIR/backstage-auth.XXXXXX/ in place with _bs_frame.txt
+    (the identity token) and the cookie jar inside. The files are only readable by
+    the owner, so this is leftover state rather than exposure, but it is exactly what
+    the private directory was introduced to avoid.
+
+    Against the helper without the signal traps, these cases fail for INT-zsh and
+    TERM-zsh only: HUP under zsh 5.9 already ran the trap, and bash 5.2 cleaned up on
+    all three. All six are kept so the behaviour is uniform rather than resting on the
+    cases that happened to work in one shell build.
+    """
+    env, td = setup(tmp_path)
+    curl = tmp_path / "bin" / "curl"
+    curl.write_text(FAKE_CURL_BLOCKING)
+    os.chmod(curl, 0o755)
+    p = subprocess.Popen([shell, "-c", '. "$1"', "_", BSAUTH], env=env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    marker = tmp_path / "in-login"
+    for _ in range(200):
+        if marker.exists():
+            break
+        time.sleep(0.05)
+    assert marker.exists(), "the login never reached its first request"
+    assert any(re.fullmatch(DIR_RE, d.name) for d in td.iterdir()), \
+        "the private directory does not exist yet, so this would pass for the wrong reason"
+    # A Ctrl-C reaches the whole foreground process group, not only the top-level shell.
+    pgid = os.getpgid(p.pid)
+    os.killpg(pgid, sig)
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        os.killpg(pgid, signal.SIGKILL)
+        pytest.fail(f"{shell} did not exit on SIG{name}")
+    # The top-level shell dies at once, but the directory belongs to the subshell that
+    # `BS_TOKEN=$(backstage_get_token)` forked — a separate process that is still running
+    # its trap. Wait for the whole group to go, or this reads a cleanup that has simply
+    # not happened yet. A real leak never clears, so the bound only costs time on failure.
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        os.killpg(pgid, signal.SIGKILL)
+        pytest.fail(f"SIG{name} under {shell}: the login group never exited")
+    leftovers = sorted(d.name for d in td.iterdir())
+    assert leftovers == [], f"SIG{name} under {shell} left {leftovers} behind"
