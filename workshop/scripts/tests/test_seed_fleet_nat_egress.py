@@ -196,7 +196,7 @@ def _env(tmp_path, secret, secrets=SECRETS, eips=EIPS, fail_secrets=False, fail_
     aws.write_text(json.dumps({"secret": secret, "writes": []}))
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
                FAKE_KUBECTL_STATE=str(ks), FAKE_AWS_STATE=str(aws),
-               FAKE_HUB_KUBECONFIG=str(tmp_path / "private" / "hub-kubeconfig"))
+               FAKE_HUB_KUBECONFIG=str(tmp_path / "private" / "hub-kubeconfig-fleet-nat"))
     env.pop("KUBECONFIG", None)
     return aws, env
 
@@ -208,14 +208,16 @@ def _run(tmp_path, provider, secret, secrets=SECRETS, eips=EIPS, fail_secrets=Fa
     # and its Taskfile-level env KUBECONFIG (the kind bootstrap cluster), so a kubectl call that
     # is not pointed at the hub kubeconfig reaches the "kind" cluster and fails.
     _, t = _task_shell(provider)
-    cmds = [c for c in t["cmds"] if c != {"task": "hub:force-eso-refresh"}]
+    cmds = [c for c in t["cmds"]
+            if not (isinstance(c, dict) and c.get("task") == "hub:force-eso-refresh")]
     aws, env = _env(tmp_path, secret, secrets, eips, fail_secrets, fail_eips, eips_deleting, **kstate)
     tf = tmp_path / "Taskfile.yml"
     tf.write_text(yaml.safe_dump({
         "version": "3", "set": ["errexit", "nounset", "pipefail"],
         "env": {"KUBECONFIG": "{{.ROOT_DIR}}/private/kubeconfig"},
         "vars": dict({k: "" for k in COLORS}, HUB_CLUSTER_NAME=HUB, AWS_REGION=REGION),
-        "tasks": {"run": {"cmds": cmds},
+        # the task's own vars go with its cmds: HUB_KC (its private kubeconfig) is one of them
+        "tasks": {"run": dict({"cmds": cmds}, **({"vars": t["vars"]} if t.get("vars") else {})),
                   "hub:kubeconfig": _provider_task(provider, "hub:kubeconfig")}},
         sort_keys=False))
     res = subprocess.run([TASK, "-s", "-t", str(tf), "run", *cli_vars], cwd=tmp_path, env=env,
@@ -509,9 +511,30 @@ class TestFleetTask:
         assert res.returncode == 0, res.stdout + res.stderr
         assert st["writes"] == []
 
-    def test_fetches_hub_kubeconfig_first(self, provider):
+    def test_fetches_the_hub_kubeconfig_into_its_own_file(self, provider):
+        # review #1308 (3rd): NOT `task: hub:kubeconfig`, which writes the shared
+        # private/hub-kubeconfig that hub:pivot holds. This task fetches its own.
         _, t = _task_shell(provider)
-        assert t["cmds"][0] == {"task": "hub:kubeconfig"}
+        d = yaml.safe_load(open(PROVIDERS[provider]))["tasks"][TASK_NAME]
+        assert d["vars"]["HUB_KC"].endswith('private/hub-kubeconfig-fleet-nat" .ROOT_DIR)}}')
+        assert d["cmds"][0] == {"defer": "rm -f {{.HUB_KC}}"}, "its own file is cleaned up"
+        fetch = d["cmds"][1]
+        assert isinstance(fetch, str) and fetch.startswith("aws eks update-kubeconfig")
+        assert "--kubeconfig {{.HUB_KC}}" in fetch
+        assert {"task": "hub:kubeconfig"} not in d["cmds"]
+
+    def test_never_touches_the_shared_hub_kubeconfig(self, tmp_path, provider):
+        # The regression this fixes: the shared file must still be there afterwards, and no
+        # kubectl call may read it. hub:pivot uses it for its whole run.
+        shared = tmp_path / "private" / "hub-kubeconfig"
+        shared.parent.mkdir(parents=True, exist_ok=True)
+        shared.write_text("# the kubeconfig hub:pivot is using\n")
+        res, _ = _run(tmp_path, provider, _secret_string(dict(META_BASE)))
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert shared.is_file(), "the task deleted the kubeconfig hub:pivot holds"
+        assert shared.read_text().startswith("# the kubeconfig hub:pivot"), "and did not rewrite it"
+        ks = json.loads((tmp_path / "kubectl.json").read_text())
+        assert str(shared) not in set(ks["kubeconfigs"])
 
     def test_every_kubectl_call_targets_the_hub(self, tmp_path, provider):
         # review #1308 B1: with the Taskfile env KUBECONFIG (kind) the old task found 0 spokes,
@@ -519,12 +542,23 @@ class TestFleetTask:
         res, st = _run(tmp_path, provider, _secret_string(dict(META_BASE)))
         assert res.returncode == 0, res.stdout + res.stderr
         ks = json.loads((tmp_path / "kubectl.json").read_text())
-        hub = str(tmp_path / "private" / "hub-kubeconfig")
+        hub = str(tmp_path / "private" / "hub-kubeconfig-fleet-nat")
         assert ks["kubeconfigs"] and set(ks["kubeconfigs"]) == {hub}
 
-    def test_calls_eso_refresh_last(self, provider):
+    def test_calls_eso_refresh_last_with_its_own_kubeconfig(self, provider):
         _, t = _task_shell(provider)
-        assert t["cmds"][-1] == {"task": "hub:force-eso-refresh"}
+        assert t["cmds"][-1] == {"task": "hub:force-eso-refresh",
+                                 "vars": {"KUBECONFIG_PATH": "{{.HUB_KC}}"}}
+
+    def test_eso_refresh_deletes_only_the_file_it_fetched_itself(self, provider):
+        # With KUBECONFIG_PATH set the trailing rm is a no-op: the caller owns its file.
+        # Without it, the shared file is still fetched and still cleaned up, as before.
+        eso = _provider_task(provider, "hub:force-eso-refresh")
+        assert eso["vars"]["KC"] == ('{{.KUBECONFIG_PATH | default '
+                                     '(printf "%s/private/hub-kubeconfig" .ROOT_DIR)}}')
+        assert "--kubeconfig {{.KC}}" in eso["cmds"][0]
+        assert eso["cmds"][-1] == ("{{if .KUBECONFIG_PATH}}true"
+                                   "{{else}}rm -f {{.ROOT_DIR}}/private/hub-kubeconfig{{end}}")
 
     def test_other_metadata_untouched(self, tmp_path, provider):
         res, st = _run(tmp_path, provider, _secret_string(dict(META_BASE)))
