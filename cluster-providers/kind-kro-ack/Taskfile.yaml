@@ -1817,11 +1817,23 @@ tasks:
 
   secrets-manager:seed-fleet-nat-egress:
     desc: Union the NAT egress IP(s) of all registered fleet spokes into fleet_nat_egress_cidrs of <hub>/config, then force an ESO refresh
+    vars:
+      # Its OWN kubeconfig, deliberately not {{.ROOT_DIR}}/private/hub-kubeconfig (review
+      # #1308). This task also runs in the install background job (workshop spoke-apps-bg),
+      # and the hub:force-eso-refresh it ends with used to `rm -f` that shared file — while
+      # hub:pivot holds it for its whole run (HUBKC). Nothing joins spoke-apps-bg before the
+      # pivot, and the overlap is likely: the second run starts after prewarm-pathA-rust-kro,
+      # which waits for the rust-dev-cd app the foreground prewarm creates just before the
+      # pivot. Losing that file mid-pivot fails every later hub_k call, the adoption gate
+      # cannot pass, and the abort path's own hub_k calls fail silently behind `|| true`.
+      # Overridable so a test can place it elsewhere.
+      HUB_KC: '{{.HUB_KC | default (printf "%s/private/hub-kubeconfig-fleet-nat" .ROOT_DIR)}}'
     cmds:
+      - defer: rm -f {{.HUB_KC}}
       # The spoke cluster secrets and ElasticIPAddress CRs live on the HUB. The Taskfile-level
       # env KUBECONFIG is the kind bootstrap cluster (or gone after the pivot), so fetch the hub
-      # kubeconfig and pass it to every kubectl call, as hub:force-eso-refresh does.
-      - task: hub:kubeconfig
+      # kubeconfig into this task's own file and pass it to every kubectl call.
+      - aws eks update-kubeconfig --name {{.HUB_CLUSTER_NAME}} --region {{.AWS_REGION}} --kubeconfig {{.HUB_KC}} 2>&1 >/dev/null
       - |
         # A spoke's addons can call THIS hub's public Keycloak (OIDC/JWKS) and OTel endpoint
         # server-side, egressing through the spoke's own VPC NAT, so the hub ALB must allow those
@@ -1859,7 +1871,7 @@ tasks:
         # CLOSED — warn, keep the stored value, exit non-zero — on any non-zero kubectl rc. Only a
         # SUCCESSFUL read that finds no eligible spoke (or no EIP) yields an empty union that
         # legitimately clears the key.
-        KC={{.ROOT_DIR}}/private/hub-kubeconfig
+        KC={{.HUB_KC}}
         if ! SECRETS_JSON=$(KUBECONFIG="$KC" kubectl get secrets -n argocd -l argocd.argoproj.io/secret-type=cluster -o json 2>/dev/null); then
           printf '{{.C_ERR}}⚠ kubectl get secrets failed — fleet_nat_egress_cidrs left unchanged.{{.C_RESET}}\n'
           exit 1
@@ -2012,6 +2024,8 @@ tasks:
           --region {{.AWS_REGION}} >/dev/null
         printf '{{.C_OK}}✓ fleet_nat_egress_cidrs in %s: %s -> %s{{.C_RESET}}\n' "$SECRET_KEY" "${STORED:-<none>}" "${FLEET:-<none>}"
       - task: hub:force-eso-refresh
+        vars:
+          KUBECONFIG_PATH: '{{.HUB_KC}}'
 
   secrets-manager:seed-argocd-url:
     desc: Fill aws_argocd_url in <hub>/config from the Argo CD capability when it is still empty
@@ -2211,10 +2225,16 @@ tasks:
   hub:force-eso-refresh:
     desc: Force ESO to immediately refresh cluster secret so annotations are populated before ArgoCD wave 5 apps render
     internal: true
+    vars:
+      # A caller that owns its kubeconfig passes KUBECONFIG_PATH; this task then reads that
+      # file and leaves it alone. Without it, the default stays the shared file and the `rm -f`
+      # at the end still cleans up, as before. seed-fleet-nat-egress runs in a background job
+      # and that `rm -f` pulled the shared file out from under hub:pivot (review #1308).
+      KC: '{{.KUBECONFIG_PATH | default (printf "%s/private/hub-kubeconfig" .ROOT_DIR)}}'
     cmds:
-      - task: hub:kubeconfig
+      - aws eks update-kubeconfig --name {{.HUB_CLUSTER_NAME}} --region {{.AWS_REGION}} --kubeconfig {{.KC}} 2>&1 >/dev/null
       - |
-        KC={{.ROOT_DIR}}/private/hub-kubeconfig
+        KC={{.KC}}
         printf '{{.C_STEP}}▸ Forcing ESO refresh of cluster secret annotations...{{.C_RESET}}\n'
         ES=$(KUBECONFIG=$KC kubectl -n argocd get externalsecret -o name 2>/dev/null | grep -i fleet-secret | grep {{.HUB_CLUSTER_NAME}} | head -1) || ES=""
         if [ -n "$ES" ]; then
@@ -2230,7 +2250,8 @@ tasks:
           printf '{{.C_INFO}}  fleet-secret ESO not found yet — waiting 30s{{.C_RESET}}\n'
           sleep 30
         fi
-      - rm -f {{.ROOT_DIR}}/private/hub-kubeconfig
+      # Only the file this task fetched itself: a caller that passed KUBECONFIG_PATH owns its own.
+      - '{{if .KUBECONFIG_PATH}}true{{else}}rm -f {{.ROOT_DIR}}/private/hub-kubeconfig{{end}}'
 
   hub:crossplane-provider-role:
     desc: "IAM role <hub>-crossplane-provider for the hub Crossplane provider-aws-iam/eks (verify-only when privilegedSteps=external)"
