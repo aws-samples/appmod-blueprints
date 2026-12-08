@@ -227,7 +227,18 @@ vars:
   ACK_NAMESPACE: "ack-system"
   KRO_NAMESPACE: "kro-system"
   ACK_IAM_VERSION: "1.6.4"
-  ACK_EKS_VERSION: "1.13.0"
+  # 1.16.3, not 1.13.0: v1.16.0 added PodIdentityAssociation adoption, so for a CR with no
+  # associationID that asks for adoption, sdkFind looks the association up by
+  # clusterName + namespace + serviceAccount instead of returning NotFound and creating a
+  # second one. 1.13.0 through 1.15.2 do the latter while the chart enables
+  # ResourceAdoption by default, which is the root cause of the stale-association loop
+  # below: a retried install deleted the live association, and a pod already running with
+  # that service account (external-secrets, say) could get no new credentials until ACK
+  # created it again. With adoption the RGD's adopt-or-create adopts the leftover in
+  # place, with no delete, which also makes a pivoted-hub re-run safe. 1.16.3 is the last
+  # patch of that minor: the smallest step that fixes the cause, rather than jumping 12
+  # minors to 1.28.1 in a targeted fix. The loop below stays as the fallback.
+  ACK_EKS_VERSION: "1.16.3"
   ACK_EC2_VERSION: "1.12.0"
   ACK_SECRETSMANAGER_VERSION: "1.3.1"
   KRO_VERSION: "0.9.4"
@@ -1314,8 +1325,18 @@ tasks:
             # delete the live association on the same (cluster, namespace, serviceAccount): ACK
             # creates it again on its next reconcile, with the same role. A CR ACK already holds
             # is never touched, so a healthy re-run does nothing here.
-            STUCK=$(kubectl get podidentityassociations.eks.services.k8s.aws -n {{.HUB_CLUSTER_NAME}} -o json 2>/dev/null \
-              | jq -r '.items[] | select((.status.associationID // "") == "")
+            # Two guards make "hub-only leftovers" true by construction rather than by today's
+            # rg-eks happening not to produce the counter-cases (review #1342):
+            #  - the CR must name THIS hub. Trusting .spec.clusterName let a stuck CR in the hub
+            #    namespace that names another cluster delete that cluster's association.
+            #  - an association some CR already holds as status.associationID is never deleted.
+            #    "Held" was checked per CR, not per association, so two CRs on one
+            #    (namespace, serviceAccount) - one holding a-held, one stuck - deleted a-held.
+            PIAS=$(kubectl get podidentityassociations.eks.services.k8s.aws -n {{.HUB_CLUSTER_NAME}} -o json 2>/dev/null) || PIAS='{"items":[]}'
+            HELD=" $(printf '%s' "$PIAS" | jq -r '.items[].status.associationID // empty' 2>/dev/null | sort -u | tr '\n' ' ')"
+            STUCK=$(printf '%s' "$PIAS" \
+              | jq -r --arg hub "{{.HUB_CLUSTER_NAME}}" '.items[] | select((.status.associationID // "") == "")
+                  | select(.spec.clusterName == $hub)
                   | select(any(.status.conditions[]?; (.message // "") | test("already exists|ResourceInUseException")))
                   | "\(.spec.clusterName) \(.spec.namespace) \(.spec.serviceAccount)"' 2>/dev/null) || STUCK=""
             printf '%s\n' "$STUCK" | while read -r C N S; do
@@ -1323,6 +1344,8 @@ tasks:
               for A in $(aws eks list-pod-identity-associations --cluster-name "$C" --namespace "$N" --service-account "$S" \
                   --region {{.AWS_REGION}} --query 'associations[].associationId' --output text 2>/dev/null); do
                 case "$A" in a-*) ;; *) continue ;; esac
+                # never an association a CR on this hub already holds
+                case "$HELD" in *" $A "*) continue ;; esac
                 printf '{{.C_INFO}}  ♻ pod identity association %s (%s/%s on %s) predates this ACK and blocks its Create: deleting it so ACK recreates it.{{.C_RESET}}\n' "$A" "$N" "$S" "$C"
                 aws eks delete-pod-identity-association --cluster-name "$C" --association-id "$A" --region {{.AWS_REGION}} >/dev/null 2>&1 \
                   || printf '{{.C_INFO}}  ⚠ could not delete %s; the wait goes on.{{.C_RESET}}\n' "$A"

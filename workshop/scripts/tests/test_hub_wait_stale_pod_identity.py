@@ -1,7 +1,12 @@
 """hub:wait-for-eks, retried install: pod identity associations a previous build created block
-this kind cluster's ACK (eks-controller 1.13 cannot adopt them: its ReadOne needs the
-associationID). The wait deletes the live association behind a CR that ACK never created and that
-reports ResourceInUseException, so ACK recreates it; it never touches a CR ACK already holds.
+this kind cluster's ACK. The wait deletes the live association behind a CR that ACK never created
+and that reports ResourceInUseException, so ACK recreates it; it never touches a CR ACK already
+holds.
+
+Since #1342 the eks-controller pin is 1.16.3, whose sdkFind adopts such an association by
+clusterName + namespace + serviceAccount, so the RGD's adopt-or-create handles the case with no
+delete at all. This loop is the fallback, and it is guarded so that it can only ever touch a
+leftover of THIS hub that no CR holds.
 
 Runs the reconcile snippet of the real task with fake kubectl/aws.
 
@@ -22,7 +27,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 def _snippet():
     doc = yaml.safe_load(open(os.path.join(REPO, "cluster-providers", "kind-kro-ack", "Taskfile.yaml")))
     cmd = doc["tasks"]["hub:wait-for-eks"]["cmds"][0]
-    start = cmd.index("STUCK=$(kubectl get podidentityassociations")
+    start = cmd.index("PIAS=$(kubectl get podidentityassociations")
     end = cmd.index("\n    done\n", start) + len("\n    done\n")
     return (cmd[start:end].replace("{{.HUB_CLUSTER_NAME}}", "acme-hub").replace("{{.AWS_REGION}}", "us-west-2")
             .replace("{{.C_INFO}}", "").replace("{{.C_RESET}}", ""))
@@ -86,3 +91,39 @@ def test_healthy_rerun_does_nothing(tmp_path):
 def test_no_crs_yet_does_nothing(tmp_path):
     r, log = _run(tmp_path, [])
     assert r.returncode == 0 and log == "", log
+
+
+# ── review #1342: the two guards, each a case the loop used to get wrong ────────────────
+
+def _foreign(name, ns, sa, cluster, msg):
+    """A stuck CR sitting in the hub namespace that names ANOTHER cluster."""
+    return {"metadata": {"name": name},
+            "spec": {"clusterName": cluster, "namespace": ns, "serviceAccount": sa},
+            "status": {"conditions": [{"type": "ACK.Recoverable", "status": "True", "message": msg}]}}
+
+
+def test_a_stuck_cr_naming_another_cluster_is_ignored(tmp_path):
+    # Trusting .spec.clusterName deleted that other cluster's association.
+    r, log = _run(tmp_path, [_foreign("other", "ns1", "sa1", "other-hub",
+                                      "Association already exists")])
+    assert r.returncode == 0, r.stderr
+    assert "delete-pod-identity-association" not in log, log
+    assert "other-hub" not in log, log
+
+
+def test_an_association_another_cr_holds_is_never_deleted(tmp_path):
+    # Two CRs on one (namespace, serviceAccount): one holds the live association, one is stuck.
+    # "Held" was checked per CR, so the held association was deleted anyway.
+    held = _cr("holder", "ns1", "sa1", assoc_id="a-livesa1")
+    stuck = _cr("stuck", "ns1", "sa1", msg="ResourceInUseException: Association already exists")
+    r, log = _run(tmp_path, [held, stuck])
+    assert r.returncode == 0, r.stderr
+    assert "delete-pod-identity-association" not in log, log
+
+
+def test_a_genuine_hub_leftover_is_still_deleted(tmp_path):
+    # The guards must not disarm the loop: a stuck CR of THIS hub, held by nobody, still goes.
+    stuck = _cr("stuck", "ns2", "sa2", msg="ResourceInUseException: Association already exists")
+    r, log = _run(tmp_path, [stuck])
+    assert r.returncode == 0, r.stderr
+    assert "delete-pod-identity-association" in log and "a-livesa2" in log, log
