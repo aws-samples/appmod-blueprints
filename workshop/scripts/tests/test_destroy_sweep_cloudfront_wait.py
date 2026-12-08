@@ -5,6 +5,11 @@ It had the race #1299 fixed in the workshop reaper: a 300 s wait whose result wa
 ignored, no wait at all for a distribution already Enabled=False but still InProgress,
 and a DistributionNotDisabled refusal swallowed, so the distribution was left behind.
 
+It also threw away the helper's False (review #1318): a distribution that never reached
+Deployed survived, its VPC origin then failed with CannotDeleteEntityWhileInUse, the
+script still exited 0 and wrote nothing, and destroy printed "Destroy complete." over
+both. The last cases here cover what is recorded in private/destroy-sweep-failures.
+
 Virtual clock, no AWS, no real sleep.
 Run:  python -m pytest workshop/scripts/tests/test_destroy_sweep_cloudfront_wait.py -q
 """
@@ -83,8 +88,10 @@ class FakeCf:
         self.vo_deleted = True
 
 
-def run_script(monkeypatch, cf):
+def run_script(monkeypatch, cf, failures=None):
     clock = cf.clock
+    if failures is not None:
+        monkeypatch.setenv(sl.FAILURES_FILE_ENV, str(failures))
 
     def tick(s):
         clock["t"] += s
@@ -138,13 +145,51 @@ def test_not_disabled_refusal_is_retried(monkeypatch):
     assert cf.deleted and cf.vo_deleted, out
 
 
-def test_wait_is_bounded_and_vpc_origin_still_attempted(monkeypatch):
+def test_wait_is_bounded_and_vpc_origin_still_attempted(monkeypatch, tmp_path):
+    failures = tmp_path / "private" / "destroy-sweep-failures"
     cf = FakeCf({"t": 0.0}, enabled=True, deployed_at=100_000)
-    out = run_script(monkeypatch, cf)
+    out = run_script(monkeypatch, cf, failures=failures)
     assert not cf.deleted
     assert cf.delete_calls == cloudfront.DELETE_TRIES, out
     assert "CannotDeleteEntityWhileInUse" in out  # VPC origin delete still attempted
     assert cf.clock["t"] <= 1200 + 2 * 8 * 15 + 60, out  # ~24 min worst case
+    # review #1318: the helper's False must reach destroy's final check
+    assert failures.read_text() == "sweep-cloudfront\n", out
+    assert "still present after the sweep" in out and f"distribution {DIST}" in out
+    assert f"VPC origin {VO}" in out, "the VPC origin it holds is recorded too"
+
+
+def test_nothing_is_recorded_when_the_sweep_succeeds(monkeypatch, tmp_path):
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = FakeCf({"t": 0.0}, enabled=True, deployed_at=600)
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert cf.deleted and cf.vo_deleted, out
+    assert not failures.exists(), "a clean sweep must not fail destroy's final check"
+    assert "still present after the sweep" not in out
+
+
+def test_a_vpc_origin_that_fails_alone_is_recorded(monkeypatch, tmp_path):
+    # The distribution goes, but the VPC origin delete fails on its own (throttle, race).
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = FakeCf({"t": 0.0}, enabled=False, deployed_at=0)
+
+    def boom(Id, IfMatch):
+        raise _Err("ThrottlingException")
+
+    cf.delete_vpc_origin = boom
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert cf.deleted and not cf.vo_deleted, out
+    assert failures.read_text() == "sweep-cloudfront\n", out
+    assert f"VPC origin {VO}" in out and f"distribution {DIST}" not in out.split("still present")[1]
+
+
+def test_the_sweep_still_exits_zero_so_destroy_reaches_its_final_check(monkeypatch, tmp_path):
+    # Like every other sweep: the failures file is the signal, not the exit code, so the
+    # remaining steps of destroy still run.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = FakeCf({"t": 0.0}, enabled=True, deployed_at=100_000)
+    run_script(monkeypatch, cf, failures=failures)   # runpy would raise SystemExit on non-zero
+    assert failures.exists()
 
 
 # ── The deadline guard of step 6a in the kind-kro-ack Taskfile ──────────────────────────
