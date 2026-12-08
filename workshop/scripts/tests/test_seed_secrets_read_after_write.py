@@ -42,7 +42,10 @@ def _run(tmp_path, provider, fail_times, code="ResourceNotFoundException"):
     (b / "sleep").write_text("#!/bin/sh\nexit 0\n")  # no real waiting in the test
     for f in ("aws", "sleep"):
         (b / f).chmod(0o755)
-    doc = {"version": "3", "vars": {"HUB_CLUSTER_NAME": "acme-hub", "AWS_REGION": "us-west-2"},
+    # Both providers run their Taskfile with `set: [errexit, nounset, pipefail]`, so the
+    # snippet has to be driven the same way or the test is laxer than the install (review #1341).
+    doc = {"version": "3", "set": ["errexit", "nounset", "pipefail"],
+           "vars": {"HUB_CLUSTER_NAME": "acme-hub", "AWS_REGION": "us-west-2"},
            "tasks": {"t": {"cmds": [_prefix(provider)]}}}
     (tmp_path / "Taskfile.yml").write_text(yaml.safe_dump(doc, sort_keys=False))
     env = dict(os.environ, PATH=f"{b}:{os.environ['PATH']}", COUNT=str(tmp_path / "count"),
