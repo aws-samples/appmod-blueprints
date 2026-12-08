@@ -11,6 +11,7 @@ They pin the contracts between the pieces that are built separately:
 
 Run:  python -m pytest workshop/scripts/tests/test_devlake_spoke_queue.py -q
 """
+import json
 import os
 import re
 import shutil
@@ -42,7 +43,7 @@ def rgd():
 
 @pytest.fixture(scope="module")
 def res(rgd):
-    return {r["id"]: r["template"] for r in rgd["spec"]["resources"]}
+    return {r["id"]: r["template"] for r in rgd["spec"]["resources"] if "template" in r}
 
 
 def _devlake_docs(tmp):
@@ -51,6 +52,8 @@ def _devlake_docs(tmp):
     (root / "templates").mkdir(parents=True)
     (root / "Chart.yaml").write_text("apiVersion: v2\nname: devlake\nversion: 0.1.0\n")
     shutil.copy(os.path.join(DEVLAKE, "values.yaml"), root / "values.yaml")
+    with open(root / "values.yaml", "a") as v:  # set by the devlake registry entry
+        v.write('\nawsAccountId: "111111111111"\n')
     for f in os.listdir(os.path.join(DEVLAKE, "templates")):
         if f.startswith("dora-"):
             shutil.copy(os.path.join(DEVLAKE, "templates", f), root / "templates" / f)
@@ -142,8 +145,63 @@ def test_consumer_may_only_read_and_delete_on_its_own_queue(res):
     doc = res["consumerPolicy"]["spec"]["policyDocument"]
     actions = set(re.search(r'"Action":\[([^\]]*)\]', doc).group(1).replace('"', "").split(","))
     assert actions == {"sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueUrl", "sqs:GetQueueAttributes"}
-    assert '"Resource":"${queue.status.ackResourceMetadata.arn}"' in doc
+    assert f'"Resource":"{QUEUE_ARN}"' in doc
     assert '"Service":"pods.eks.amazonaws.com"' in res["consumerRole"]["spec"]["assumeRolePolicyDocument"]
+
+
+QUEUE_ARN = ("arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:"
+             "${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}")
+
+
+def test_queue_is_in_the_spoke_account_and_the_consumer_in_the_hub_account(rgd, res):
+    # A spoke in another account: its queue next to its Rollouts controller, the consumer
+    # where it runs. The hub account is read from the devlake chart, never from the spoke.
+    assert res["selectorSqs"]["spec"]["arn"].startswith("arn:aws:iam::${schema.spec.accountId}:")
+    for sid in ("selectorIam", "selectorEks"):
+        assert res[sid]["spec"]["arn"].startswith("arn:aws:iam::${hubSettings.data.hubAccountId}:"), sid
+    ref = next(r for r in rgd["spec"]["resources"] if r["id"] == "hubSettings")["externalRef"]
+    assert ref["kind"] == "ConfigMap" and ref["metadata"] == {
+        "name": "dora-deployment-tracking-hub", "namespace": "${schema.metadata.namespace}"}
+    assert res["consumerPodIdentity"]["spec"]["clusterName"] == "${schema.spec.hubClusterName}"
+    # The hub's EventSource finds the queue in the spoke's account, not its own.
+    assert res["eventsource"]["spec"]["sqs"]["rollout"]["queueAccountId"] == "${schema.spec.accountId}"
+
+
+@needs_helm
+def test_the_hub_account_configmap_is_the_one_the_devlake_chart_publishes(rgd, tmp_path):
+    ref = next(r for r in rgd["spec"]["resources"] if r["id"] == "hubSettings")["externalRef"]
+    cm = next(d for d in _devlake_docs(tmp_path) if d["kind"] == "ConfigMap"
+              and d["metadata"]["name"] == ref["metadata"]["name"])
+    assert "hubAccountId" in cm["data"] and cm["metadata"]["namespace"] == "devlake"
+
+
+def test_queue_policy_lets_only_the_consumer_role_read_it(res):
+    stmts = {st["Sid"]: st for st in json.loads(res["queue"]["spec"]["policy"])["Statement"]}
+    allow = stmts["HubConsumerReads"]
+    assert allow["Effect"] == "Allow" and allow["Principal"] == {"AWS": "${consumerRole.status.ackResourceMetadata.arn}"}
+    assert set(allow["Action"]) == {"sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueUrl", "sqs:GetQueueAttributes"}
+    assert allow["Resource"] == QUEUE_ARN
+    assert stmts["DenyInsecureTransport"]["Effect"] == "Deny"
+    assert [st for st in stmts.values() if st["Effect"] == "Allow"] == [allow]
+
+
+def test_resource_graph_has_no_cycle_and_the_queue_waits_for_the_consumer_role(rgd):
+    ids = [r["id"] for r in rgd["spec"]["resources"]]
+    deps = {r["id"]: {i for i in ids if i != r["id"] and re.search(r"\$\{" + i + r"\b", json.dumps(r))}
+            for r in rgd["spec"]["resources"]}
+    assert "consumerRole" in deps["queue"] and "queue" not in deps["consumerPolicy"]
+    seen, done = set(), set()
+
+    def visit(n):
+        assert n not in seen or n in done, f"cycle through {n}"
+        if n in done:
+            return
+        seen.add(n)
+        for d in deps[n]:
+            visit(d)
+        done.add(n)
+    for n in ids:
+        visit(n)
 
 
 def test_every_resource_is_labeled_part_of_devlake(res):

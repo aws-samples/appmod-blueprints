@@ -11,6 +11,16 @@
 # Region: the queue lives in the SPOKE's region (spec.region), so the spoke sends to a
 # queue in its own region and the hub's EventSource polls it there.
 #
+# Accounts: only the queue is the spoke's: an AWS resource in the SPOKE's account
+# (spec.accountId), next to the Rollouts controller that sends to it, created from the hub
+# by ACK. Nothing is installed on the spoke cluster for it. Everything else, this instance
+# included, is on the hub: the consumer's IAM policy, role and pod identity association are
+# created in the HUB's account. That account is read from the dora-deployment-tracking-hub
+# ConfigMap, which the devlake chart (hub only) writes in this same namespace, because this
+# instance is rendered from the spoke's cluster secret, which carries the spoke's account
+# only. The queue policy allows the consumer role by ARN, which is what lets a hub in another
+# account read the queue (and is a no-op extra for a same-account spoke).
+#
 # Teardown ordering: every ACK resource depends on its IAMRoleSelector (peeks/depends-on),
 # so kro creates the selector first (the managed ACK capability caches "no role selected"
 # and never re-evaluates it) and deletes it last, after the Queue, Role and
@@ -46,7 +56,17 @@ spec:
       queueURL: ${queue.status.?queueURL}
       queueARN: ${queue.status.?ackResourceMetadata.?arn}
   resources:
+    # ── The hub's account, published by the devlake chart (read only, never written) ────
+    - id: hubSettings
+      externalRef:
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: dora-deployment-tracking-hub
+          namespace: ${schema.metadata.namespace}
+
     # ── IAMRoleSelectors: route this instance's ACK resources to the cluster-mgmt roles ──
+    # sqs: the spoke's account (the queue). iam, eks: the hub's account (the consumer).
     # Cluster-scoped and per instance (resourceLabelSelector on kro's instance label), so the
     # instances for different spokes never claim each other's resources.
     - id: selectorSqs
@@ -79,7 +99,7 @@ spec:
           labels:
             app.kubernetes.io/part-of: devlake
         spec:
-          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-iam
+          arn: arn:aws:iam::${hubSettings.data.hubAccountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-iam
           namespaceSelector:
             names:
               - ${schema.metadata.namespace}
@@ -100,7 +120,7 @@ spec:
           labels:
             app.kubernetes.io/part-of: devlake
         spec:
-          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-eks
+          arn: arn:aws:iam::${hubSettings.data.hubAccountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-eks
           namespaceSelector:
             names:
               - ${schema.metadata.namespace}
@@ -116,8 +136,10 @@ spec:
     # Standard queue: at-least-once and unordered, which is fine because each record's id
     # is deterministic (a duplicate updates the same DevLake row) and carries its own
     # timestamps. 4-day retention holds events while the hub or DevLake is down. The
-    # policy refuses any request not made over TLS. Tagged platform.gitops.io/prefix so the
-    # teardown sweep's final net can find and delete it if it is ever stranded.
+    # policy refuses any request not made over TLS, and allows the hub's consumer role (by
+    # ARN, so the queue waits for the role) to read it, also from another account. Tagged
+    # platform.gitops.io/prefix so the teardown sweep's final net can find and delete it if it
+    # is ever stranded.
     - id: queue
       readyWhen:
         - ${queue.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
@@ -138,13 +160,15 @@ spec:
           messageRetentionPeriod: "345600"
           sqsManagedSSEEnabled: "true"
           policy: >-
-            {"Version":"2012-10-17","Statement":[{"Sid":"DenyInsecureTransport","Effect":"Deny","Principal":"*","Action":"sqs:*","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}
+            {"Version":"2012-10-17","Statement":[{"Sid":"DenyInsecureTransport","Effect":"Deny","Principal":"*","Action":"sqs:*","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}","Condition":{"Bool":{"aws:SecureTransport":"false"}}},{"Sid":"HubConsumerReads","Effect":"Allow","Principal":{"AWS":"${consumerRole.status.ackResourceMetadata.arn}"},"Action":["sqs:ReceiveMessage","sqs:DeleteMessage","sqs:GetQueueUrl","sqs:GetQueueAttributes"],"Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}"}]}
           tags:
             platform.gitops.io/prefix: ${schema.spec.resourcePrefix}
             platform.gitops.io/cluster: ${schema.spec.clusterName}
             app.kubernetes.io/part-of: devlake
 
-    # ── The consumer's identity: read and delete messages on this queue only ────────────
+    # ── The consumer's identity, in the hub's account: read and delete on this queue only ─
+    # The queue ARN is built, not read from the queue: the queue's policy names this role,
+    # so the role comes first (reading queue.status here would be a cycle).
     - id: consumerPolicy
       readyWhen:
         - ${consumerPolicy.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
@@ -162,7 +186,7 @@ spec:
           description: Reads the DORA rollout-event queue of spoke ${schema.spec.clusterName}
           path: '/'
           policyDocument: >-
-            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sqs:ReceiveMessage","sqs:DeleteMessage","sqs:GetQueueUrl","sqs:GetQueueAttributes"],"Resource":"${queue.status.ackResourceMetadata.arn}"}]}
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sqs:ReceiveMessage","sqs:DeleteMessage","sqs:GetQueueUrl","sqs:GetQueueAttributes"],"Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}"}]}
 
     - id: consumerRole
       readyWhen:
@@ -239,6 +263,8 @@ spec:
             rollout:
               region: ${schema.spec.region}
               queue: ${queue.spec.queueName}
+              # GetQueueUrl looks the name up in this account, not the caller's (the hub's).
+              queueAccountId: ${schema.spec.accountId}
               waitTimeSeconds: 20
               jsonBody: true
 

@@ -71,6 +71,9 @@ fi
 """
 
 
+HUB_ACCOUNT = "111111111111"
+
+
 def _dora_chart(tmp):
     """A copy of the devlake chart with only its own dora-* templates and values, no
     upstream DevLake subchart (which needs its own secrets to render)."""
@@ -78,6 +81,8 @@ def _dora_chart(tmp):
     (root / "templates").mkdir(parents=True)
     (root / "Chart.yaml").write_text("apiVersion: v2\nname: devlake\nversion: 0.1.0\n")
     shutil.copy(os.path.join(CHART, "values.yaml"), root / "values.yaml")
+    with open(root / "values.yaml", "a") as v:  # set by the devlake registry entry
+        v.write(f"\nawsAccountId: \"{HUB_ACCOUNT}\"\n")
     for f in os.listdir(os.path.join(CHART, "templates")):
         if f.startswith("dora-"):
             shutil.copy(os.path.join(CHART, "templates", f), root / "templates" / f)
@@ -261,6 +266,17 @@ def test_sensor_may_submit_workflows_and_read_only_its_template(chart):
     rules = {(tuple(r["resources"]), tuple(r["verbs"]), tuple(r.get("resourceNames", ()))) for r in role["rules"]}
     assert rules == {(("workflows",), ("create", "list"), ()),
                      (("workflowtemplates",), ("get",), ("dora-record-deployment",))}
+
+
+def test_hub_account_is_published_for_the_spoke_queues(chart):
+    docs = [d for d in yaml.safe_load_all(_template(chart)) if d]
+    cm = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "dora-deployment-tracking-hub")
+    assert cm["metadata"]["namespace"] == "devlake" and cm["data"] == {"hubAccountId": HUB_ACCOUNT}
+
+
+def test_empty_hub_account_fails_the_render(chart):
+    r = subprocess.run(["helm", "template", "t", chart, "--set", "awsAccountId="], capture_output=True, text=True)
+    assert r.returncode != 0 and "awsAccountId is empty" in r.stderr
 
 
 def test_dora_can_be_disabled(chart):
