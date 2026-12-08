@@ -1,5 +1,6 @@
 aws:
-  # Scopes the argo-rollouts DORA queue grant (<prefix>-dora-<cluster>).
+  # Scopes the argo-rollouts DORA queue grant (<prefix>-dora-<cluster>). Empty: the platform
+  # default "peeks", like the devlake-spoke-queue addon that creates the queue.
   resourcePrefix: ''
   # EKS OIDC issuer URL (registry: eks_oidc_provider / eks_oidc_issuer). Identities with
   # skipPIA=true get an IRSA trust policy on it; empty keeps the Pod Identity trust.
@@ -567,7 +568,7 @@ identities:
                 "sqs:SendMessage",
                 "sqs:GetQueueUrl"
               ],
-              "Resource": "arn:aws:sqs:{{ .Values.aws.region }}:{{ .Values.aws.accountId }}:{{ .Values.aws.resourcePrefix }}-dora-{{ .Values.aws.clusterName }}"
+              "Resource": "arn:aws:sqs:{{ .Values.aws.region }}:{{ .Values.aws.accountId }}:{{ .Values.aws.resourcePrefix | default "peeks" }}-dora-{{ .Values.aws.clusterName }}"
             }
           ]
         }

@@ -28,14 +28,15 @@ argo-rollouts:
         # A default subscription: every Rollout on the spoke reports to its queue, so apps
         # need no annotation. Only on spokes that have a queue: the same gate and environment
         # mapping as the devlake_spoke_queue addon (registry/platform.yaml). A Rollout
-        # labeled dora.platform/exclude is skipped.
+        # labeled dora.platform/exclude is skipped. No resource_prefix: the platform default
+        # "peeks", as in the devlake-spoke-queue addon that creates the queue.
         # Written as a string under notifiers (the chart renders it as the ConfigMap's
         # subscriptions key), not the chart's notifications.subscriptions list: the
         # ApplicationSet templates string values only, so a list cannot be made conditional.
         subscriptions: |
           {{- if and (eq (index .metadata.labels "enable_devlake_spoke_queue") "true") (has (index .metadata.labels "environment") (list "dev" "prod")) }}
           - recipients:
-              - awssqs:{{.metadata.annotations.resource_prefix}}-dora-{{.metadata.annotations.aws_cluster_name}}
+              - awssqs:{{default "peeks" (index .metadata.annotations "resource_prefix")}}-dora-{{.metadata.annotations.aws_cluster_name}}
             triggers: [on-dora-success, on-dora-failure]
             selector: '!dora.platform/exclude'
           {{- end }}

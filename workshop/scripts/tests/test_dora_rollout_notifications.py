@@ -59,10 +59,10 @@ def registry_notifiers():
     return yaml.safe_load(open(REGISTRY))["argo-rollouts"]["valuesObject"]["notifications"]["notifiers"]
 
 
-def spoke(enabled="true", environment="dev", name="acme-eu-dev"):
+def spoke(enabled="true", environment="dev", name="acme-eu-dev", prefix="peeks"):
     return {"metadata": {
         "labels": {"enable_devlake_spoke_queue": enabled, "environment": environment},
-        "annotations": {"resource_prefix": "peeks", "aws_cluster_name": name, "aws_region": "eu-west-1",
+        "annotations": {"resource_prefix": prefix, "aws_cluster_name": name, "aws_region": "eu-west-1",
                         "aws_account_id": "111122223333"}}}
 
 
@@ -190,17 +190,38 @@ def test_spoke_event_is_recorded_by_dora_record_deployment(tmp_path):
 
 # ── IAM: each spoke may send to its own queue only ─────────────────────────────────
 
-@pytest.mark.parametrize("chart", ["ack-pod-identity", "crossplane-pod-identity"])
-def test_argo_rollouts_role_may_send_to_this_clusters_queue_only(chart):
+def _rollouts_policy(chart, prefix):
     out = subprocess.run(
         ["helm", "template", "t", os.path.join(CHARTS, chart), "--show-only", "templates/policy.yaml", "--set",
          "aws.clusterName=acme-eu-dev,aws.accountId=111122223333,aws.region=eu-west-1,"
-         "aws.resourcePrefix=peeks,identities.argo-rollouts.enabled=true"],
+         f"aws.resourcePrefix={prefix},identities.argo-rollouts.enabled=true"],
         capture_output=True, text=True, check=True).stdout
     docs = [d for d in yaml.safe_load_all(out) if d and "argo-rollouts" in d["metadata"]["name"]]
     (pol,) = docs
     spec = pol["spec"]
-    doc = json.loads(spec.get("policyDocument") or spec["forProvider"]["policy"])
+    return json.loads(spec.get("policyDocument") or spec["forProvider"]["policy"])
+
+
+@pytest.mark.parametrize("chart", ["ack-pod-identity", "crossplane-pod-identity"])
+def test_without_a_prefix_grant_subscription_and_queue_all_default_to_peeks(chart, tmp_path):
+    # Not "-dora-<cluster>" (a legal queue name that would fail only at send time): the
+    # repo-wide default prefix, on the spoke's grant and subscription and the hub's queue.
+    (grant,) = [st for st in _rollouts_policy(chart, "")["Statement"] if st.get("Sid") == "DoraRolloutEvents"]
+    assert grant["Resource"] == "arn:aws:sqs:eu-west-1:111122223333:peeks-dora-acme-eu-dev"
+    (sub,) = yaml.safe_load(tpl(registry_notifiers()["subscriptions"], spoke(prefix=""), tmp_path))
+    assert sub["recipients"] == ["awssqs:peeks-dora-acme-eu-dev"]
+    out = subprocess.run(
+        ["helm", "template", "t", os.path.join(CHARTS, "devlake-spoke-queue"), "--set",
+         "environment=dev,clusterName=acme-eu-dev,accountId=111122223333,region=eu-west-1,"
+         "hubClusterName=peeks-hub,resourcePrefix="],
+        capture_output=True, text=True, check=True).stdout
+    (inst,) = [d for d in yaml.safe_load_all(out) if d]
+    assert inst["spec"]["resourcePrefix"] == "peeks"
+
+
+@pytest.mark.parametrize("chart", ["ack-pod-identity", "crossplane-pod-identity"])
+def test_argo_rollouts_role_may_send_to_this_clusters_queue_only(chart):
+    doc = _rollouts_policy(chart, "peeks")
     (sqs,) = [s for s in doc["Statement"] if s.get("Sid") == "DoraRolloutEvents"]
     assert sorted(sqs["Action"]) == ["sqs:GetQueueUrl", "sqs:SendMessage"]
     assert sqs["Resource"] == "arn:aws:sqs:eu-west-1:111122223333:peeks-dora-acme-eu-dev"
