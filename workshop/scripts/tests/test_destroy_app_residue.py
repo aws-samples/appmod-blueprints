@@ -1191,8 +1191,9 @@ class KeepKubectl:
     """kubectl for keep-agentcore-memories.py: lists, reads one CR, applies merge patches.
     `fail` maps a kind to (rc, stderr) for the list call; `revert` undoes every patch."""
 
-    def __init__(self, crs, fail=None, revert=False, ready=True):
+    def __init__(self, crs, fail=None, revert=False, ready=True, pause_rc=0):
         self.crs, self.fail, self.revert, self.ready = crs, fail or {}, revert, ready
+        self.pause_rc = pause_rc
         self.calls = []
 
     def __call__(self, args):
@@ -1208,9 +1209,12 @@ class KeepKubectl:
             it = next(i for i in self.crs[args[1]] if i["metadata"]["name"] == args[2])
             return 0, json.dumps(it)
         self.calls.append(args)
-        if not self.revert:
+        payload = json.loads(args[args.index("-p") + 1])
+        if args[1] not in self.crs:  # the composite being paused is not one of the listed CRs
+            return self.pause_rc, ""
+        if not self.revert and "spec" in payload:
             it = next(i for i in self.crs[args[1]] if i["metadata"]["name"] == args[2])
-            it["spec"].update(json.loads(args[args.index("-p") + 1])["spec"])
+            it["spec"].update(payload["spec"])
         return 0, ""
 
 
@@ -1309,13 +1313,81 @@ def test_keep_memories_v1_with_explicit_delete_policy_is_patched_on_both_fields(
     assert mod.main([], kubectl=kc) == 0 and len(kc.calls) == 1
 
 
-def test_keep_memories_refuses_a_memory_composed_by_a_composite(capsys):
+def _composed(name=MID, owner=True, **spec):
+    """A Memory the crossplane-agentcore AgentCoreMemory Composition composes."""
+    it = memory("m-abc", name, **spec)
+    it["metadata"]["labels"] = {"crossplane.io/composite": "m-xyz"}
+    if owner:
+        it["metadata"]["ownerReferences"] = [
+            {"apiVersion": "agentcore.oap.aws/v1alpha1", "kind": "AgentCoreMemory",
+             "name": "agent-core-memory-7fkqp", "controller": True},
+        ]
+    return it
+
+
+def test_keep_memories_pauses_the_composite_then_retains_its_memory(capsys):
     mod = load("keep-agentcore-memories.py")
-    composed = memory("m-abc", MID)
-    composed["metadata"]["labels"] = {"crossplane.io/composite": "m-xyz"}
-    kc = KeepKubectl({V1: [composed]})
-    assert mod.main([], kubectl=kc) == 1
-    assert kc.calls == [] and "composed by m-xyz" in capsys.readouterr().out
+    kc = KeepKubectl({V1: [_composed()]})
+    assert mod.main([], kubectl=kc) == 0, "a composed memory must not stop a keep-data destroy"
+    out = capsys.readouterr().out
+    # the composite is paused FIRST, so its reconciler cannot revert the retain patch
+    assert kc.calls[0] == ["patch", "agentcorememory.agentcore.oap.aws", "agent-core-memory-7fkqp",
+                           "--type", "merge", "-p",
+                           json.dumps({"metadata": {"annotations": {"crossplane.io/paused": "true"}}})]
+    assert kc.calls[1][:3] == ["patch", V1, "m-abc"]
+    assert "paused composite" in out and "NOT kept" not in out
+
+
+def test_keep_memories_warns_without_failing_when_the_composite_cannot_be_paused(capsys):
+    mod = load("keep-agentcore-memories.py")
+    kc = KeepKubectl({V1: [_composed()]}, pause_rc=1)
+    assert mod.main([], kubectl=kc) == 0, "destroy carries on: a hard stop lost the other keep-data resources too"
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "NOT kept" in out and "pausing" in out
+    assert len(kc.calls) == 1, "the memory is not patched when the pause failed: the patch could not hold"
+
+
+def test_keep_memories_warns_when_only_the_label_names_the_composite(capsys):
+    mod = load("keep-agentcore-memories.py")
+    kc = KeepKubectl({V1: [_composed(owner=False)]})
+    assert mod.main([], kubectl=kc) == 0
+    out = capsys.readouterr().out
+    assert kc.calls == [], "a name without a kind cannot be addressed, so nothing is patched"
+    assert "only a label names" in out and "NOT kept" in out
+
+
+def test_keep_memories_leaves_an_already_retained_composed_memory_alone(capsys):
+    mod = load("keep-agentcore-memories.py")
+    kc = KeepKubectl({V1: [_composed(deletionPolicy="Orphan")]})
+    assert mod.main([], kubectl=kc) == 0
+    assert kc.calls == [], "nothing to pause and nothing to patch when the CR already keeps its memory"
+    assert "already retained" in capsys.readouterr().out
+
+
+def test_keep_memories_dry_run_names_the_composite_it_would_pause(capsys):
+    mod = load("keep-agentcore-memories.py")
+    kc = KeepKubectl({V1: [_composed()]})
+    assert mod.main(["--dry-run"], kubectl=kc) == 0
+    assert kc.calls == []
+    assert "would pause composite agentcorememory.agentcore.oap.aws agent-core-memory-7fkqp" in capsys.readouterr().out
+
+
+def test_keep_memories_warns_when_the_retain_does_not_hold_on_a_composed_memory(capsys):
+    mod = load("keep-agentcore-memories.py")
+    kc = KeepKubectl({V1: [_composed()]}, revert=True)
+    assert mod.main([], kubectl=kc) == 0, "a composed memory is a warning, never an exit 1"
+    out = capsys.readouterr().out
+    assert "did not hold even with its composite paused" in out and "NOT kept" in out
+
+
+def test_keep_memories_a_v2_composite_is_addressed_in_its_own_namespace(capsys):
+    mod = load("keep-agentcore-memories.py")
+    v2 = _composed()
+    v2["metadata"]["namespace"] = "aiops-agent"
+    kc = KeepKubectl({V2: [v2]})
+    assert mod.main([], kubectl=kc) == 0
+    assert kc.calls[0][1:3] == ["agentcorememory.agentcore.oap.aws", "agent-core-memory-7fkqp"]
+    assert kc.calls[0][3:5] == ["-n", "aiops-agent"], "a v2 composite is namespaced, a v1 one is cluster-scoped"
 
 
 def test_keep_memories_also_retains_memory_strategy_crs():
