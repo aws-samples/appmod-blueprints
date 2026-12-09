@@ -416,6 +416,9 @@ ingress-class-alb:
     # appends them to inboundCidrs/extraInboundCidrs ONLY when an allowlist is set, so an
     # open ALB stays open. Empty/absent annotation => no-op.
     clusterEgressCidrs: '{{default "" (index .metadata.annotations "nat_egress_cidrs")}}'
+    # Operator-chosen source allowlist from config.yaml ingressInboundCidrs (seeded as the
+    # alb_inbound_cidrs annotation). Empty/absent => no-op, ALB unchanged.
+    platformInboundCidrs: '{{default "" (index .metadata.annotations "alb_inbound_cidrs")}}'
     # Scheme is internal ONLY when this cluster is fronted by an edge (CloudFront),
     # signalled by a non-empty ingress_domain_name annotation: a CloudFront VPC-origin
     # requires an internal ALB, and the IngressClassParams scheme MUST match the adopted

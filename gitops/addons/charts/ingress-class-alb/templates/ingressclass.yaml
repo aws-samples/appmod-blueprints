@@ -19,6 +19,9 @@ spec:
   stable base and appends ad-hoc entries without touching the base:
     inboundCidrs       - base allowlist
     extraInboundCidrs  - extra entries appended after the base
+  A third key, platformInboundCidrs, is filled by the registry from the cluster-secret
+  annotation alb_inbound_cidrs (config key ingressInboundCidrs). It is concatenated first,
+  so the install-time config list and the fleet overlay lists add up; it never replaces them.
   Each accepts a YAML list OR a comma-separated string. All empty/unset => field omitted
   => ALB open (unchanged behaviour). IPv4/IPv6 may be mixed (the LBC splits them).
   When set, include the NAT gateway EIP(s) of every spoke running OAP addons and, on
@@ -30,7 +33,7 @@ spec:
   private origin ENI IPs, not client IPs.
 */}}
 {{- $raw := list }}
-{{- range $v := list .Values.inboundCidrs .Values.extraInboundCidrs }}
+{{- range $v := list .Values.platformInboundCidrs .Values.inboundCidrs .Values.extraInboundCidrs }}
 {{- if kindIs "string" $v }}
 {{- $raw = concat $raw (splitList "," $v) }}
 {{- else if $v }}
@@ -40,7 +43,7 @@ spec:
 {{- $cidrs := list }}
 {{- range $raw }}
 {{- $t := . | toString | trim }}
-{{- if $t }}
+{{- if and $t (not (has $t $cidrs)) }}
 {{- $cidrs = append $cidrs $t }}
 {{- end }}
 {{- end }}
