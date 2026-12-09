@@ -21,6 +21,11 @@ tolerations:
 # ApplicationSet valuesObject cannot produce from the `platform_tags` annotation
 # (a templated value renders as a string), so it is set literally in this
 # workshop overlay — the same layer and value as config.yaml's platformTags
-# default. A per-Ingress/Service tag annotation still overrides it per resource.
+# default. In LBC v2.17 (chart 1.17.1) these defaultTags take priority over a
+# per-Ingress/Service tag annotation: the controller merges tags with the default
+# tags winning, so a resource annotating auto-delete=yes still ends up auto-delete=no
+# (upstream kubernetes-sigs/aws-load-balancer-controller#3701). That is intentional —
+# SpringClean's auto-delete=no must not be droppable per resource — and the
+# EnableDefaultTagsLowPriority feature gate that would let annotations win is left off.
 defaultTags:
   auto-delete: "no"
