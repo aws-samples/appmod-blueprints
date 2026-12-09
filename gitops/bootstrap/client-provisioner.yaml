@@ -13,35 +13,41 @@ spec:
   generators:
     - matrix:
         generators:
-          # Outer: the hub cluster (source of repo URLs, region, account, etc.)
-          - clusters:
-              selector:
-                matchLabels:
-                  fleet_member: control-plane
-          # Inner: reads the SAME fleet/members/<cluster>/values.yaml that
-          # fleet-secrets.yaml already reads (see that file's git generator).
-          # OIDC client provisioning is OPT-IN via the `clients:` key in that one
-          # file — a spoke does not need a second, separate
-          # client-provisioner.yaml just to get a Keycloak client. Members that
-          # omit `clients:` resolve to an empty list, which the provisioner Job
-          # treats as a safe no-op (realm-ensure only, no client created).
-          # This generator-path filter replaces the old top-level spec.selector
-          # (matchExpressions on client_provisioner), which is not supported by the
-          # EKS ArgoCD capability's ApplicationSet CRD (added in ArgoCD 2.9) and was
-          # pruned on apply, causing a permanent OutOfSync. Reads from the overlay
-          # (fleet-config) repo where spokes push their member files — falling back
-          # to the base fleet repo — mirroring fleet-secrets.
-          - git:
-              repoURL: '{{ or (index .metadata.annotations "overlay_repo_url") .metadata.annotations.fleetRepoURL }}'
-              revision: '{{ or (index .metadata.annotations "overlay_repo_revision") .metadata.annotations.fleetRepoRevision }}'
-              files:
-              # Multi-hub scoping (OPT-IN), same contract as fleet-secrets.yaml and
-              # clusters-kro.yaml: with fleet_scope_by_prefix: "true" on the hub
-              # cluster-secret, member files are read from
-              # members/<resource_prefix>/*/values.yaml, so each hub provisions OIDC
-              # clients only for its own spokes. Default (absent or not "true"):
-              # members/*/values.yaml, byte-identical to the single-hub / workshop layout.
-                - path: '{{ or (index .metadata.annotations "overlay_repo_basepath") .metadata.annotations.fleetRepoBasepath }}fleet/members/{{ if eq (index .metadata.annotations "fleet_scope_by_prefix") "true" }}{{ with (index .metadata.annotations "resource_prefix") }}{{ . }}/{{ end }}{{ end }}*/values.yaml'
+          - matrix:
+              generators:
+                # Outer: the hub cluster (source of repo URLs, region, account, etc.)
+                - clusters:
+                    selector:
+                      matchLabels:
+                        fleet_member: control-plane
+                # Inner: reads the SAME fleet/members/<cluster>/values.yaml that
+                # fleet-secrets.yaml already reads (see that file's git generator).
+                # OIDC client provisioning is OPT-IN via the `clients:` key in that one
+                # file — a spoke does not need a second, separate
+                # client-provisioner.yaml just to get a Keycloak client. Members that
+                # omit `clients:` resolve to an empty list, which the provisioner Job
+                # treats as a safe no-op (realm-ensure only, no client created).
+                # This generator-path filter replaces the old top-level spec.selector
+                # (matchExpressions on client_provisioner), which is not supported by the
+                # EKS ArgoCD capability's ApplicationSet CRD (added in ArgoCD 2.9) and was
+                # pruned on apply, causing a permanent OutOfSync. Reads from the overlay
+                # (fleet-config) repo where spokes push their member files — falling back
+                # to the base fleet repo — mirroring fleet-secrets.
+                - git:
+                    repoURL: '{{ or (index .metadata.annotations "overlay_repo_url") .metadata.annotations.fleetRepoURL }}'
+                    revision: '{{ or (index .metadata.annotations "overlay_repo_revision") .metadata.annotations.fleetRepoRevision }}'
+                    files:
+                    # Multi-hub scoping (OPT-IN), same contract as fleet-secrets.yaml and
+                    # clusters-kro.yaml: with fleet_scope_by_prefix: "true" on the hub
+                    # cluster-secret, member files are read from
+                    # members/<resource_prefix>/*/values.yaml, so each hub provisions OIDC
+                    # clients only for its own spokes. Default (absent or not "true"):
+                    # members/*/values.yaml, byte-identical to the single-hub / workshop layout.
+                      - path: '{{ or (index .metadata.annotations "overlay_repo_basepath") .metadata.annotations.fleetRepoBasepath }}fleet/members/{{ if eq (index .metadata.annotations "fleet_scope_by_prefix") "true" }}{{ with (index .metadata.annotations "resource_prefix") }}{{ . }}/{{ end }}{{ end }}*/values.yaml'
+          # Spoke selection (fleetSpokes / fleet_spokes): same filter as clusters-kro.yaml,
+          # so an unselected spoke is neither built nor registered.
+          - list:
+              elementsYaml: '{{ $s := index .metadata.annotations "fleet_spokes" }}{{ if or (not $s) (has .clusterName (splitList "," $s)) }}[{}]{{ else }}[]{{ end }}'
   template:
     metadata:
       name: 'client-provisioner-{{ .clusterName }}'

@@ -299,6 +299,13 @@
       "pattern": "^[a-z][a-z0-9-]*$",
       "description": "Prefix for KRO tenant-facing resources (ECR repos, S3 buckets). Infrastructure resources use clusterName instead."
     },
+    "fleetSpokes": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" },
+      "uniqueItems": true,
+      "default": [],
+      "description": "Spokes to build (kind-kro-ack). When non-empty, hub:seed writes fleet_spokes=\"a,b\" on <hub>/config and gitops/bootstrap/clusters-kro.yaml, fleet-secrets.yaml and client-provisioner.yaml build and register only those spokes. Empty or omitted: every spoke in the fleet repo. Not preserved across re-seeds."
+    },
     "fleetScopeByPrefix": {
       "type": "boolean",
       "default": false,
