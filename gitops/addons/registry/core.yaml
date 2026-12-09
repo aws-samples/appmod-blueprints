@@ -106,7 +106,7 @@ pod_identities:
       # (argo-rollouts). The platform-cluster Composition publishes the issuer as
       # eks_oidc_provider; eks_oidc_issuer is the kro-ack name. Empty (e.g. a hub
       # without either annotation) keeps the Pod Identity trust.
-      oidcIssuer: '{{default (default "" (index .metadata.annotations "eks_oidc_issuer")) (index .metadata.annotations "eks_oidc_provider")}}'
+      oidcIssuer: '{{ or (index .metadata.annotations "eks_oidc_provider") (index .metadata.annotations "eks_oidc_issuer") }}'
       # Scopes the external-dns identity's Route 53 writes. Same domain external-dns
       # itself is pointed at: external_dns_domain_filters when set (kro clusters set
       # it to their domainName), else ingress_domain_name. Empty = no writes.

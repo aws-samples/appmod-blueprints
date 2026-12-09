@@ -33,6 +33,9 @@ argo-rollouts:
         # Written as a string under notifiers (the chart renders it as the ConfigMap's
         # subscriptions key), not the chart's notifications.subscriptions list: the
         # ApplicationSet templates string values only, so a list cannot be made conditional.
+        # This relies on the chart writing notifications.notifiers into the ConfigMap with
+        # toYaml as is: verified on argo-rollouts chart 2.40.9 and 2.43.12. Re-check it on a
+        # chart bump (a chart that iterated notifier keys would drop subscriptions silently).
         subscriptions: |
           {{- if and (eq (index .metadata.labels "enable_devlake_spoke_queue") "true") (has (index .metadata.labels "environment") (list "dev" "prod")) }}
           - recipients:

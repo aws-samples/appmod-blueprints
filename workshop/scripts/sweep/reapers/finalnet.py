@@ -139,6 +139,11 @@ def _del_sqs_queue(ctx, rid, arn):
     # must raise its GONE code (run() counts it as already gone), not return None.
     # Covers the DORA rollout-event queues (<prefix>-dora-<spoke>), which the
     # DevlakeSpokeQueue RGD tags platform.gitops.io/prefix=<prefix>.
+    # Region- and account-bound like the rest of the final net: queues are listed through
+    # the regional tagging API and ctx.sqs is pinned to the sweep's region and account, so a
+    # stranded queue of a spoke in another region or account is never listed here (and,
+    # if it were, get_queue_url would answer NonExistentQueue, counted as already gone).
+    # task destroy's sweep deletes each recorded queue in its own region (sweep_lib).
     name = rid or arn.rsplit(":", 1)[-1]
     url = retry_aws(ctx.sqs.get_queue_url, QueueName=name, swallow_gone=False)["QueueUrl"]
     retry_aws(ctx.sqs.delete_queue, QueueUrl=url)

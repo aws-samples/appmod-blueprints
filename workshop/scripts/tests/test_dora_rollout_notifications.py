@@ -48,7 +48,8 @@ def tpl(template, ctx, tmp_path):
     vals.write_text(yaml.safe_dump({"t": template, "ctx": ctx}))
     out = subprocess.run(["helm", "template", "t", str(chart), "-f", str(vals)],
                          capture_output=True, text=True, check=True).stdout
-    return base64.b64decode(yaml.safe_load(out.split("\n", 1)[1])["out"]).decode()
+    # An empty result renders as "out: " (YAML null).
+    return base64.b64decode(yaml.safe_load(out.split("\n", 1)[1])["out"] or "").decode()
 
 
 def notifications():
@@ -186,6 +187,25 @@ def test_spoke_event_is_recorded_by_dora_record_deployment(tmp_path):
     r, posted, _ = consumer.run(tmp_path / "r", script, ev, env="PRODUCTION")
     assert r.returncode == 0, r.stderr
     assert posted["id"] == f"{UID}-3-success" and posted["deploymentCommits"][0]["commitSha"] == SHA
+
+
+@pytest.mark.parametrize("annotations,expected", [
+    ({"eks_oidc_provider": "https://oidc.p", "eks_oidc_issuer": "https://oidc.i"}, "https://oidc.p"),
+    ({"eks_oidc_provider": "https://oidc.p"}, "https://oidc.p"),   # platform-cluster Composition
+    ({"eks_oidc_issuer": "https://oidc.i"}, "https://oidc.i"),     # kro-ack
+    ({}, ""),                                                      # Pod Identity trust kept
+])
+def test_notifier_irsa_issuer_prefers_the_composition_annotation(tmp_path, annotations, expected):
+    core = yaml.safe_load(open(os.path.join(REPO, "gitops", "addons", "registry", "core.yaml")))
+    expr = next(v for v in _walk(core) if isinstance(v, dict) and "oidcIssuer" in v)["oidcIssuer"]
+    assert tpl(expr, {"metadata": {"annotations": annotations}}, tmp_path).strip() == expected
+
+
+def _walk(node):
+    yield node
+    children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else []
+    for c in children:
+        yield from _walk(c)
 
 
 # ── IAM: each spoke may send to its own queue only ─────────────────────────────────

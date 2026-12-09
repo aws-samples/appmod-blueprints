@@ -187,6 +187,11 @@ spec:
 
           # 5. The record. The id is unique per Rollout object (uid), rollout (revision) and
           #    outcome, so a redelivered message updates the same row and a rollback adds one.
+          #    A rollback's record carries the older commit it brings back, so DevLake counts
+          #    that commit as deployed again (deployment frequency, and lead time from it).
+          #    created/started/finished are all the event's time on purpose: a Rollout does not
+          #    expose when its ReplicaSet was created, so there is no deployment duration.
+          #    DevLake's DORA metrics read the finished date only.
           RESULT_LC=$(printf '%s' "$RESULT" | tr '[:upper:]' '[:lower:]')
           PAYLOAD=$(jq -n \
             --arg id "$ROLLOUT_UID-$REVISION-$RESULT_LC" \
