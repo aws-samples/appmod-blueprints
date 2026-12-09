@@ -9,5 +9,12 @@ spec:
   accountId: "${{values.accountId}}"
   attributeName: ${{values.attributeName}}
   attributeType: ${{values.attributeType}}
+{%- if values.awsTags and values.awsTags != "{}" %}
   # Platform AWS tags (flow mapping, e.g. {"auto-delete":"no"}) from system-info.
+  # Emitted ONLY when the platform sets non-empty tags. The target DynamoDBTable RGD
+  # MUST then declare `awsTags` in its schema (see workshop/solutions/module1/
+  # rg-dynamodb-gen.yaml) — a participant-generated RGD that omits it would make this
+  # instance fail to sync with `unknown field "spec.awsTags"`. See the Module 1 note
+  # next to the commented template line in platform/backstage/templates/catalog-info.yaml.
   awsTags: ${{values.awsTags}}
+{%- endif %}

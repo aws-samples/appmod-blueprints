@@ -18,7 +18,12 @@ spec:
     - ./create-dev-and-prod-env/template-create-dev-and-prod-env.yaml
     - ./cicd-pipeline/template-cicd-pipeline.yaml
     - ./platform-entities.yaml
-    # Uncomment the line below to register the custom DynamoDB template (Module 1 - GenAI section)
+    # Uncomment the line below to register the custom DynamoDB template (Module 1 - GenAI section).
+    # The self-service template stamps the platform's AWS tags (SpringClean auto-delete=no)
+    # onto the table via spec.awsTags, so the DynamoDBTable RGD you generate in Module 1 MUST
+    # declare an `awsTags: "map[string]string"` schema field (it is optional — absent/{} keeps
+    # only the Name tag). The reference solution already does: workshop/solutions/module1/
+    # rg-dynamodb-gen.yaml. Without it the generated table fails to sync (unknown field spec.awsTags).
     # - ../customtemplates/ddb-table/template.yaml
 # The `system-info` System is NOT declared here. It is provided only by the
 # backstage-dynamic-catalog ConfigMap (gitops/addons/charts/backstage/templates/install.yaml),
