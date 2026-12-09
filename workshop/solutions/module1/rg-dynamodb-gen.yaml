@@ -14,6 +14,10 @@ spec:
       accountId: string
       attributeName: string
       attributeType: string | default="S"
+      # Optional extra AWS tags applied to the DynamoDB Table (SpringClean
+      # auto-delete=no, cost, compliance). Same {key,value} idiom as the
+      # EksCluster/VPC/RDS RGDs. Absent -> {} -> Table keeps only its Name tag.
+      awsTags: "map[string]string"
     status:
       tableStatus: ${dynamodbtable.status.conditions}
   resources:
@@ -69,3 +73,6 @@ spec:
         keySchema:
           - attributeName: ${schema.spec.attributeName}
             keyType: HASH
+        # Built-in Name tag + optional user awsTags (SpringClean/cost/compliance),
+        # rendered as sorted {key,value} entries. Empty/absent awsTags -> Name only.
+        tags: '${[{"key": "Name", "value": schema.spec.name}] + schema.spec.?awsTags.orValue({}).map(k, k).sort().map(k, {"key": k, "value": schema.spec.awsTags[k]})}'
