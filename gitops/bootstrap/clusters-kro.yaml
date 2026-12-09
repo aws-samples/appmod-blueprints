@@ -106,6 +106,10 @@ spec:
                 provider: '{{ index .metadata.labels "provider" }}'
                 defaultRegion: '{{ .metadata.annotations.aws_region }}'
                 targetCluster: '{{ .clusterName }}'
+                # Optional per-spoke domain from config.local.yaml `spokeDomains`, which
+                # hub:seed writes as the hub annotation spoke_domain_<name>. Empty when unset;
+                # kro-clusters then uses the fleet file's domainName, else none.
+                spokeDomainName: '{{ default "" (index .metadata.annotations (printf "spoke_domain_%s" .clusterName)) }}'
                 # The hub's own name, so kro-clusters fails to render a spoke declared with
                 # the hub's name: the hub's IAMRoleSelectors/Namespace are owned by multi-acct,
                 # and the same <svc>-<name> objects must never have two Argo CD owners.

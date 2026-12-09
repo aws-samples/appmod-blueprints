@@ -299,6 +299,13 @@
       "pattern": "^[a-z][a-z0-9-]*$",
       "description": "Prefix for KRO tenant-facing resources (ECR repos, S3 buckets). Infrastructure resources use clusterName instead."
     },
+    "spokeDomains": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" },
+      "additionalProperties": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z]{2,}$" },
+      "default": {},
+      "description": "Optional public domain per spoke (kind-kro-ack, insecure=false). hub:seed writes spoke_domain_<name> on <hub>/config; gitops/bootstrap/clusters-kro.yaml passes it to the spoke as domainName, which wins over the fleet file. Not preserved across re-seeds."
+    },
     "fleetSpokes": {
       "type": "array",
       "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" },

@@ -1534,6 +1534,16 @@ tasks:
         # registered. Absent/empty -> key not written -> every spoke, as before. Config is
         # the only source: not preserved across re-seeds, so emptying it restores all spokes.
         FLEET_SPOKES=$(yq -r '(.fleetSpokes // []) | join(",")' {{.CONFIG_FILE}} 2>/dev/null || echo "")
+        # Optional per-spoke domains (config `spokeDomains: {<spoke>: <domain>}`), written as
+        # spoke_domain_<spoke> and passed to the spoke by clusters-kro. Config is the only
+        # source, like fleetSpokes. A spoke domain needs HTTPS at its own ALB, so it is
+        # refused with insecure: true (no upstream TLS terminator fronts a spoke).
+        SPOKE_DOMAINS=$(yq -o=json -I=0 '.spokeDomains // {}' {{.CONFIG_FILE}} 2>/dev/null || echo '{}')
+        [ -n "$SPOKE_DOMAINS" ] && [ "$SPOKE_DOMAINS" != "null" ] || SPOKE_DOMAINS='{}'
+        if [ "$SPOKE_DOMAINS" != '{}' ] && [ "{{.INSECURE}}" = "true" ]; then
+          echo "ERROR: spokeDomains needs insecure: false (spokes serve HTTPS with an ACM cert at their own ALB)." >&2
+          exit 1
+        fi
         # Preserve overlay + argocd wiring across re-seeds. This task rebuilds the entire
         # <hub>/config metadata from scratch and has no status: guard, so it runs on every
         # install. Without re-merging these, a second run WIPES:
@@ -1631,7 +1641,7 @@ tasks:
         # seeded Grafana URL / spoke scraper wiring.
         SECRET_VALUE=$(echo "$SECRET_VALUE" | jq \
           --arg ou "$PRESERVED_OVERLAY_URL" --arg orv "$PRESERVED_OVERLAY_REV" --arg ob "$PRESERVED_OVERLAY_BASE" \
-          --arg pt "$PLATFORM_TAGS_JSON" --arg fs "$FLEET_SCOPE" --arg fsp "$FLEET_SPOKES" --arg edf "$EDF_FINAL" --arg nat "$NAT_FINAL" --argjson obs "$PRESERVED_OBS" \
+          --arg pt "$PLATFORM_TAGS_JSON" --arg fs "$FLEET_SCOPE" --arg fsp "$FLEET_SPOKES" --argjson sd "$SPOKE_DOMAINS" --arg edf "$EDF_FINAL" --arg nat "$NAT_FINAL" --argjson obs "$PRESERVED_OBS" \
           '.metadata |= ( (fromjson) as $m
              | $obs + $m
              | (if $ou  != "" then .overlay_repo_url      = $ou  else . end)
@@ -1640,6 +1650,7 @@ tasks:
              | (if $pt  != "" and $pt != "{}" then .platform_tags = $pt else . end)
              | (if $fs == "true" then .fleet_scope_by_prefix = "true" else . end)
              | (if $fsp != "" then .fleet_spokes = $fsp else . end)
+             | . + ($sd | with_entries(.key = "spoke_domain_" + .key))
              | (if $edf != "" then .external_dns_domain_filters = $edf else . end)
              | (if $nat != "" then .nat_egress_cidrs = $nat else . end)
              | tojson )')

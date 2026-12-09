@@ -88,7 +88,9 @@ spec:
   adminRoleName: {{ $cluster.adminRoleName | default "Admin" | quote }}
   adminInstanceRoleName: {{ $cluster.adminInstanceRoleName | default "" | quote }}
   fleetSecretManagerSecretNameSuffix: {{ $cluster.fleetSecretManagerSecretNameSuffix | default "argocd-secret" | quote }}
-  domainName: {{ $cluster.domainName | default "" | quote }}
+  # Install config (spokeDomains, via global.spokeDomainName) wins over the fleet
+  # file, because the domain is specific to one install, not to the shared fleet.
+  domainName: {{ $.Values.global.spokeDomainName | default $cluster.domainName | default "" | quote }}
   # Per-cluster fleet-config value wins; else inherit the hub's insecure flag
   # (threaded via global from the hub cluster secret's insecure annotation,
   # itself set from config.local.yaml's top-level insecure); else default to
