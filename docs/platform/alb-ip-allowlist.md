@@ -47,6 +47,28 @@ inboundCidrs + extraInboundCidrs (+ clusterEgressCidrs, only when the first two 
 
 ---
 
+## Set it from config.local.yaml (install time)
+
+For a fresh install you can set the allowlist in the install config instead of a fleet overlay.
+Add a list of CIDRs to `config.local.yaml` (gitignored, so your address is never committed):
+
+```yaml
+ingressInboundCidrs:
+  - "203.0.113.10/32"     # placeholder: your own public address
+```
+
+`task install` (providers `kind-kro-ack` and `kind-crossplane`) writes the list as the
+`alb_inbound_cidrs` annotation of the hub cluster secret. The registry passes it to the
+`ingress-class-alb` chart as `platformInboundCidrs`, which is concatenated before `inboundCidrs`
+and `extraInboundCidrs` (duplicates removed). The hub NAT `/32` (`clusterEgressCidrs`) is still
+appended only when at least one list is non-empty, so the result is your CIDRs, the overlay lists
+and the hub NAT, nothing else. With the key absent or empty the rendered output is unchanged.
+Re-run the seed (`task install`) after changing the list. Spoke NAT EIPs are not added
+(see [pitfall 1](#1-include-the-nat-egress-ips-of-the-hub-and-of-oap-spokes)). The `terraform`
+provider does not read this key.
+
+---
+
 ## Where to put it
 
 The hub reads per‑addon value overrides from your fleet repo (the `$overlay` source of the
