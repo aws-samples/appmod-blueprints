@@ -119,6 +119,9 @@ resourcePrefix: "<prefix>"                   # Used for KRO tenant-facing resour
 fleetScopeByPrefix: false
 ingressName: ""                              # Defaults to {clusterName}-ingress if empty
 ingressSecurityGroups: ""
+# Optional: restrict the platform ALB to these source CIDRs (default: open, unchanged).
+# Set it in config.local.yaml, not here. The hub NAT /32 is added automatically.
+# ingressInboundCidrs: ["203.0.113.10/32"]   # placeholder: your own address
 
 # Platform-wide AWS tags applied to every AWS resource the platform creates:
 #   - hub resources (EKS cluster, VPC, NAT, EIP) via CDK Tags.of(stack).add() in

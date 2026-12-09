@@ -142,6 +142,10 @@ vars:
     sh: yq '.ingressName // ""' {{.CONFIG_FILE}} | grep -v '^$' || echo "{{.HUB_CLUSTER_NAME}}-platform"
   INGRESS_SECURITY_GROUPS:
     sh: yq '.ingressSecurityGroups // ""' {{.CONFIG_FILE}}
+  # Optional source allowlist for the platform ALB (config.yaml ingressInboundCidrs, a list of
+  # CIDRs). Seeded as the alb_inbound_cidrs annotation; empty => ALB unchanged.
+  ALB_INBOUND_CIDRS:
+    sh: yq '(.ingressInboundCidrs // []) | join(",")' {{.CONFIG_FILE}}
   # Exposure: the platform does NOT provision a domain or CloudFront. The consumer
   # provides `domain` and terminates TLS however they like. `insecure: true` -> the
   # ALB serves plain HTTP (consumer fronts it with CloudFront/etc.); false (default)
@@ -1643,6 +1647,9 @@ tasks:
         fi
         if [ -n "$NAT_FINAL" ]; then
           METADATA=$(echo "$METADATA" | jq -c --arg n "$NAT_FINAL" '. + {nat_egress_cidrs:$n}')
+        fi
+        if [ -n "{{.ALB_INBOUND_CIDRS}}" ]; then
+          METADATA=$(echo "$METADATA" | jq -c --arg c "{{.ALB_INBOUND_CIDRS}}" '. + {alb_inbound_cidrs:$c}')
         fi
         if [ "$PREV_OBS" != "{}" ]; then
           METADATA=$(echo "$METADATA" | jq -c --argjson o "$PREV_OBS" '$o + .')
