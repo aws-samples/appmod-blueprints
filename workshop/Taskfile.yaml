@@ -2797,14 +2797,61 @@ tasks:
       - printf '{{.C_STEP}}▸ Refreshing IDC integration credentials via Lambda...{{.C_RESET}}\n'
       - |
         [ "${DEBUG:-false}" = "true" ] && set -x
-        LAMBDA_ARN=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-          --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].Outputs[?OutputKey=='KeycloakIDCCredentialsLambdaArn'].OutputValue | [0][0]" --output text 2>/dev/null) || LAMBDA_ARN=""
-        # Fallback: find Lambda by name pattern if not in CFN outputs
+        # The workshop stack: the root stack whose name starts with "<prefix>-workshop". Not
+        # contains(): a nested stack of it, or another prefix's stack (xacme vs acme), would match
+        # too. WORKSHOP_STACK_NAME picks one when the account has several (e.g. a test stack).
+        # --output json: describe-stacks, list-stack-resources and list-functions are paginated,
+        # and with text the CLI applies --query to each page and prints one line per page. A
+        # failed lookup prints a WARN with its first error line, then falls back as before.
+        IDC_ERR=/tmp/idc-configure-lookup.err
+        warn_lookup() { echo "WARN: $1 failed: $(head -1 "$IDC_ERR" 2>/dev/null)" >&2; }  # stderr: also called in $(...)
+        command -v jq >/dev/null 2>&1 || { echo "ERROR: idc:configure needs jq."; exit 1; }
+        ROOTS=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
+          --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, Outputs: Outputs}" \
+          --output json 2>"$IDC_ERR") || { warn_lookup "describe-stacks"; ROOTS=""; }
+        [ -n "$ROOTS" ] || ROOTS='[]'
+        STACK="${WORKSHOP_STACK_NAME:-}"
+        if [ -n "$STACK" ]; then
+          # Only a root stack found above: a typo or a nested stack would send the task to the
+          # by-name fallbacks (another stack's Lambda, the account's first SharedRole).
+          if ! echo "$ROOTS" | jq -e --arg s "$STACK" 'any(.[]; .StackName == $s)' >/dev/null 2>&1; then
+            echo "ERROR: WORKSHOP_STACK_NAME=$STACK is not a {{.RESOURCE_PREFIX}}-workshop root stack (found: $(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")'))."
+            exit 1
+          fi
+        else
+          STACK=$(echo "$ROOTS" | jq -r '.[0].StackName // empty' 2>/dev/null) || STACK=""
+          N_ROOTS=$(echo "$ROOTS" | jq length 2>/dev/null) || N_ROOTS=0
+          if [ "${N_ROOTS:-0}" -gt 1 ]; then
+            echo "WARN: several workshop stacks ($(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")')); using $STACK. Set WORKSHOP_STACK_NAME to choose."
+          fi
+        fi
+        # An output of the workshop stack, or empty.
+        stack_output() {
+          echo "$ROOTS" | jq -r --arg s "$STACK" --arg k "$1" \
+            '[.[] | select(.StackName == $s) | .Outputs[]? | select(.OutputKey == $k) | .OutputValue][0] // empty' 2>/dev/null || true
+        }
+        # The physical ID of the workshop stack's first resource of type $1 whose logical ID
+        # contains $2, or empty. list-stack-resources, not describe-stack-resources: the latter
+        # returns only the first 100 resources, and the workshop stack has more.
+        stack_resource() {
+          _out=$(aws cloudformation list-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
+            --query "StackResourceSummaries[?ResourceType=='$1' && contains(LogicalResourceId,'$2')].PhysicalResourceId | [0]" \
+            --output json 2>"$IDC_ERR") || { warn_lookup "list-stack-resources $STACK"; return 0; }
+          echo "$_out" | jq -r '. // empty' 2>/dev/null || true
+        }
+        # The stack's own IDC credentials Lambda (current stacks have no output for it); stacks
+        # before v0.3.0 export it as KeycloakIDCCredentialsLambdaArn.
+        LAMBDA_ARN=""
+        if [ -n "$STACK" ]; then
+          LAMBDA_ARN=$(stack_resource AWS::Lambda::Function KeycloakIDCIntegration) || LAMBDA_ARN=""
+        fi
+        [ -n "$LAMBDA_ARN" ] || LAMBDA_ARN=$(stack_output KeycloakIDCCredentialsLambdaArn) || LAMBDA_ARN=""
+        # Fallback: the first function by name in the account
         case "$LAMBDA_ARN" in
           ""|None)
             LAMBDA_ARN=$(aws lambda list-functions --region {{.AWS_REGION}} \
               --query "Functions[?contains(FunctionName,'KeycloakIDCIntegration')].FunctionArn | [0]" \
-              --output text 2>/dev/null) || LAMBDA_ARN=""
+              --output json 2>/dev/null | jq -r '. // empty') || LAMBDA_ARN=""
             case "$LAMBDA_ARN" in None) LAMBDA_ARN="" ;; esac
           ;;
         esac
@@ -2830,14 +2877,29 @@ tasks:
             # flow uses (it holds the Identity Center rights; the IDE role holds none). Otherwise
             # (inline install on the IDE) the IDE role, as before.
             ROLE_ARN="${IDC_CONSOLE_ROLE_ARN:-}"
-            [ -n "$ROLE_ARN" ] || ROLE_ARN=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-              --query "Stacks[?contains(StackName,'{{.RESOURCE_PREFIX}}-workshop')].Outputs[?OutputKey=='SharedRoleArn'].OutputValue | [0][0]" \
-              --output text 2>/dev/null | grep -o 'arn:aws:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+            # Outside the build (an operator re-running `task idc:configure`) the variable is not
+            # set. A stack that has an IdcConsoleRole only lets the Lambda assume that role, so
+            # look it up in the stack before the SharedRole fallback below, which the Lambda can
+            # no longer assume there (AssumeRole AccessDenied). Such a re-run needs credentials
+            # that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator
+            # credentials): the IDE role of those stacks is denied both.
+            if [ -z "$ROLE_ARN" ] && [ -n "$STACK" ]; then
+              RN=$(stack_resource AWS::IAM::Role IdcConsoleRole) || RN=""
+              if [ -n "$RN" ]; then
+                if ROLE_OUT=$(aws iam get-role --role-name "$RN" --query 'Role.Arn' --output text 2>"$IDC_ERR"); then
+                  ROLE_ARN=$(echo "$ROLE_OUT" | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                else
+                  warn_lookup "iam get-role $RN"
+                fi
+                [ -z "$ROLE_ARN" ] || echo "  console role: IdcConsoleRole of stack $STACK (IDC_CONSOLE_ROLE_ARN not set)"
+              fi
+            fi
+            [ -n "$ROLE_ARN" ] || ROLE_ARN=$(stack_output SharedRoleArn | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
             case "$ROLE_ARN" in
               ""|None)
                 ROLE_ARN=$(aws iam list-roles --region {{.AWS_REGION}} \
                   --query "Roles[?contains(RoleName,'SharedRole')].Arn | [0]" \
-                  --output text 2>/dev/null | grep -o 'arn:aws:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                  --output text 2>/dev/null | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
                 case "$ROLE_ARN" in None) ROLE_ARN="" ;; esac
               ;;
             esac
@@ -2854,7 +2916,7 @@ tasks:
                 if python3 -c "import json,sys; d=json.load(open('/tmp/lambda-response.json')); sys.exit(0 if 'ParameterName' in d else 1)" 2>/dev/null; then
                   echo "Credentials refreshed via Lambda and stored in SSM"
                 else
-                  echo "WARN: Lambda invocation did not return credentials."
+                  echo "WARN: Lambda invocation did not return credentials (the IDE role may not invoke it: use facilitator credentials)."
                   cat /tmp/lambda-response.json 2>/dev/null || true
                 fi
               ;;
@@ -2941,7 +3003,7 @@ tasks:
           printf '{{.C_OK}}✓ IDC configured with Keycloak federation and SCIM sync.{{.C_RESET}}\n'
           echo "SUCCESS $(date -u +%FT%TZ)" > "$IDC_STATUS_FILE"
         else
-          printf '{{.C_ERR}}⚠ IDC configuration failed. Federation is NOT active — ArgoCD SSO will not work. Re-run: task idc:configure{{.C_RESET}}\n'
+          printf '{{.C_ERR}}⚠ IDC configuration failed. Federation is NOT active — ArgoCD SSO will not work. Re-run: task idc:configure, with credentials that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator credentials; the IDE role cannot).{{.C_RESET}}\n'
           echo "FAILED $(date -u +%FT%TZ)" > "$IDC_STATUS_FILE"
           # Standalone `task idc:configure` hard-fails by default (an operator re-run must
           # not report success on failure). `post-install` (the `task install` path)
