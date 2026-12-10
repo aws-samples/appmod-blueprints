@@ -525,15 +525,55 @@ tasks:
       # the install role: the IDE role has no sso/identitystore right. Keycloak is up (install:complete)
       # and reachable (CloudFront joined). Tolerant like `install` (IDC_STRICT=false): the outcome is
       # in /tmp/idc-configure-status, which the build publishes as /<prefix>/idc-status.
-      - '{{.STATE}} "RUNNING step=idc:configure"'
-      # Never stops the install, whatever fails inside (no domain, Keycloak down, pip, no
-      # credentials: those exit 1 whatever IDC_STRICT says) and always leaves a status for the
-      # build to publish: the task's own SUCCESS/FAILED, or SKIPPED / UP-TO-DATE / FAILED rc=N.
+      - task: install:remote:idc
+        vars: { IDC_CONFIGURE_SKIP: '{{.IDC_CONFIGURE_SKIP | default "false"}}' }
+      # The pivot detaches the hub from the kind cluster, which dies with this build: the spokes
+      # must exist (ACTIVE) first, as in `install` where the pivot is the last step.
+      - '{{.STATE}} "RUNNING step=wait-for-spokes"'
+      - task: wait-for-spokes
+        vars: { SPOKE_APPS: "false" }
+      # Second and last chance for Identity Center, only if the first pass FAILED. The two
+      # failures seen in production were transient: Keycloak answering after the first pass's
+      # wait window, and a console page that had not rendered its "Actions" button. The spokes
+      # wait above usually gives both time to clear, so the retry costs nothing when the first
+      # pass succeeded and saves a manual `task idc:configure` when it did not.
+      - task: install:remote:idc
+        vars: { IDC_CONFIGURE_SKIP: '{{.IDC_CONFIGURE_SKIP | default "false"}}', IDC_RETRY: "true" }
+      # Hub self-adoption pivot. FATAL here (it is non-fatal in `install`): once this build ends
+      # the bootstrap kind cluster is gone, and a hub nobody manages must not look like success.
+      - '{{.STATE}} "RUNNING step=hub:pivot"'
+      - 'cd {{.PLATFORM_DIR}} && task {{.PROVIDER}}:hub:pivot PIVOT_DRY_RUN=false PIVOT_CONFIRM=yes PIVOT_DETACH_MODE=stop PIVOT_ADOPT_TIMEOUT_SEC={{.HUB_PIVOT_INSTALL_ADOPT_TIMEOUT_SEC | default "1800"}}'
+      - '{{.MARK}} dump'
+      - 'printf "{{.C_OK}}✓ Remote install (CodeBuild half) complete in %ds.{{.C_RESET}}\n" "$(($(date +%s) - {{.INSTALL_START}}))"'
+
+  # Identity Center <-> Keycloak federation step of install:remote. Never stops the install,
+  # whatever fails inside (no domain, Keycloak down, pip, no credentials: those exit 1 whatever
+  # IDC_STRICT says) and always leaves a status for the build to publish: the task's own
+  # SUCCESS/FAILED, or SKIPPED / UP-TO-DATE / FAILED rc=N. IDC_RETRY=true runs only when the
+  # previous pass left a FAILED status, and then replaces it with the outcome of this pass.
+  install:remote:idc:
+    internal: true
+    vars:
+      STATE: 'sh "{{.REPO}}/scripts/install-state.sh"'
+    cmds:
       - |
+        FORCE=""
+        if [ "{{.IDC_RETRY | default "false"}}" = "true" ]; then
+          if ! grep -q '^FAILED' /tmp/idc-configure-status 2>/dev/null; then exit 0; fi
+          printf '{{.C_INFO}}⚠ Identity Center first pass: %s. Retrying idc:configure once.{{.C_RESET}}\n' "$(cat /tmp/idc-configure-status)"
+          {{.STATE}} "RUNNING step=idc:configure (retry)"
+          # The status: gate of idc:configure skips the task once the git user is in the identity
+          # store, which a failed first pass can leave behind (user exported, SCIM or group step
+          # failed after). Without --force the retry would do nothing and report UP-TO-DATE.
+          # Never forced with the skip knob: that would federate an IdC the knob protects.
+          [ "{{.IDC_CONFIGURE_SKIP | default "false"}}" = "true" ] || FORCE="--force"
+        else
+          {{.STATE}} "RUNNING step=idc:configure"
+        fi
         rm -f /tmp/idc-configure-status
         # A nested `task` does not inherit CLI vars: forward the knob, so
         # `task install:remote IDC_CONFIGURE_SKIP=true` skips idc:configure too.
-        rc=0; task idc:configure IDC_STRICT=false IDC_CONFIGURE_SKIP='{{.IDC_CONFIGURE_SKIP | default "false"}}' || rc=$?
+        rc=0; task $FORCE idc:configure IDC_STRICT=false IDC_CONFIGURE_SKIP='{{.IDC_CONFIGURE_SKIP | default "false"}}' || rc=$?
         if [ ! -s /tmp/idc-configure-status ]; then
           if [ "{{.IDC_CONFIGURE_SKIP | default "false"}}" = "true" ]; then S="SKIPPED"
           elif [ "$rc" = "0" ]; then S="UP-TO-DATE"
@@ -541,17 +581,6 @@ tasks:
           echo "$S $(date -u +%FT%TZ)" > /tmp/idc-configure-status
         fi
         [ "$rc" = "0" ] || printf '{{.C_ERR}}⚠ idc:configure failed (rc=%s): the install goes on, SSO is NOT configured (see idc-status).{{.C_RESET}}\n' "$rc"
-      # The pivot detaches the hub from the kind cluster, which dies with this build: the spokes
-      # must exist (ACTIVE) first, as in `install` where the pivot is the last step.
-      - '{{.STATE}} "RUNNING step=wait-for-spokes"'
-      - task: wait-for-spokes
-        vars: { SPOKE_APPS: "false" }
-      # Hub self-adoption pivot. FATAL here (it is non-fatal in `install`): once this build ends
-      # the bootstrap kind cluster is gone, and a hub nobody manages must not look like success.
-      - '{{.STATE}} "RUNNING step=hub:pivot"'
-      - 'cd {{.PLATFORM_DIR}} && task {{.PROVIDER}}:hub:pivot PIVOT_DRY_RUN=false PIVOT_CONFIRM=yes PIVOT_DETACH_MODE=stop PIVOT_ADOPT_TIMEOUT_SEC={{.HUB_PIVOT_INSTALL_ADOPT_TIMEOUT_SEC | default "1800"}}'
-      - '{{.MARK}} dump'
-      - 'printf "{{.C_OK}}✓ Remote install (CodeBuild half) complete in %ds.{{.C_RESET}}\n" "$(($(date +%s) - {{.INSTALL_START}}))"'
 
   install:remote-extras:
     desc: "Remote install (CodeBuild half), after the platform is up: Ray + Kargo IAM setup the IDE role cannot do"
