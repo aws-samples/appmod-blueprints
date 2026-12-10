@@ -3,6 +3,8 @@
   "title": "Platform Bootstrap Configuration",
   "description": "Configuration for the GitOps addon management platform. Copy to config.local.yaml and customize.",
   "type": "object",
+  "if": { "required": ["clusterProvider"], "properties": { "clusterProvider": { "not": { "const": "kind-kro-ack" } } } },
+  "then": { "properties": { "fleetSpokes": { "maxItems": 0 } } },
   "required": [
     "hub",
     "aws",
@@ -298,6 +300,13 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$",
       "description": "Prefix for KRO tenant-facing resources (ECR repos, S3 buckets). Infrastructure resources use clusterName instead."
+    },
+    "fleetSpokes": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" },
+      "uniqueItems": true,
+      "default": [],
+      "description": "Dev/debug spoke FILTER (kind-kro-ack only), to save resources: build and register only these spokes out of the ones the fleet repo defines. It does not add or remove spokes: a new spoke is added in the fleet repo, and a spoke filtered out after it was built keeps running, unmanaged, until it is dropped the standard way (docs/install/delete-spoke.md). Empty or omitted: every spoke. A name that matches no spoke selects nothing. hub:seed writes fleet_spokes=\"a,b\" on <hub>/config; clusters-kro.yaml, fleet-secrets.yaml and client-provisioner.yaml read it. Not preserved across re-seeds."
     },
     "fleetScopeByPrefix": {
       "type": "boolean",

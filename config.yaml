@@ -117,6 +117,10 @@ resourcePrefix: "<prefix>"                   # Used for KRO tenant-facing resour
 # instead, and the other hub's install then fails on names already taken. See
 # docs/install/custom-install.md, section 3a.
 fleetScopeByPrefix: false
+# Spokes to build (kind-kro-ack only). Names must match fleet spoke entries
+# (kro-clusters/clusters/<name>.json and fleet/members/<name>/). Empty or omitted
+# builds and registers every spoke the fleet repo defines. Example: [oap-dev]
+fleetSpokes: []
 ingressName: ""                              # Defaults to {clusterName}-ingress if empty
 ingressSecurityGroups: ""
 

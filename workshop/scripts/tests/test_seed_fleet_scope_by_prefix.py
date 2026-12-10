@@ -1,16 +1,25 @@
-"""Hermetic tests for kind-kro-ack `secrets-manager:seed`: the opt-in config key
-`fleetScopeByPrefix` and the `fleet_scope_by_prefix` metadata key it stamps on <hub>/config.
+"""Hermetic tests for kind-kro-ack `secrets-manager:seed`: the opt-in config keys
+`fleetScopeByPrefix` and `fleetSpokes`, and the `fleet_scope_by_prefix` / `fleet_spokes`
+metadata keys they stamp on <hub>/config.
 
 `fleet_scope_by_prefix: "true"` on the hub cluster-secret (ESO expands <hub>/config metadata
 keys 1:1 into annotations) makes gitops/bootstrap/clusters-kro.yaml and fleet-secrets.yaml glob
 clusters/<resource_prefix>/*.json and fleet/members/<resource_prefix>/*/values.yaml. The
 install-time key lets a hub use that layout from its first render.
 
-Contract:
+`fleet_spokes: "a,b"` makes clusters-kro.yaml, fleet-secrets.yaml and client-provisioner.yaml
+build and register only those spokes.
+
+Contract (fleetScopeByPrefix):
   - key absent      -> metadata byte-identical to the seed without the feature (no key);
   - true            -> fleet_scope_by_prefix="true" written;
   - false           -> not written;
   - re-seed         -> a value set by hand on <hub>/config is kept, like overlay_repo_*.
+
+Contract (fleetSpokes):
+  - absent or []    -> not written; metadata byte-identical to the seed without the feature;
+  - [a] / [a, b]    -> fleet_spokes="a" / "a,b" written, nothing else changes;
+  - re-seed         -> config is the only source: a value on <hub>/config is NOT kept.
 
 The task's cmds are read verbatim from cluster-providers/kind-kro-ack/Taskfile.yaml and run
 under go-task with the Taskfile's `set:` options (bash `set -euo pipefail` if go-task is not on
@@ -183,3 +192,36 @@ def test_only_the_string_true_is_preserved(tmp_path):
     stale["metadata"] = json.dumps(meta)
     again = _meta(_run(tmp_path / "b", dict(BASE_CONFIG), existing=json.dumps(stale)))
     assert "fleet_scope_by_prefix" not in again
+
+
+# --- fleetSpokes -> fleet_spokes -----------------------------------------------------------
+
+def test_fleet_spokes_absent_and_empty_write_nothing(tmp_path):
+    (tmp_path / "a").mkdir(); (tmp_path / "e").mkdir()
+    absent = _run(tmp_path / "a", dict(BASE_CONFIG))
+    empty = _run(tmp_path / "e", dict(BASE_CONFIG, fleetSpokes=[]))
+    assert "fleet_spokes" not in _meta(absent)
+    # Absent and [] are the same seed, byte for byte: every spoke, as before.
+    assert absent == empty
+
+
+def test_fleet_spokes_one_name(tmp_path):
+    (tmp_path / "a").mkdir(); (tmp_path / "s").mkdir()
+    legacy = _meta(_run(tmp_path / "a", dict(BASE_CONFIG)))
+    selected = _meta(_run(tmp_path / "s", dict(BASE_CONFIG, fleetSpokes=["oap-dev"])))
+    # Only the new key differs from the seed without the feature.
+    assert dict(legacy, fleet_spokes="oap-dev") == selected
+
+
+def test_fleet_spokes_two_names_are_comma_joined_in_order(tmp_path):
+    meta = _meta(_run(tmp_path, dict(BASE_CONFIG, fleetSpokes=["oap-dev", "oap-prod"])))
+    assert meta["fleet_spokes"] == "oap-dev,oap-prod"
+
+
+def test_fleet_spokes_reseed_takes_config_only(tmp_path):
+    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    first = _run(tmp_path / "a", dict(BASE_CONFIG, fleetSpokes=["oap-dev"]))
+    assert _meta(first)["fleet_spokes"] == "oap-dev"
+    # Config emptied: the re-seed drops the key, so every spoke is selected again.
+    again = _meta(_run(tmp_path / "b", dict(BASE_CONFIG), existing=first))
+    assert "fleet_spokes" not in again

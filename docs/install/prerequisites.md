@@ -10,7 +10,8 @@
 ## 1. Host prerequisites
 
 A Linux/macOS host (EC2, Cloud Desktop, or a laptop) with Docker running and these CLIs on `PATH`.
-The install's pre‑flight checks `kind, kubectl, helm, yq, aws` plus `go-task`:
+The install's pre‑flight checks `kind, kubectl, helm, yq, aws` plus `go-task`, and its first step
+(`task config:validate`) needs `uvx` from `uv`:
 
 | Tool | Validated version | Purpose |
 |---|---|---|
@@ -21,6 +22,8 @@ The install's pre‑flight checks `kind, kubectl, helm, yq, aws` plus `go-task`:
 | `yq` | 4.53 | every config read is a `yq` v4 expression (v3 breaks) |
 | `aws` | 2.36 | all AWS calls (v2) |
 | `go-task` | 3.x | the `task` runner |
+| `python3` | 3.x | the install, destroy and sweep helper scripts; `task destroy` and `privilegedSteps: external` also need `boto3` |
+| `uv` | 0.11 | provides `uvx`, which `task install` runs first to check `config.local.yaml` against `config.schema.json` (`task config:validate`) |
 | `jq` | any recent | required by the CloudFront scripts (if you expose via CloudFront) |
 
 AWS credentials for the target account must resolve in your shell

@@ -1529,6 +1529,11 @@ tasks:
         # key not written -> legacy clusters/*.json, byte-identical to today.
         FLEET_SCOPE=$(yq '.fleetScopeByPrefix // false' {{.CONFIG_FILE}} 2>/dev/null || echo false)
         [ "$FLEET_SCOPE" = "true" ] || FLEET_SCOPE=""
+        # Spoke selection (opt-in, see gitops/bootstrap/clusters-kro.yaml): config
+        # `fleetSpokes: [a, b]` stamps fleet_spokes="a,b" so only those spokes are built and
+        # registered. Absent/empty -> key not written -> every spoke, as before. Config is
+        # the only source: not preserved across re-seeds, so emptying it restores all spokes.
+        FLEET_SPOKES=$(yq -r '(.fleetSpokes // []) | join(",")' {{.CONFIG_FILE}} 2>/dev/null || echo "")
         # Preserve overlay + argocd wiring across re-seeds. This task rebuilds the entire
         # <hub>/config metadata from scratch and has no status: guard, so it runs on every
         # install. Without re-merging these, a second run WIPES:
@@ -1626,7 +1631,7 @@ tasks:
         # seeded Grafana URL / spoke scraper wiring.
         SECRET_VALUE=$(echo "$SECRET_VALUE" | jq \
           --arg ou "$PRESERVED_OVERLAY_URL" --arg orv "$PRESERVED_OVERLAY_REV" --arg ob "$PRESERVED_OVERLAY_BASE" \
-          --arg pt "$PLATFORM_TAGS_JSON" --arg fs "$FLEET_SCOPE" --arg edf "$EDF_FINAL" --arg nat "$NAT_FINAL" --argjson obs "$PRESERVED_OBS" \
+          --arg pt "$PLATFORM_TAGS_JSON" --arg fs "$FLEET_SCOPE" --arg fsp "$FLEET_SPOKES" --arg edf "$EDF_FINAL" --arg nat "$NAT_FINAL" --argjson obs "$PRESERVED_OBS" \
           '.metadata |= ( (fromjson) as $m
              | $obs + $m
              | (if $ou  != "" then .overlay_repo_url      = $ou  else . end)
@@ -1634,6 +1639,7 @@ tasks:
              | (if $ob  != "" then .overlay_repo_basepath = $ob  else . end)
              | (if $pt  != "" and $pt != "{}" then .platform_tags = $pt else . end)
              | (if $fs == "true" then .fleet_scope_by_prefix = "true" else . end)
+             | (if $fsp != "" then .fleet_spokes = $fsp else . end)
              | (if $edf != "" then .external_dns_domain_filters = $edf else . end)
              | (if $nat != "" then .nat_egress_cidrs = $nat else . end)
              | tojson )')

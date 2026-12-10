@@ -118,7 +118,10 @@ def _run(tmp_path, repo, provider, args, mode=None, roles="present", cwd=None, e
     (repo / "config.local.yaml").write_text(_config(provider, mode, hub_iam))
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
-    for name, body in (("aws", FAKE_AWS), ("curl", FAKE_FAIL), ("kind", FAKE_FAIL)) + tuple(fakes):
+    for name, body in (("aws", FAKE_AWS), ("curl", FAKE_FAIL), ("kind", FAKE_FAIL),
+                       # config:validate runs first in install; schema checks are not under
+                       # test here, so the validator is a silent pass (no network).
+                       ("uvx", "#!/bin/sh\nexit 0\n")) + tuple(fakes):
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
     log = tmp_path / "calls.log"
