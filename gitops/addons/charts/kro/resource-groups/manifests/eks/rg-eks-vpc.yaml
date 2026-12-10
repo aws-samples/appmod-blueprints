@@ -69,6 +69,9 @@ spec:
       # built-in (drops general-purpose). See rg-eks.yaml for the full rationale.
       enableGeneralPurposeNodePool: string | default="true"
       resourcePrefix: string | default="peeks"
+      # Real hub cluster name, forwarded to the nested EksCluster (hub_cluster_name).
+      # Empty keeps <resourcePrefix>-hub.
+      hubClusterName: string | default=""
       git_username: string | default="user1"
       # Optional extra AWS tags, merged on top of the built-in tags of every AWS
       # resource this RGD (and its nested Vpc/EksCluster) manages. Drives SpringClean
@@ -239,6 +242,7 @@ spec:
           insecure: ${schema.spec.insecure}
           enableGeneralPurposeNodePool: ${schema.spec.enableGeneralPurposeNodePool}
           resourcePrefix: ${schema.spec.resourcePrefix}
+          hubClusterName: ${schema.spec.hubClusterName}
           git_username: ${schema.spec.git_username}
           awsTags: ${schema.spec.?awsTags.orValue({})}
           argocdCapability:

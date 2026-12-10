@@ -42,11 +42,16 @@ spec:
   # (threaded via global from the hub cluster secret's resource_prefix annotation);
   # else the EksclusterWithVpc RGD default "peeks". The RGD already forwards this
   # to the nested EksCluster, which stamps resource_prefix / hub_cluster_name
-  # (=<prefix>-hub) onto the spoke cluster secret used by destinationHub addons.
+  # (=hubClusterName, else <prefix>-hub) onto the spoke cluster secret used by destinationHub addons.
   # It is ALSO stamped as platform.gitops.io/prefix on the cluster and VPC, which is
   # how teardown discovers spoke resources without relying on the cluster name
   # (names are arbitrary — see cluster-providers/README.md).
   resourcePrefix: {{ $cluster.resourcePrefix | default $.Values.global.resourcePrefix | default "peeks" | quote }}
+  {{- /* Real hub cluster name for the spoke secret's hub_cluster_name (consumed by
+       destinationHub addons such as ack-pod-identities). Per-cluster value wins; else
+       global.hubClusterName (the hub's aws_cluster_name, from clusters-kro.yaml); else
+       empty, which makes the RGD fall back to <resourcePrefix>-hub. */}}
+  hubClusterName: {{ $cluster.hubClusterName | default $.Values.global.hubClusterName | default "" | quote }}
   tenant: {{ $cluster.tenant | default "tenant1" | quote }}
   # Fleet role of this cluster. Defaults to "spoke" (every cluster the clusters-kro
   # appset creates is a spoke); a control-plane entry may override. The RGD forwards
