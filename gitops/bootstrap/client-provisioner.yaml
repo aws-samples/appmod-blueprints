@@ -70,7 +70,7 @@ spec:
               keycloakUrl: 'http://keycloak.keycloak.svc.cluster.local:8080/keycloak'
               secretPathPrefix: '{{ or (index .metadata.annotations "resource_prefix") "oidc" }}'
               # Realm defaults to the shared "platform" realm; a fleet member can
-              # override per hub/spoke by declaring oidc.realm in its member file.
+              # override per spoke by declaring oidc.realm in its member file.
               realmName: '{{ dig "oidc" "realm" "platform" . }}'
               # Generic passthrough of whatever clients the fleet member declares.
               # Not provisioner-specific — the fleet repo owns the client list.
