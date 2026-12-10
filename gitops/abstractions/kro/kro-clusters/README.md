@@ -64,6 +64,7 @@ Commit and push — ArgoCD will sync and KRO creates the cluster.
 | `adminRoleName` | string | `Admin` | IAM role name for cluster admin access |
 | `domainName` | string | `""` | Domain name for ingress |
 | `resourcePrefix` | string | `peeks` | Prefix for resource naming |
+| `hubClusterName` | string | hub name (`global.hubClusterName`) | Real hub cluster name written to the spoke cluster secret as `hub_cluster_name`. When both are empty the RGD falls back to `<resourcePrefix>-hub` (workshop naming) |
 | `workloads` | string | `false` | Deploy workload applications |
 | `cidr` | object | defaults | VPC/subnet CIDR configuration |
 | `gitops` | object | defaults | GitOps repo URLs and revisions |
