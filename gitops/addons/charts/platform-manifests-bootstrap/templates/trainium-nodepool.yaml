@@ -7,12 +7,37 @@ metadata:
 spec:
   disruption:
     budgets:
-    - duration: 2h
-      nodes: 30%
-      schedule: 0 20 * * *
+    # ONE always-on cap, deliberately NOT "0" and deliberately without `reasons`,
+    # plus ONE scheduled hold on Drift only. See gpu-nodepool.yaml and issue #1332
+    # for the full rationale: the most restrictive ACTIVE budget wins and an
+    # UNscheduled budget is active at every hour, so the unscheduled `nodes: "0"`
+    # this pool used to carry masked the scheduled 30% window and left
+    # consolidation inert — no node here was ever consolidated, not even an empty
+    # one (issue #892 shape; #1133 fixed the `*-peeks` pools and flagged this one).
+    # An unset `reasons` applies the `"1"` cap to every disruption reason (upstream
+    # Karpenter v1.14/v1.15 semantics; the Auto Mode managed controller's version is
+    # not published), so it bounds Empty and Drifted at one node; `reasons:
+    # ["Empty"]` would leave Drifted covered by no active budget in the window, and
+    # so unbounded. EKS Auto Mode drifts nodes with every new AMI (roughly weekly),
+    # so the scheduled `Drifted` budget holds drift to the 02:00-03:00 UTC window
+    # used by the `*-peeks` pools; empty nodes are reclaimed at any hour, one at a
+    # time, unless another disruption is already in flight in the pool.
+    #
+    # UPGRADE NOTE: where `nodes: "0"` had been blocking Drift, already-drifted
+    # nodes become replaceable in the next 02:00-03:00 UTC window — one at a time,
+    # within terminationGracePeriod — which evicts their pods (RayService workers
+    # pinned to this pool included). Each new Auto Mode AMI drifts them again; at
+    # most one drift starts per window, and nodes not reached are replaced by Auto
+    # Mode's 21-day node lifetime limit at any hour.
+    - nodes: "1"
     - nodes: "0"
+      reasons: ["Drifted"]
+      schedule: "0 3 * * *"
+      duration: 23h
     consolidateAfter: 5m
-    consolidationPolicy: WhenEmptyOrUnderutilized
+    # WhenEmpty: a node still running a job is not consolidated for bin-packing;
+    # an empty one is still reclaimed after consolidateAfter.
+    consolidationPolicy: WhenEmpty
   template:
     metadata:
       labels:
