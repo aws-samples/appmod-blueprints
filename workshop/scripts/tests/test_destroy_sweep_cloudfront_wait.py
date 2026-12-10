@@ -107,7 +107,14 @@ def run_script(monkeypatch, cf, failures=None):
     monkeypatch.setattr(sys, "argv", [SCRIPT, HUB])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        runpy.run_path(SCRIPT, run_name="__main__")
+        try:
+            runpy.run_path(SCRIPT, run_name="__main__")
+        except SystemExit as e:
+            # The script exits 0 explicitly when it finds nothing to sweep. Exit 0 is its
+            # contract (destroy reads the failures file, not the exit code), so swallow
+            # only that one: any non-zero exit still fails the calling test.
+            if (e.code or 0) != 0:
+                raise
     return buf.getvalue()
 
 
@@ -229,3 +236,132 @@ def test_step6a_runs_only_with_more_than_the_worst_case_left(tmp_path, left, run
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# ── Review #1318 follow-up: hub prefix, NoSuchVpcOrigin, failed listings ────────────────
+#
+# Three defects the #1318 review left open, each reproduced here against the previous
+# script: a bare startswith(hub) on the Comment, every VPC-origin error counted as
+# residue, and a failed listing reported as an empty account.
+
+
+class _ListOnlyCf:
+    """Lists whatever it is given; a delete marks the id. No disable/deploy machinery."""
+
+    def __init__(self, clock, vpc_origins, distributions):
+        self.clock = clock
+        self._vo = vpc_origins
+        self._d = distributions
+        self.deleted_dists = []
+        self.deleted_vos = []
+
+    def list_vpc_origins(self):
+        return {"VpcOriginList": {"Items": self._vo}}
+
+    def list_distributions(self):
+        return {"DistributionList": {"Items": self._d}}
+
+    # A distribution found by the script goes through disable_and_delete; make that a
+    # one-shot success so the test is about selection, not about the wait.
+    def get_distribution_config(self, Id):
+        return {"ETag": "e1", "DistributionConfig": {"Enabled": False}}
+
+    def get_distribution(self, Id):
+        return {"ETag": "e2", "Distribution": {"Status": "Deployed"}}
+
+    def delete_distribution(self, Id, IfMatch):
+        self.deleted_dists.append(Id)
+
+    def get_vpc_origin(self, Id):
+        return {"ETag": "e3"}
+
+    def delete_vpc_origin(self, Id, IfMatch):
+        self.deleted_vos.append(Id)
+
+
+def test_a_hub_whose_name_prefixes_another_does_not_delete_its_neighbour(monkeypatch, tmp_path):
+    # Hub "peeks-hub" must not touch "peeks-hub2-platform". Under startswith(hub) it did.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = _ListOnlyCf(
+        {"t": 0.0},
+        vpc_origins=[{"Id": "vo-other", "Name": HUB + "2-vo"}],
+        distributions=[{"Id": "EOTHER", "Comment": HUB + "2-platform"}],
+    )
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert cf.deleted_dists == [], f"deleted another hub's distribution: {out}"
+    assert cf.deleted_vos == [], f"deleted another hub's VPC origin: {out}"
+    assert "No CloudFront resources to clean up." in out
+    assert not failures.exists(), "an empty account must not fail destroy"
+
+
+def test_the_hubs_own_distribution_is_still_matched_by_comment(monkeypatch):
+    # The separator must not cost us the real distribution: the Comment that
+    # cloudfront-reserve-domain.sh writes is "<hub>-platform".
+    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[],
+                     distributions=[{"Id": DIST, "Comment": HUB + "-platform"}])
+    out = run_script(monkeypatch, cf)
+    assert cf.deleted_dists == [DIST], out
+
+
+def test_a_vpc_origin_gone_between_list_and_delete_is_not_residue(monkeypatch, tmp_path):
+    # NoSuchVpcOrigin is the outcome we wanted. Counting it as "still present" failed
+    # destroy over a resource that no longer exists.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[{"Id": VO, "Name": HUB + "-vo"}],
+                     distributions=[])
+
+    def vanished(Id, IfMatch):
+        raise _Err("NoSuchVpcOrigin")
+
+    cf.delete_vpc_origin = vanished
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert "already gone" in out, out
+    assert "still present after the sweep" not in out, out
+    assert not failures.exists(), "a deleted VPC origin must not fail destroy"
+
+
+def test_a_real_vpc_origin_error_is_still_residue(monkeypatch, tmp_path):
+    # The NoSuchVpcOrigin exemption must stay narrow.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[{"Id": VO, "Name": HUB + "-vo"}],
+                     distributions=[])
+
+    def throttled(Id, IfMatch):
+        raise _Err("ThrottlingException")
+
+    cf.delete_vpc_origin = throttled
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert failures.read_text() == "sweep-cloudfront\n", out
+    assert f"VPC origin {VO}" in out
+
+
+def test_throttled_listings_fail_destroy_instead_of_reporting_clean(monkeypatch, tmp_path):
+    # Both lists throttled: the script used to print "No CloudFront resources to clean
+    # up.", exit 0 and record nothing, so destroy reported complete without looking.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[], distributions=[])
+
+    def throttled(*a, **k):
+        raise _Err("ThrottlingException")
+
+    cf.list_vpc_origins = throttled
+    cf.list_distributions = throttled
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert failures.exists(), f"a failed listing must reach destroy's final check: {out}"
+    assert "nothing can be declared clean" in out, out
+    assert "No CloudFront resources to clean up." not in out, out
+
+
+def test_one_failed_listing_still_sweeps_what_the_other_found(monkeypatch, tmp_path):
+    # A partial view is still worth acting on, and still fails destroy.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[],
+                     distributions=[{"Id": DIST, "Comment": HUB + "-platform"}])
+
+    def throttled(*a, **k):
+        raise _Err("ThrottlingException")
+
+    cf.list_vpc_origins = throttled
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert cf.deleted_dists == [DIST], out
+    assert failures.exists(), "the failed VPC-origin listing must still fail destroy"

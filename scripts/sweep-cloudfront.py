@@ -27,6 +27,13 @@ except sl.CredentialsError as e:
     sl.record_failure('sweep-cloudfront')
     sys.exit(sl.CREDENTIALS_EXIT)
 
+# A failed list call is not an empty account (review #1318). Both listings used to be
+# printed and then forgotten: with the two of them throttled the script announced
+# "No CloudFront resources to clean up.", exited 0 and recorded nothing, so destroy
+# reported complete without ever having looked. Each failure is recorded, and the
+# "nothing found" line below says so instead of claiming the account is clean.
+listed = True
+
 # Find VPC origins for this hub (named <hub>-*)
 vo_ids = set()
 try:
@@ -37,14 +44,20 @@ try:
             print(f'  Found VPC origin: {item["Id"]} ({item["Name"]})')
 except Exception as e:
     print(f'  list-vpc-origins error: {e}', file=sys.stderr)
+    listed = False
+    sl.record_failure('sweep-cloudfront')
 
-# Find distributions that reference our VPC origins or match hub name in Comment
+# Find distributions that reference our VPC origins or match hub name in Comment.
+# The Comment is matched with the hub's own separator, as the VPC origin names are
+# above (review #1318): cloudfront-reserve-domain.sh writes "<hub>-platform", so a
+# bare startswith(hub) also matched the distribution of a hub whose name merely
+# starts with this one — "x-hub" would have deleted "x-hub2-platform".
 dist_ids = set()
 try:
     dists = cf.list_distributions().get('DistributionList', {}).get('Items', [])
     for d in dists:
         comment = d.get('Comment', '')
-        if comment.startswith(hub):
+        if comment.startswith(hub + '-'):
             dist_ids.add(d['Id'])
             print(f'  Found distribution by comment: {d["Id"]} ({comment})')
             continue
@@ -55,9 +68,16 @@ try:
                 break
 except Exception as e:
     print(f'  list-distributions error: {e}', file=sys.stderr)
+    listed = False
+    sl.record_failure('sweep-cloudfront')
 
 if not vo_ids and not dist_ids:
-    print('  No CloudFront resources to clean up.')
+    if listed:
+        print('  No CloudFront resources to clean up.')
+    else:
+        print('  ERROR sweep-cloudfront: a listing failed, so nothing could be swept and '
+              'nothing can be declared clean. Recorded for destroy\'s final check.',
+              file=sys.stderr)
     sys.exit(0)
 
 # Disable then delete distributions: waits up to ~20 min for Deployed, also when the
@@ -83,6 +103,12 @@ for vo_id in sorted(vo_ids):
         cf.delete_vpc_origin(Id=vo_id, IfMatch=etag)
         print(f'  ✓ deleted VPC origin {vo_id}')
     except Exception as e:
+        # An origin that disappeared between the listing and this call is gone, which is
+        # the outcome we wanted — the same way the helper treats NoSuchDistribution.
+        # Counting it as residue (review #1318) failed destroy over a deleted resource.
+        if sl.err_code(e) == 'NoSuchVpcOrigin':
+            print(f'  ✓ VPC origin {vo_id} already gone')
+            continue
         print(f'  VPC origin {vo_id}: {e}', file=sys.stderr)
         left.append(f'VPC origin {vo_id}')
 
