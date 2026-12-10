@@ -509,3 +509,98 @@ def test_window_bound_is_the_one_the_fixtures_assume():
         f"in this file are built for {WINDOW_BOUND}. Change both together, or the "
         "at-bound and past-bound shapes stop meaning anything."
     )
+
+
+# ── Known gaps: pins in the registry that are deliberately not Renovate's ──────────────
+#
+# Review #1324 asked for these to be written down next to the fluent-bit image tag, which
+# is the other pin in the registry no manager matches. Written down as tests instead of as
+# a comment, for the reason the module docstring gives: a gap that is only documented goes
+# stale silently, and these two are the kind that grow a line at a time.
+#
+# Neither is a Helm chart, so neither has a chartName/chartRepository/defaultVersion shape
+# for the registry managers to walk. Tracking them needs its own manager with its own
+# datasource, which is a separate change — the point here is that the gap is deliberate
+# and its size is fixed, so a new entry inside these blocks has to come past a red test.
+
+CROSSPLANE_PINS = os.path.join("gitops", "addons", "registry", "platform.yaml")
+OBSERVABILITY_PINS = os.path.join("gitops", "addons", "registry", "observability.yaml")
+
+
+def _crossplane_package_versions():
+    """The `version:` pins under crossplane's functions: and providers: blocks.
+
+    These render into xpkg.upbound.io package references in
+    gitops/addons/charts/crossplane-base/templates/*.yaml, so the registry holds the
+    version and the chart holds the registry — no single line a regex manager can pair.
+    """
+    with open(os.path.join(REPO, CROSSPLANE_PINS), encoding="utf-8") as f:
+        doc = yaml.safe_load(f) or {}
+    found = {}
+
+    def walk(node, path):
+        """Find `<block>.<name>.version` at any depth: the pins sit under an addon's
+        valuesObject today, and the test should not break if that wrapper moves."""
+        if not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            here = f"{path}.{key}" if path else key
+            if key in ("functions", "providers") and isinstance(value, dict):
+                for name, spec in value.items():
+                    if isinstance(spec, dict) and "version" in spec:
+                        found[f"{here}.{name}"] = str(spec["version"])
+            walk(value, here)
+
+    walk(doc, "")
+    return found
+
+
+def test_the_crossplane_package_pins_are_a_known_gap_of_exactly_twelve():
+    pins = _crossplane_package_versions()
+    assert len(pins) == 12, (
+        "the crossplane package pins changed size: "
+        + ", ".join(f"{k}={v}" for k, v in sorted(pins.items()))
+        + ". They are a known Renovate gap (xpkg.upbound.io, no chart shape). Either add "
+        "a manager with the xpkg datasource, or update this count deliberately."
+    )
+    # And they really are unmatched: no manager must have started pairing them by accident.
+    versions = set(pins.values())
+    matched = [d for d in _deps_in_file(CROSSPLANE_PINS) if d[2] in versions]
+    assert not matched, (
+        "a manager now extracts crossplane package versions; this gap is closed, so move "
+        f"them out of the known-gap list: {matched}"
+    )
+
+
+def test_the_devlake_version_pin_is_a_known_gap():
+    with open(os.path.join(REPO, OBSERVABILITY_PINS), encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"^\s*devlake_version:\s*'?(?P<v>[^'\s]+)'?", text, re.M)
+    assert m, (
+        f"devlake_version is gone from {OBSERVABILITY_PINS}; drop it from the known-gap "
+        "list rather than leaving a test that guards nothing"
+    )
+    assert m.group("v") not in [d[2] for d in _deps_in_file(OBSERVABILITY_PINS)], (
+        "a manager now extracts devlake_version; this gap is closed, so move it out of "
+        "the known-gap list"
+    )
+
+
+def test_no_manager_file_pattern_targets_addons_yaml_any_more():
+    """Review #1324: the `/addons\\.ya?ml$/` pattern and its OCI manager were dead.
+
+    The pattern is a regex search, not an anchored filename, so it reached nine files
+    (`gitops/bootstrap/addons.yaml` plus eight `*enabled-addons.yaml` /
+    `eks-addons.yaml` overlays) and extracted nothing from any of them: the pins moved to
+    `gitops/addons/registry/`. Keeping it meant a manager that could only ever report
+    zero, and a pattern that suggested the overlays were covered.
+    """
+    offenders = [
+        m.get("description", "(no description)")
+        for m in _managers()
+        if any("addons\\.ya?ml$" in p for p in m["managerFilePatterns"])
+    ]
+    assert not offenders, (
+        "a manager targets addons.yaml again; no addons.yaml in this repo carries a "
+        f"chart pin, so it can only report zero: {offenders}"
+    )
