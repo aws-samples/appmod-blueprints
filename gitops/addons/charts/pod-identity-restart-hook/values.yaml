@@ -1,10 +1,10 @@
 # Image of the PostSync credential-check Job (needs /bin/sh and kubectl).
-  # `latest-dev` is a rolling tag, not a version: the repository publishes only `latest`
-  # and `latest-dev`, and `latest-dev` follows the newest kubectl minor. The digest below
-  # pins today's image, so nothing moves on its own - but a later manual bump of this
-  # digest also moves kubectl, and kubectl is supported within one minor of the API server.
-  # Today kubectl 1.37 matches the default hub.kubernetesVersion of 1.37; check that still
-  # holds before bumping, or pin a versioned tag once the repository publishes one.
+# `latest-dev` is a rolling tag, not a version: the repository publishes only `latest`
+# and `latest-dev`, and `latest-dev` follows the newest kubectl minor. The digest below
+# pins today's image, so nothing moves on its own - but a later manual bump of this
+# digest also moves kubectl, and kubectl is supported within one minor of the API server.
+# Today kubectl 1.37 matches the default hub.kubernetesVersion of 1.37; check that still
+# holds before bumping, or pin a versioned tag once the repository publishes one.
 image: "public.ecr.aws/chainguard/kubectl:latest-dev@sha256:974ad6ac68188e44a059a7cea44408adb33f7f28e1763972915fc5c30e1e1729"
 targets: []
   # - name: lbc
