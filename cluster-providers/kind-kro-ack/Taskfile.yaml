@@ -3206,8 +3206,13 @@ tasks:
           #     the internal ALB ingress. After the ALB is deleted, CloudFront VPC origin
           #     ENIs remain in the private subnets, blocking VPC deletion via CFN.
           #     Strategy: delete all ${HUB}-* VPC origins and their distributions.
-          #     It can wait ~5 min for a distribution to be disabled: skipped past the deadline.
-          if [ "$(dl_left)" -gt 330 ]; then
+          #     Per distribution it waits up to 20 min for the disable to be Deployed, plus
+          #     2 x 2 min after a DistributionNotDisabled refusal (~24 min: scripts/sweep-cloudfront.py
+          #     shares disable_and_delete with the workshop reaper, #1301). dl_left here has no tail
+          #     reserve and SSM kills destroy 5 min after the deadline, so the step only starts with
+          #     more than 1500 s left (24 min + a margin). Otherwise it is skipped and the stack sweep
+          #     (sweep-workshop-resources.py, same helper) removes the distribution.
+          if [ "$(dl_left)" -gt 1500 ]; then
             python3 "{{.ROOT_DIR}}/scripts/sweep-cloudfront.py" "{{.HUB_CLUSTER_NAME}}" 2>&1 || true
           else
             echo "  6a: deadline: CloudFront not swept here (the caller's cleanup removes it)"
@@ -3859,7 +3864,27 @@ tasks:
     cmds:
       - |
         SECRET_KEY="{{.HUB_CLUSTER_NAME}}/secrets"
-        USER_PASS=$(aws secretsmanager get-secret-value --secret-id {{.HUB_CLUSTER_NAME}}/keycloak --region {{.AWS_REGION}} --query SecretString --output text | jq -r .user_password)
+        # Read-after-write: <hub>/keycloak is created a few seconds before this task, and
+        # Secrets Manager is eventually consistent, so the first read can answer
+        # ResourceNotFoundException (seen on a production install: exit 254, the whole install
+        # aborted). Retry that one error for up to 2 min; any other error fails at once.
+        KC_ERR=$(mktemp)
+        KC_JSON=""
+        for _i in $(seq 1 24); do
+          if KC_JSON=$(aws secretsmanager get-secret-value --secret-id {{.HUB_CLUSTER_NAME}}/keycloak --region {{.AWS_REGION}} --query SecretString --output text 2>"$KC_ERR"); then
+            break
+          fi
+          KC_JSON=""
+          if ! grep -q ResourceNotFoundException "$KC_ERR"; then cat "$KC_ERR" >&2; rm -f "$KC_ERR"; exit 1; fi
+          if [ "$_i" -lt 24 ]; then sleep 5; fi
+        done
+        if [ -z "$KC_JSON" ]; then
+          cat "$KC_ERR" >&2; rm -f "$KC_ERR"
+          echo "ERROR: {{.HUB_CLUSTER_NAME}}/keycloak still not readable after 2 min." >&2
+          exit 1
+        fi
+        rm -f "$KC_ERR"
+        USER_PASS=$(echo "$KC_JSON" | jq -r .user_password)
         # Merge into the existing secret so a re-run backfills any keys a previous
         # (partial) install left out — and never rotates values live consumers
         # depend on. First run: no secret yet, start from {} and create-then-put.
