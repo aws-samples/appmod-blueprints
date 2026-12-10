@@ -1,5 +1,5 @@
 # Root Taskfile — delegates to the cluster provider specified in config.yaml
-# Usage: task install / task status / task destroy-kind / task hub:update
+# Usage: task install / task status / task urls / task destroy-kind / task hub:update
 version: "3"
 set: [errexit, nounset, pipefail]
 
@@ -154,6 +154,21 @@ tasks:
         sh: yq '.clusterProvider // "kind-kro-ack"' {{.CONFIG_FILE}}
     cmds:
       - task: "{{.PROVIDER}}:status"
+
+  urls:
+    desc: Print platform URLs for the configured provider
+    # Only the two kind providers implement urls. Without this, `task urls` on byoc or
+    # terraform ends in go-task's bare "task does not exist" (rc 200), which reads as a
+    # broken repo rather than an unsupported provider — and the no-AMG fallback printed by
+    # the kind providers tells the user to re-run `task urls` unqualified.
+    preconditions:
+      - sh: 'case "$(yq ''.clusterProvider // "kind-kro-ack"'' {{.CONFIG_FILE}})" in kind-kro-ack|kind-crossplane) exit 0 ;; esac; exit 1'
+        msg: "task urls is implemented by the kind-kro-ack and kind-crossplane providers only; byoc and terraform have no urls task (clusterProvider in {{.CONFIG_FILE}})."
+    vars:
+      PROVIDER:
+        sh: yq '.clusterProvider // "kind-kro-ack"' {{.CONFIG_FILE}}
+    cmds:
+      - task: "{{.PROVIDER}}:urls"
 
   backstage-catalog:
     desc: Update backstage-dynamic-catalog ConfigMap with environment-specific values
