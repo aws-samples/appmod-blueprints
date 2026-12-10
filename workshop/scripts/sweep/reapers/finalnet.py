@@ -133,6 +133,17 @@ def _del_elb(ctx, rid, arn):
     retry_aws(ctx.elbv2.delete_load_balancer, LoadBalancerArn=arn)
 
 
+def _del_sqs_queue(ctx, rid, arn):
+    # sqs ARN: arn:aws:sqs:region:acct:<queue name> → bare resource, rid == queue name.
+    # DeleteQueue takes the URL, so resolve it first. swallow_gone=False: a missing queue
+    # must raise its GONE code (run() counts it as already gone), not return None.
+    # Covers the DORA rollout-event queues (<prefix>-dora-<spoke>), which the
+    # DevlakeSpokeQueue RGD tags platform.gitops.io/prefix=<prefix>.
+    name = rid or arn.rsplit(":", 1)[-1]
+    url = retry_aws(ctx.sqs.get_queue_url, QueueName=name, swallow_gone=False)["QueueUrl"]
+    retry_aws(ctx.sqs.delete_queue, QueueUrl=url)
+
+
 # (service, resource_type) → handler.  '*' matches any resource_type for that
 # service (used where the ARN shape doesn't give a clean per-type key).
 _HANDLERS = {
@@ -149,6 +160,7 @@ _HANDLERS = {
     ("logs", "*"): _del_logs_group,
     ("secretsmanager", "*"): _del_secret,
     ("elasticloadbalancing", "*"): _del_elb,
+    ("sqs", "*"): _del_sqs_queue,
 }
 
 

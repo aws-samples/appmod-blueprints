@@ -1,0 +1,18 @@
+# Set per spoke by the devlake_spoke_queue registry entry, from the spoke's cluster secret.
+clusterName: ""
+resourcePrefix: ""
+accountId: ""
+# The spoke's region: its queue is created there.
+region: ""
+# The hub cluster (destinationHub target), where the consumer's pod identity association goes.
+hubClusterName: ""
+# The spoke's cluster-secret `environment` label.
+environment: ""
+
+# Cluster-secret environment label -> DevLake deployment environment. A spoke whose label
+# is not listed gets no queue (nothing is guessed). Keep the registry selector and the
+# spoke's Rollouts subscription (registry/gitops.yaml) in step with this list.
+# DevLake's DORA metrics count PRODUCTION deployments only.
+environmentMap:
+  dev: DEVELOPMENT
+  prod: PRODUCTION

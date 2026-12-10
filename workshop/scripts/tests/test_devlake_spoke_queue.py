@@ -1,0 +1,220 @@
+"""Hermetic tests for DORA deployment tracking per spoke: the DevlakeSpokeQueue RGD, the
+devlake-spoke-queue chart that instantiates it, and their registry entries.
+
+They pin the contracts between the pieces that are built separately:
+  * the RGD <-> the devlake chart (EventBus, Sensor identity, WorkflowTemplate and its
+    parameters);
+  * the RGD <-> the teardown sweeps (queue name, namespace and ownership tag);
+  * the RGD <-> the cluster-mgmt-sqs role (queue ARN scope) and teardown ordering
+    (every ACK resource depends on its IAMRoleSelector);
+  * the chart <-> the registry (environment mapping and selector).
+
+Run:  python -m pytest workshop/scripts/tests/test_devlake_spoke_queue.py -q
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+RGD = os.path.join(REPO, "gitops", "addons", "charts", "kro", "resource-groups", "manifests",
+                   "devlake-spoke-queue", "devlake-spoke-queue-rgd.yaml")
+CHART = os.path.join(REPO, "gitops", "addons", "charts", "devlake-spoke-queue")
+DEVLAKE = os.path.join(REPO, "gitops", "addons", "charts", "devlake")
+REGISTRY = os.path.join(REPO, "gitops", "addons", "registry", "platform.yaml")
+KRO_ACK_TASKFILE = os.path.join(REPO, "cluster-providers", "kind-kro-ack", "Taskfile.yaml")
+
+sys.path.insert(0, os.path.join(REPO, "scripts"))
+import sweep_lib as sl  # noqa: E402
+
+GROUP_OF_SELECTOR = {"selectorSqs": "sqs.services.k8s.aws", "selectorIam": "iam.services.k8s.aws",
+                     "selectorEks": "eks.services.k8s.aws"}
+
+
+@pytest.fixture(scope="module")
+def rgd():
+    return yaml.safe_load(open(RGD))
+
+
+@pytest.fixture(scope="module")
+def res(rgd):
+    return {r["id"]: r["template"] for r in rgd["spec"]["resources"]}
+
+
+def _devlake_docs(tmp):
+    """The devlake chart's own dora-* templates, rendered (without the upstream subchart)."""
+    root = tmp / "devlake"
+    (root / "templates").mkdir(parents=True)
+    (root / "Chart.yaml").write_text("apiVersion: v2\nname: devlake\nversion: 0.1.0\n")
+    shutil.copy(os.path.join(DEVLAKE, "values.yaml"), root / "values.yaml")
+    for f in os.listdir(os.path.join(DEVLAKE, "templates")):
+        if f.startswith("dora-"):
+            shutil.copy(os.path.join(DEVLAKE, "templates", f), root / "templates" / f)
+    out = subprocess.run(["helm", "template", "t", str(root)], capture_output=True, text=True, check=True).stdout
+    return [d for d in yaml.safe_load_all(out) if d]
+
+
+# ── RGD <-> devlake chart ────────────────────────────────────────────────────────
+
+needs_helm = pytest.mark.skipif(not shutil.which("helm"), reason="helm is required")
+
+
+@needs_helm
+def test_eventsource_and_sensor_use_the_devlake_chart_bus_identity_and_template(res, tmp_path):
+    docs = _devlake_docs(tmp_path)
+    bus = next(d for d in docs if d["kind"] == "EventBus")["metadata"]["name"]
+    sensor_sa = next(d for d in docs if d["kind"] == "ServiceAccount"
+                     and "sensor" in d["metadata"]["name"])["metadata"]["name"]
+    wt = next(d for d in docs if d["kind"] == "WorkflowTemplate")
+    assert res["eventsource"]["spec"]["eventBusName"] == bus == res["sensor"]["spec"]["eventBusName"]
+    assert res["sensor"]["spec"]["template"]["serviceAccountName"] == sensor_sa
+    trig = res["sensor"]["spec"]["triggers"][0]["template"]["argoWorkflow"]
+    wf = trig["source"]["resource"]
+    assert wf["spec"]["workflowTemplateRef"]["name"] == wt["metadata"]["name"]
+    # The trigger fills exactly the template's required parameters, body first.
+    required = [p["name"] for p in wt["spec"]["arguments"]["parameters"] if "value" not in p]
+    sent = [p["name"] for p in wf["spec"]["arguments"]["parameters"]]
+    assert sent == required == ["body", "environment"]
+    assert trig["parameters"] == [{"src": {"dependencyName": "rollout", "dataKey": "body"},
+                                   "dest": "spec.arguments.parameters.0.value"}]
+    assert wf["spec"]["arguments"]["parameters"][1]["value"] == "${schema.spec.environment}"
+    # The dependency reads this instance's EventSource and its one source.
+    dep = res["sensor"]["spec"]["dependencies"][0]
+    assert dep["eventSourceName"] == "${eventsource.metadata.name}"
+    assert dep["eventName"] in res["eventsource"]["spec"]["sqs"]
+
+
+def test_eventsource_polls_this_queue_in_the_spoke_region_as_the_consumer(res):
+    src = res["eventsource"]["spec"]["sqs"]["rollout"]
+    assert src["queue"] == "${queue.spec.queueName}" and src["region"] == "${schema.spec.region}"
+    assert src["jsonBody"] is True and src["waitTimeSeconds"] == 20
+    assert res["eventsource"]["spec"]["template"]["serviceAccountName"] == "${consumerServiceAccount.metadata.name}"
+    assert res["consumerPodIdentity"]["spec"]["serviceAccount"] == "${consumerServiceAccount.metadata.name}"
+    assert res["consumerPodIdentity"]["spec"]["clusterName"] == "${schema.spec.hubClusterName}"
+    # No static keys: the default chain picks up the Pod Identity credentials.
+    assert not {"accessKey", "secretKey", "roleARN"} & set(src)
+
+
+# ── RGD <-> IAM and teardown ─────────────────────────────────────────────────────
+
+def test_every_ack_resource_depends_on_the_selector_for_its_group(res):
+    for rid, t in res.items():
+        group = t["apiVersion"].split("/")[0]
+        if not group.endswith(".services.k8s.aws"):
+            continue
+        dep = t["metadata"].get("annotations", {}).get("peeks/depends-on", "")
+        sel = re.fullmatch(r"\$\{(\w+)\.metadata\.name\}", dep)
+        assert sel, f"{rid} has no peeks/depends-on on its IAMRoleSelector"
+        assert GROUP_OF_SELECTOR[sel.group(1)] == group, rid
+
+
+def test_selectors_are_scoped_to_this_instance_and_route_to_cluster_mgmt_roles(res):
+    for sid, group in GROUP_OF_SELECTOR.items():
+        spec = res[sid]["spec"]
+        assert spec["resourceTypeSelector"] == [{"group": group, "kind": "", "version": ""}]
+        assert spec["resourceLabelSelector"] == {"matchLabels": {"kro.run/instance-name": "${schema.metadata.name}"}}
+        svc = group.split(".")[0]
+        assert spec["arn"].endswith(f":role/${{schema.spec.resourcePrefix}}-cluster-mgmt-{svc}")
+
+
+def test_queue_is_what_the_cluster_mgmt_sqs_role_and_the_sweeps_expect(res):
+    q = res["queue"]
+    name = q["spec"]["queueName"]
+    assert name == q["metadata"]["name"] == "${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}"
+    assert q["metadata"]["annotations"]["services.k8s.aws/region"] == "${schema.spec.region}"
+    # cluster-mgmt-sqs may only manage <prefix>-dora-* queues.
+    assert '{{.RESOURCE_PREFIX}}-dora-*' in open(KRO_ACK_TASKFILE).read()
+    # The task destroy sweep keeps <prefix>-dora-<spoke> queues recorded in devlake...
+    assert sl.is_dora_queue({"name": "peeks-dora-spoke-a", "namespace": sl.DORA_QUEUE_NAMESPACE}, "peeks")
+    # ...and the workshop sweep's final net deletes queues tagged with the prefix.
+    assert q["spec"]["tags"]["platform.gitops.io/prefix"] == "${schema.spec.resourcePrefix}"
+    # Standard queue, encrypted, TLS only, held 4 days.
+    assert "fifoQueue" not in q["spec"]
+    assert q["spec"]["sqsManagedSSEEnabled"] == "true" and q["spec"]["messageRetentionPeriod"] == "345600"
+    assert '"aws:SecureTransport":"false"' in q["spec"]["policy"] and '"Effect":"Deny"' in q["spec"]["policy"]
+
+
+def test_consumer_may_only_read_and_delete_on_its_own_queue(res):
+    doc = res["consumerPolicy"]["spec"]["policyDocument"]
+    actions = set(re.search(r'"Action":\[([^\]]*)\]', doc).group(1).replace('"', "").split(","))
+    assert actions == {"sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueUrl", "sqs:GetQueueAttributes"}
+    assert '"Resource":"${queue.status.ackResourceMetadata.arn}"' in doc
+    assert '"Service":"pods.eks.amazonaws.com"' in res["consumerRole"]["spec"]["assumeRolePolicyDocument"]
+
+
+def test_every_resource_is_labeled_part_of_devlake(res):
+    assert all(t["metadata"]["labels"]["app.kubernetes.io/part-of"] == "devlake" for t in res.values())
+
+
+# ── chart and registry ─────────────────────────────────────────────────────────────
+
+VALUES = ["--set", "clusterName=acme-eu-dev,resourcePrefix=peeks,accountId=111122223333,"
+          "region=eu-west-1,hubClusterName=peeks-hub"]
+
+
+def _render(*args):
+    return subprocess.run(["helm", "template", "t", CHART, *VALUES, *args], capture_output=True, text=True)
+
+
+@needs_helm
+@pytest.mark.parametrize("label,env", [("dev", "DEVELOPMENT"), ("prod", "PRODUCTION")])
+def test_mapped_environment_renders_one_instance_in_the_spoke_region(label, env):
+    r = _render("--set", f"environment={label}")
+    assert r.returncode == 0, r.stderr
+    (inst,) = [d for d in yaml.safe_load_all(r.stdout) if d]
+    assert inst["kind"] == "DevlakeSpokeQueue" and inst["metadata"]["namespace"] == "devlake"
+    assert inst["metadata"]["name"] == "acme-eu-dev"   # the customer-supplied spoke name
+    assert inst["spec"]["environment"] == env and inst["spec"]["region"] == "eu-west-1"
+
+
+@needs_helm
+def test_unmapped_environment_renders_nothing():
+    r = _render("--set", "environment=staging")
+    assert r.returncode == 0 and not [d for d in yaml.safe_load_all(r.stdout) if d]
+
+
+@needs_helm
+def test_missing_cluster_secret_value_fails_to_render():
+    r = subprocess.run(["helm", "template", "t", CHART, "--set", "environment=dev,clusterName=x"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "is empty" in r.stderr
+
+
+def test_registry_gates_orders_and_targets_the_hub():
+    reg = yaml.safe_load(open(REGISTRY))
+    e = reg["devlake_spoke_queue"]
+    assert e["destinationHub"] is True and e["namespace"] == "devlake"
+    assert int(e["annotationsAppSet"]["argocd.argoproj.io/sync-wave"]) > \
+        int(reg["devlake"]["annotationsAppSet"]["argocd.argoproj.io/sync-wave"])
+    sel = {m["key"]: m["values"] for m in e["selector"]["matchExpressions"]}
+    assert sel["enable_devlake_spoke_queue"] == ["true"] and sel["fleet_member"] == ["spoke"]
+    env_map = yaml.safe_load(open(os.path.join(CHART, "values.yaml")))["environmentMap"]
+    assert sorted(sel["environment"]) == sorted(env_map)
+    # The queue goes in the spoke's own region.
+    assert e["valuesObject"]["region"] == "{{.metadata.annotations.aws_region}}"
+
+
+def test_rgd_ships_on_its_own_not_with_the_shared_rgd_apps():
+    reg = yaml.safe_load(open(REGISTRY))
+    for shared in ("kro-manifests", "kro-manifests-hub"):
+        assert "devlake-spoke-queue/**" in reg[shared]["directory"]["exclude"], shared
+    own = reg["kro-devlake-spoke-queue-rgd-hub"]
+    assert own["path"].endswith("resource-groups/manifests/devlake-spoke-queue")
+    assert {m["key"] for m in own["selector"]["matchExpressions"]} == {"enable_kro_manifests_hub", "enable_devlake"}
+    assert int(own["annotationsAppSet"]["argocd.argoproj.io/sync-wave"]) < \
+        int(reg["devlake_spoke_queue"]["annotationsAppSet"]["argocd.argoproj.io/sync-wave"])
+
+
+def test_dev_and_prod_spokes_opt_in_and_the_hub_runs_devlake():
+    """The push-based doradeploy path is removed, so this is the default way DORA deployments
+    are recorded: on by default for the dev and prod spokes of a hub that runs DevLake."""
+    env = os.path.join(REPO, "gitops", "overlays", "environments")
+    for e in ("dev", "prod"):
+        addons = yaml.safe_load(open(os.path.join(env, e, "enabled-addons.yaml")))["enabledAddons"]
+        assert addons["devlake_spoke_queue"] is True and addons["argo_rollouts"] is True, e
+    hub = yaml.safe_load(open(os.path.join(env, "control-plane", "enabled-addons.yaml")))["enabledAddons"]
+    assert hub["devlake"] is True

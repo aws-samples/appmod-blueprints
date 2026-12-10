@@ -23,7 +23,7 @@ if not TASK:
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 VERIFY_SH = os.path.join(REPO, "cluster-providers", "common", "scripts", "mgmt-roles-verify.sh")
 PROVIDERS = ["kind-kro-ack", "kind-crossplane"]
-SERVICES = "ec2 eks iam ecr s3 dynamodb secretsmanager rds".split()
+SERVICES = "ec2 eks iam ecr s3 dynamodb secretsmanager rds sqs".split()
 IAM_WRITES = {"create-role", "update-assume-role-policy", "attach-role-policy", "put-role-policy"}
 LOGS_WRITES = {"put-resource-policy", "put-delivery-source", "put-delivery-destination", "create-delivery"}
 
@@ -270,7 +270,7 @@ def test_verify_lists_match_providers():
     want = _expected_policies(verify)
     want_inline = _inline_pairs_verify(verify)
     assert sorted(want) == sorted(SERVICES)
-    assert want_inline == [("eks", "eks-access-management"), ("rds", "rds-kms")]
+    assert want_inline == [("eks", "eks-access-management"), ("rds", "rds-kms"), ("sqs", "sqs-dora-queues")]
     for provider in PROVIDERS:
         text = open(os.path.join(REPO, "cluster-providers", provider, "Taskfile.yaml")).read()
         block = _apply_block(text)
@@ -642,9 +642,11 @@ def test_external_verify_byo_cluster_mgmt_role_existence_only(tmp_path, repo, ta
 
 @pytest.mark.parametrize("task", ["kind-kro-ack:privileged:verify", "kind-kro-ack:hub:create-mgmt-roles"])
 def test_external_verify_byo_role_needs_no_inline_policy(tmp_path, repo, task):
-    """The inline policies (eks-access-management, rds-kms) are not required on a BYO role."""
+    """The inline policies (eks-access-management, rds-kms, sqs-dora-queues) are not required on a
+    BYO role."""
     byo = ('{clusterMgmtRoleArns: {eks: "arn:aws:iam::111122223333:role/acme-cluster-mgmt-eks", '
-           'rds: "arn:aws:iam::111122223333:role/acme-cluster-mgmt-rds"}}')
+           'rds: "arn:aws:iam::111122223333:role/acme-cluster-mgmt-rds", '
+           'sqs: "arn:aws:iam::111122223333:role/acme-cluster-mgmt-sqs"}}')
     res, _ = _run(tmp_path, repo, "kind-kro-ack", [task], mode="external",
                   env_extra={"FAKE_NO_INLINE": "1"}, hub_iam=byo)
     assert res.returncode == 0, res.stdout + res.stderr

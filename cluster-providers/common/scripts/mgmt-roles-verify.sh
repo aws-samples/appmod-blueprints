@@ -23,7 +23,7 @@
 set -eu
 
 : "${RESOURCE_PREFIX:?RESOURCE_PREFIX is required}"
-SERVICES="${MGMT_SERVICES-ec2 eks iam ecr s3 dynamodb secretsmanager rds}"
+SERVICES="${MGMT_SERVICES-ec2 eks iam ecr s3 dynamodb secretsmanager rds sqs}"
 BYO_SERVICES="${BYO_SERVICES:-}"
 is_byo() { case " $BYO_SERVICES " in *" $1 "*) return 0 ;; esac; return 1; }
 
@@ -51,6 +51,8 @@ expected_policies() {
     dynamodb) echo "arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess";;
     secretsmanager) echo "arn:aws:iam::aws:policy/SecretsManagerReadWrite";;
     rds) echo "arn:aws:iam::aws:policy/AmazonRDSFullAccess arn:aws:iam::aws:policy/SecretsManagerReadWrite";;
+    # sqs: no AWS managed policy; the inline sqs-dora-queues policy (checked below).
+    sqs) echo "";;
   esac
 }
 
@@ -95,8 +97,8 @@ for svc in $SERVICES; do
     esac
   fi
 done
-# Inline policies apply puts on the eks and rds roles.
-for pair in eks:eks-access-management rds:rds-kms; do
+# Inline policies apply puts on the eks, rds and sqs roles.
+for pair in eks:eks-access-management rds:rds-kms sqs:sqs-dora-queues; do
   case " $SERVICES " in *" ${pair%%:*} "*) ;; *) continue ;; esac
   is_byo "${pair%%:*}" && continue
   ROLE="${RESOURCE_PREFIX}-cluster-mgmt-${pair%%:*}"

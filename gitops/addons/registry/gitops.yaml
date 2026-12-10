@@ -17,6 +17,28 @@ argo-rollouts:
     serviceAccount:
       annotations:
         eks.amazonaws.com/role-arn: 'arn:aws:iam::{{.metadata.annotations.aws_account_id}}:role/{{.metadata.annotations.aws_cluster_name}}-argo-rollouts'
+    # DORA deployment tracking: the per-cluster half of the Rollouts notifications (the
+    # triggers and message templates are in configs/argo-rollouts/values.yaml).
+    notifications:
+      notifiers:
+        # This spoke's queue is in the spoke's own region. Credentials: the controller's
+        # IRSA role (<cluster>-argo-rollouts), which may send to this spoke's queue only.
+        service.awssqs: |
+          region: {{.metadata.annotations.aws_region}}
+        # A default subscription: every Rollout on the spoke reports to its queue, so apps
+        # need no annotation. Only on spokes that have a queue: the same gate and environment
+        # mapping as the devlake_spoke_queue addon (registry/platform.yaml). A Rollout
+        # labeled dora.platform/exclude is skipped.
+        # Written as a string under notifiers (the chart renders it as the ConfigMap's
+        # subscriptions key), not the chart's notifications.subscriptions list: the
+        # ApplicationSet templates string values only, so a list cannot be made conditional.
+        subscriptions: |
+          {{- if and (eq (index .metadata.labels "enable_devlake_spoke_queue") "true") (has (index .metadata.labels "environment") (list "dev" "prod")) }}
+          - recipients:
+              - awssqs:{{.metadata.annotations.resource_prefix}}-dora-{{.metadata.annotations.aws_cluster_name}}
+            triggers: [on-dora-success, on-dora-failure]
+            selector: '!dora.platform/exclude'
+          {{- end }}
 
 argo-events:
   namespace: argo-events

@@ -1355,6 +1355,7 @@ def app_resource_ids(resource, item, default_region):
            'name': arn.rsplit(':', 1)[-1]}
     if key == 'sqs_queues':
         rec['url'] = status.get('queueURL') or ''
+        rec['namespace'] = meta.get('namespace') or ''
     return key, rec
 
 
@@ -1414,6 +1415,23 @@ APP_NAMES = {
     'sqs_queues': ('{p}-amp-incidents', '{p}-amp-incidents-dlq'),
 }
 
+# The DORA rollout-event queues: one per spoke, <prefix>-dora-<spoke cluster>, created by
+# the DevlakeSpokeQueue RGD (devlake-spoke-queue addon) in the devlake namespace. Spoke
+# names are customer-supplied, so they cannot be listed exactly like APP_NAMES. Instead a
+# recorded queue is ours only when its CR was in that namespace AND its name starts with
+# <prefix>-dora-. A record from before the namespace was recorded has none, so it never
+# matches. Residual case: another install whose prefix is exactly <prefix>-dora, in the
+# same account, whose queue name equals one of ours (needs our spoke to be named
+# dora-<their spoke>).
+DORA_QUEUE_NAMESPACE = 'devlake'
+
+
+def is_dora_queue(r, prefix):
+    stem = f'{prefix}-dora-'
+    name = r.get('name', '')
+    return bool(prefix) and r.get('namespace') == DORA_QUEUE_NAMESPACE \
+        and name.startswith(stem) and len(name) > len(stem)
+
 
 def select_app_resources(record, prefix, keep_data=False):
     """What the sweep acts on. Memories: every recorded id (it comes from this hub's own
@@ -1422,7 +1440,8 @@ def select_app_resources(record, prefix, keep_data=False):
     a memory holds the agent's session and long-term memory, so --keep-data keeps it.
     SNS/SQS: CreateTopic/CreateQueue on an existing name returns that resource, so a CR
     can bind another stack's topic: only the exact names the app renders for this
-    prefix (APP_NAMES) are kept. Returns (selected, skipped [(what, reason)])."""
+    prefix (APP_NAMES) are kept, plus the DORA queues (is_dora_queue). Returns
+    (selected, skipped [(what, reason)])."""
     sel = {k: [] for k in APP_KEYS}
     skipped = []
     if keep_data:
@@ -1433,11 +1452,12 @@ def select_app_resources(record, prefix, keep_data=False):
     for k in ('sns_topics', 'sqs_queues'):
         ours = {t.format(p=prefix) for t in APP_NAMES[k]} if prefix else set()
         for r in record.get(k, []):
-            if r.get('name', '') in ours:
+            if r.get('name', '') in ours or (k == 'sqs_queues' and is_dora_queue(r, prefix)):
                 sel[k].append(r)
             else:
+                also = f'; or {prefix}-dora-<spoke> in {DORA_QUEUE_NAMESPACE}' if k == 'sqs_queues' else ''
                 skipped.append((r.get('name') or r.get('arn'),
-                                f'not a name the app renders for {prefix} ({", ".join(sorted(ours))})'))
+                                f'not a name the app renders for {prefix} ({", ".join(sorted(ours))}{also})'))
     return sel, skipped
 
 

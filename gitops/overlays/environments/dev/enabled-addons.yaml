@@ -22,6 +22,9 @@ enabledAddons:
   aws_for_fluentbit: true
   kubevela: true
   argo_rollouts: true
+  # DORA deployment tracking: this spoke's rollout-event queue and consumer, on the hub
+  # (devlake-spoke-queue addon). Needs a hub with devlake enabled.
+  devlake_spoke_queue: true
   # Platform
   platform_manifests_bootstrap: true
   crossplane: true
