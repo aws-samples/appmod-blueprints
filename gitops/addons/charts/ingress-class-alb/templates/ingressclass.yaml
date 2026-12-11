@@ -48,14 +48,35 @@ spec:
 {{- end }}
 {{- end }}
 {{- /*
+  platformInboundPrefixLists: optional AWS managed prefix list IDs (pl-...), filled by the
+  registry from the cluster-secret annotation alb_inbound_prefix_lists (config key
+  ingressInboundPrefixLists). Rendered into IngressClassParams.spec.prefixListsIDs. The
+  controller adds one security group rule per CIDR and one per prefix list, per listener
+  port, so the two are ORed. With prefix lists only (no inboundCIDRs) the controller does
+  not add its 0.0.0.0/0 default. YAML list OR comma-separated string; empty => omitted.
+  Each prefix list counts against the security group rule quota by its MAX size.
+*/}}
+{{- $plraw := list }}
+{{- $pl := .Values.platformInboundPrefixLists }}
+{{- if kindIs "string" $pl }}{{- $plraw = splitList "," $pl }}{{- else if $pl }}{{- $plraw = $pl }}{{- end }}
+{{- $prefixLists := list }}
+{{- range $plraw }}
+{{- $t := . | toString | trim }}
+{{- if and $t (not (has $t $prefixLists)) }}
+{{- $prefixLists = append $prefixLists $t }}
+{{- end }}
+{{- end }}
+{{- /*
   clusterEgressCidrs: this cluster's OWN NAT egress address(es), written by the provider
   into <cluster>/config (metadata nat_egress_cidrs -> cluster-secret annotation) and passed
-  by the registry. Appended ONLY when an allowlist is already configured above: with no
-  allowlist the ALB stays open and this list is ignored, so it can never turn an open ALB
-  into a NAT-only one. Needed because in-cluster apps reach the public Keycloak issuer
-  through this same ALB from the NAT EIP (see docs/platform/alb-ip-allowlist.md pitfall 1).
+  by the registry. Appended ONLY when an allowlist is already configured above (CIDRs or
+  prefix lists): with no allowlist the ALB stays open and this list is ignored, so it can
+  never turn an open ALB into a NAT-only one. A prefix-list-only allowlist also triggers
+  it, because the in-cluster apps would otherwise be locked out of the public Keycloak
+  issuer. Needed because in-cluster apps reach it through this same ALB from the NAT EIP
+  (see docs/platform/alb-ip-allowlist.md pitfall 1).
 */}}
-{{- if $cidrs }}
+{{- if or $cidrs $prefixLists }}
 {{- $egress := .Values.clusterEgressCidrs }}
 {{- $eraw := list }}
 {{- if kindIs "string" $egress }}{{- $eraw = splitList "," $egress }}{{- else if $egress }}{{- $eraw = $egress }}{{- end }}
@@ -68,6 +89,12 @@ spec:
 {{- end }}
 {{- with $cidrs }}
   inboundCIDRs:
+{{- range . }}
+    - {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- with $prefixLists }}
+  prefixListsIDs:
 {{- range . }}
     - {{ . | quote }}
 {{- end }}

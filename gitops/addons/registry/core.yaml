@@ -419,6 +419,9 @@ ingress-class-alb:
     # Operator-chosen source allowlist from config.yaml ingressInboundCidrs (seeded as the
     # alb_inbound_cidrs annotation). Empty/absent => no-op, ALB unchanged.
     platformInboundCidrs: '{{default "" (index .metadata.annotations "alb_inbound_cidrs")}}'
+    # Managed prefix list IDs from config.yaml ingressInboundPrefixLists (seeded as the
+    # alb_inbound_prefix_lists annotation). ORed with the CIDRs. Empty/absent => no-op.
+    platformInboundPrefixLists: '{{default "" (index .metadata.annotations "alb_inbound_prefix_lists")}}'
     # Scheme is internal ONLY when this cluster is fronted by an edge (CloudFront),
     # signalled by a non-empty ingress_domain_name annotation: a CloudFront VPC-origin
     # requires an internal ALB, and the IngressClassParams scheme MUST match the adopted

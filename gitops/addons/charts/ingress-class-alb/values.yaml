@@ -1,9 +1,12 @@
 # Values for the shared "platform" IngressClass / IngressClassParams.
 #
 # Keys set by the addon registry (gitops/addons/registry/core.yaml valuesObject):
-#   controllerMode, loadBalancerName, scheme, clusterEgressCidrs, platformInboundCidrs
+#   controllerMode, loadBalancerName, scheme, clusterEgressCidrs, platformInboundCidrs,
+#   platformInboundPrefixLists
 #   (platformInboundCidrs comes from config.yaml ingressInboundCidrs via the cluster-secret
-#   annotation alb_inbound_cidrs; YAML list or comma-separated string; empty => no effect)
+#   annotation alb_inbound_cidrs; YAML list or comma-separated string; empty => no effect.
+#   platformInboundPrefixLists comes from config.yaml ingressInboundPrefixLists via the
+#   annotation alb_inbound_prefix_lists; managed prefix list IDs (pl-...), same format)
 # Keys meant for the fleet overlay (overlays/clusters/<cluster>/ingress-class-alb/values.yaml),
 # never set by the registry so the overlay keeps control of them:
 #   inboundCidrs, extraInboundCidrs  (YAML list or comma-separated string; both empty => ALB open)
@@ -18,3 +21,4 @@
 # To opt out on one cluster, set it to "" through the overlay's overrides.yaml valuesObject.
 clusterEgressCidrs: ""
 platformInboundCidrs: ""
+platformInboundPrefixLists: ""
