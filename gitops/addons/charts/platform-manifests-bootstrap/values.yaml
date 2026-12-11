@@ -168,5 +168,87 @@ fallbackNodepools:
                 operator: Gt
                 values: ["5"]
 
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# gpu.disruption / trainium.disruption — the accelerator NodePools' Karpenter
+# `spec.disruption`, rendered verbatim. The defaults below are the shipped shape;
+# a consumer that wants its own maintenance window overrides only this key,
+# without forking the templates.
+#
+# THE DEFAULT SHAPE, AND WHY. One always-on cap, deliberately NOT `nodes: "0"`
+# and deliberately WITHOUT `reasons`, plus one scheduled hold on `Drifted`.
+#
+#  - The most restrictive ACTIVE budget wins, and an UNscheduled budget is
+#    active at every hour. So an unscheduled `nodes: "0"` wins at every hour: it
+#    masks any scheduled window next to it (dead config) and leaves
+#    consolidation inert, so no node in the pool is ever consolidated — not even
+#    an empty one. Only forceful methods then reclaim it (expiration, spot
+#    interruption, manual delete).
+#  - A faster off-hours window has to be written as two COMPLEMENTARY SCHEDULED
+#    budgets, because next to an always-on cap a window can only narrow and is
+#    dead config.
+#  - An unset `reasons` applies the cap to EVERY disruption reason (upstream
+#    Karpenter v1.14/v1.15: `budget.Reasons == nil` matches all of them,
+#    `Unhealthy` node repair included on v1.15; on upstream main's default
+#    `reasons` the shape still caps Empty and Drifted). These pools are
+#    reconciled by the EKS Auto Mode managed controller, whose version is not
+#    published, so the shape is chosen to hold under either semantics.
+#    Narrowing to `reasons: ["Empty"]` would leave Drifted covered by no active
+#    budget during the window, and a reason no active budget covers is
+#    UNBOUNDED upstream — drift could replace every accelerator node at once.
+#  - EKS Auto Mode drifts nodes whenever it releases a new AMI (roughly weekly).
+#    Without a hold, every node here would be replaced at whatever hour the AMI
+#    lands, evicting a loaded model or a running job mid-session. The scheduled
+#    `Drifted` budget blocks drift 03:00->02:00 (next day) UTC, leaving a
+#    02:00-03:00 UTC maintenance window in which the `"1"` cap applies. Empty
+#    nodes are reclaimed at any hour, one at a time, unless another disruption
+#    is already in flight in the pool (a draining or NotReady node counts
+#    against every reason's budget).
+#
+# WhenEmpty, not WhenEmptyOrUnderutilized: a node that still runs a pod is not
+# consolidated for bin-packing, so a loaded model or a running job is not
+# evicted to save a fraction of an accelerator. An EMPTY node is still reclaimed
+# after consolidateAfter. Trade-off: one small pod can hold a large accelerator
+# node until it expires.
+#
+# UPGRADE NOTE: on a cluster where `nodes: "0"` had been blocking Drift, nodes
+# that are already drifted become replaceable in the next window — one at a
+# time, within terminationGracePeriod — which evicts their pods. Each new Auto
+# Mode AMI drifts the nodes again. Drift replaces nodes one at a time and a
+# drain still running holds back the next drift, so a window may not reach every
+# node on a large pool; the stragglers are replaced outside the window by the
+# pool's own `expireAfter` where it sets one, otherwise by Auto Mode's 21-day
+# maximum node lifetime.
+#
+# To widen the window to 02:00-04:00 UTC, for example, override:
+#   gpu:
+#     disruption:
+#       budgets:
+#         - nodes: "1"
+#         - nodes: "0"
+#           reasons: ["Drifted"]
+#           schedule: "0 4 * * *"
+#           duration: 22h
+# ─────────────────────────────────────────────────────────────────────────────
 gpu:
   enabled: true
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+    budgets:
+      - nodes: "1"
+      - nodes: "0"
+        reasons: ["Drifted"]
+        schedule: "0 3 * * *"
+        duration: 23h
+
+trainium:
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+    budgets:
+      - nodes: "1"
+      - nodes: "0"
+        reasons: ["Drifted"]
+        schedule: "0 3 * * *"
+        duration: 23h
