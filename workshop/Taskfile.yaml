@@ -2825,6 +2825,12 @@ tasks:
             echo "WARN: several workshop stacks ($(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")')); using $STACK. Set WORKSHOP_STACK_NAME to choose."
           fi
         fi
+        # No root stack (a stack named otherwise, or describe-stacks failed): every lookup below
+        # is stack-scoped, so the task silently drops to the account-wide by-name fallbacks and
+        # can pick another stack's Lambda and SharedRole. Say so rather than look successful.
+        if [ -z "$STACK" ]; then
+          echo "WARN: no {{.RESOURCE_PREFIX}}-workshop root stack found; the IDC Lambda and the console role fall back to the FIRST MATCH BY NAME in the account, which may belong to another stack. Set WORKSHOP_STACK_NAME to pin the stack."
+        fi
         # An output of the workshop stack, or empty.
         stack_output() {
           echo "$ROOTS" | jq -r --arg s "$STACK" --arg k "$1" \
@@ -2876,11 +2882,38 @@ tasks:
             # The CodeBuild install sets IDC_CONSOLE_ROLE_ARN: the role whose console session the
             # flow uses (it holds the Identity Center rights; the IDE role holds none). Otherwise
             # (inline install on the IDE) the IDE role, as before.
+            # ROLE_SRC records where the ARN came from. Only a stack-scoped source is cached
+            # below; the account-wide by-name fallback is not, because it can be another
+            # stack's role and caching that would make the wrong choice sticky.
             ROLE_ARN="${IDC_CONSOLE_ROLE_ARN:-}"
+            ROLE_SRC=""
+            [ -z "$ROLE_ARN" ] || ROLE_SRC="IDC_CONSOLE_ROLE_ARN"
             # Outside the build (an operator re-running `task idc:configure`) the variable is not
-            # set. A stack that has an IdcConsoleRole only lets the Lambda assume that role, so
-            # look it up in the stack before the SharedRole fallback below, which the Lambda can
-            # no longer assume there (AssumeRole AccessDenied). Such a re-run needs credentials
+            # set. The previous run cached what it resolved, so read that one parameter before
+            # searching the stacks again. The cached value is "<stack> <arn>" and is used ONLY
+            # when <stack> is the stack THIS run resolved: on an account with several workshop
+            # stacks a cache written for one of them must not stick when WORKSHOP_STACK_NAME
+            # then pins another. An empty $STACK therefore never matches, which is right --
+            # nothing stack-scoped was resolved.
+            if [ -z "$ROLE_ARN" ]; then
+              CACHED=$(aws ssm get-parameter --name "/{{.RESOURCE_PREFIX}}/idc-console-role-arn" \
+                --query 'Parameter.Value' --output text --region {{.AWS_REGION}} 2>/dev/null) || CACHED=""
+              case "$CACHED" in
+                None) CACHED="" ;;
+              esac
+              if [ -n "$CACHED" ] && [ -n "$STACK" ] && [ "${CACHED%% *}" = "$STACK" ]; then
+                ROLE_ARN=$(echo "${CACHED#* }" | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                if [ -n "$ROLE_ARN" ]; then
+                  ROLE_SRC="cache"
+                  echo "  console role: /{{.RESOURCE_PREFIX}}/idc-console-role-arn (cached for stack $STACK by an earlier run)"
+                fi
+              elif [ -n "$CACHED" ]; then
+                echo "  cached console role ignored: it was written for stack ${CACHED%% *}, this run resolved ${STACK:-none}"
+              fi
+            fi
+            # A stack that has an IdcConsoleRole only lets the Lambda assume that role, so look
+            # it up in the stack before the SharedRole fallback below, which the Lambda can no
+            # longer assume there (AssumeRole AccessDenied). Such a re-run needs credentials
             # that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator
             # credentials): the IDE role of those stacks is denied both.
             if [ -z "$ROLE_ARN" ] && [ -n "$STACK" ]; then
@@ -2891,18 +2924,48 @@ tasks:
                 else
                   warn_lookup "iam get-role $RN"
                 fi
-                [ -z "$ROLE_ARN" ] || echo "  console role: IdcConsoleRole of stack $STACK (IDC_CONSOLE_ROLE_ARN not set)"
+                [ -z "$ROLE_ARN" ] || { ROLE_SRC="IdcConsoleRole of $STACK"; echo "  console role: IdcConsoleRole of stack $STACK (IDC_CONSOLE_ROLE_ARN not set)"; }
               fi
             fi
-            [ -n "$ROLE_ARN" ] || ROLE_ARN=$(stack_output SharedRoleArn | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+            if [ -z "$ROLE_ARN" ]; then
+              ROLE_ARN=$(stack_output SharedRoleArn | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+              [ -z "$ROLE_ARN" ] || ROLE_SRC="SharedRoleArn output of $STACK"
+            fi
+            # The stack's OWN SharedRole, before the account-wide search. A current stack exports
+            # no SharedRoleArn output, so without this the role was the first `SharedRole` in the
+            # account whichever stack it belongs to, and with two root stacks the Lambda was
+            # invoked with the other stack's role and printed no warning.
+            if [ -z "$ROLE_ARN" ] && [ -n "$STACK" ]; then
+              RN=$(stack_resource AWS::IAM::Role SharedRole) || RN=""
+              if [ -n "$RN" ]; then
+                if ROLE_OUT=$(aws iam get-role --role-name "$RN" --query 'Role.Arn' --output text 2>"$IDC_ERR"); then
+                  ROLE_ARN=$(echo "$ROLE_OUT" | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                else
+                  warn_lookup "iam get-role $RN"
+                fi
+                [ -z "$ROLE_ARN" ] || { ROLE_SRC="SharedRole of $STACK"; echo "  console role: SharedRole of stack $STACK"; }
+              fi
+            fi
             case "$ROLE_ARN" in
               ""|None)
                 ROLE_ARN=$(aws iam list-roles --region {{.AWS_REGION}} \
                   --query "Roles[?contains(RoleName,'SharedRole')].Arn | [0]" \
                   --output text 2>/dev/null | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
                 case "$ROLE_ARN" in None) ROLE_ARN="" ;; esac
+                [ -z "$ROLE_ARN" ] || echo "WARN: console role is the first SharedRole by name in the account ($ROLE_ARN); it may belong to another stack. Not cached."
               ;;
             esac
+            # Cache a stack-scoped resolution so the next run reads one parameter instead of
+            # describe-stacks + list-stack-resources + get-role. Non-fatal and never cached from
+            # the account-wide fallback: a stale or missing cache only costs the search again.
+            if [ -n "$ROLE_ARN" ] && [ -n "$ROLE_SRC" ] && [ "$ROLE_SRC" != "cache" ] && [ -n "$STACK" ]; then
+              if aws ssm put-parameter --name "/{{.RESOURCE_PREFIX}}/idc-console-role-arn" \
+                --value "$STACK $ROLE_ARN" --type String --overwrite --region {{.AWS_REGION}} >/dev/null 2>"$IDC_ERR"; then
+                echo "  cached console role ($ROLE_SRC) in /{{.RESOURCE_PREFIX}}/idc-console-role-arn"
+              else
+                warn_lookup "ssm put-parameter idc-console-role-arn"
+              fi
+            fi
             echo "  DEBUG: LAMBDA_ARN=$LAMBDA_ARN ROLE_ARN=$ROLE_ARN"
             case "$ROLE_ARN" in
               "")
