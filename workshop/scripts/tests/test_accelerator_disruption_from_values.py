@@ -12,9 +12,11 @@ This test pins four things:
    #1336 diagnosis turned on: the always-on cap is NOT "0" and carries NO `reasons`, and the
    only scheduled budget is the `Drifted` hold.
 3. A consumer override is honoured, per pool independently.
-4. The two accelerator templates and the disruption block of values.yaml carry no workshop
-   artifact: no `-peeks` pool name and no issue number. This chart is part of the generic
-   solution (review rule on #1336).
+4. The two accelerator templates, the disruption block of values.yaml and the two-tier pattern
+   block documented under `customNodepools.pools` carry no workshop artifact: no `-peeks` pool
+   name and no issue number. This chart is part of the generic solution (review rule on #1336).
+   Each guard is scoped to one block, because the `customNodepools` header itself legitimately
+   names the workshop as that key's example consumer.
 
 Run:  python -m pytest workshop/scripts/tests/test_accelerator_disruption_from_values.py -q
 """
@@ -152,3 +154,15 @@ def test_values_disruption_block_has_no_workshop_artifact():
     block = text[start:]
     assert "-peeks" not in block, "the disruption documentation names a workshop pool"
     assert not ISSUE_REF.search(block), "the disruption documentation cites an issue number"
+
+
+def test_two_tier_pattern_block_has_no_workshop_artifact():
+    """Scoped the same way, to the two-tier pattern documentation inside the customNodepools
+    comment. That key's own header, above the marker, legitimately names the workshop as the
+    example consumer, so the guard starts at the pattern marker and stops at the key itself --
+    which is also why the disruption guard above does not already cover this block."""
+    text = open(VALUES).read()
+    start = text.index("# PATTERN: TWO TIERS FOR ACCELERATED SERVING")
+    block = text[start:text.index("\ncustomNodepools:", start)]
+    assert "-peeks" not in block, "the two-tier documentation names a workshop pool"
+    assert not ISSUE_REF.search(block), "the two-tier documentation cites an issue number"
