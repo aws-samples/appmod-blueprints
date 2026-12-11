@@ -1,12 +1,12 @@
 'use client';
 
-import {BookmarkIcon, PlusIcon} from '@heroicons/react/24/outline';
+import { BookmarkIcon, PlusIcon } from '@heroicons/react/24/outline';
 import clsx from 'clsx';
 import LoadingDots from 'components/loading-dots';
 import { CartProduct, Product, ProductVariants } from 'lib/dynamo/types';
 import { useSearchParams } from 'next/navigation';
 import { useFormState, useFormStatus } from 'react-dom';
-import {addWishlistItem} from "./actions";
+import { addWishlistItem } from './actions';
 
 function SubmitButton({ selectedVariantId }: { selectedVariantId: string | undefined }) {
   const { pending } = useFormStatus();
@@ -50,9 +50,9 @@ function SubmitButton({ selectedVariantId }: { selectedVariantId: string | undef
 }
 
 export function AddToWishlist({
-                            product,
-                            variants
-                          }: {
+  product,
+  variants
+}: {
   product: Product;
   variants: ProductVariants[];
 }) {
