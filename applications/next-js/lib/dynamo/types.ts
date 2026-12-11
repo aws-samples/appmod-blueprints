@@ -31,7 +31,7 @@ export type CartProduct = {
   product: Product;
   quantity: number;
   selectedVariant: ProductVariants | undefined;
-}
+};
 
 export type ProductOptions = {
   id: string;
@@ -68,4 +68,3 @@ export type Wishlist = {
   id: string;
   products: CartProduct[];
 };
-

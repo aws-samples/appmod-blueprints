@@ -1,9 +1,9 @@
-"use client";
+'use client';
 
-import clsx from "clsx";
-import { ProductOptions, ProductVariants } from "lib/dynamo/types";
-import { createUrl } from "lib/utils";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import clsx from 'clsx';
+import { ProductOptions, ProductVariants } from 'lib/dynamo/types';
+import { createUrl } from 'lib/utils';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
 type Combination = {
   id: string;
@@ -12,7 +12,7 @@ type Combination = {
 
 export function VariantSelector({
   options,
-  variants,
+  variants
 }: {
   options: ProductOptions[];
   variants: ProductVariants[];
@@ -35,9 +35,7 @@ export function VariantSelector({
           const optionNameLowerCase = option.name.toLowerCase();
 
           // Base option params on current params so we can preserve any other param state in the url.
-          const optionSearchParams = new URLSearchParams(
-            searchParams.toString(),
-          );
+          const optionSearchParams = new URLSearchParams(searchParams.toString());
 
           // Update the option params using the current option to reflect how the url *would* change,
           // if the option was clicked.
@@ -55,13 +53,12 @@ export function VariantSelector({
               }}
               title={`${option.name} ${value}`}
               className={clsx(
-                "flex min-w-[48px] items-center justify-center rounded-full border bg-neutral-100 px-2 py-1 text-sm dark:border-neutral-800 dark:bg-neutral-900",
+                'flex min-w-[48px] items-center justify-center rounded-full border bg-neutral-100 px-2 py-1 text-sm dark:border-neutral-800 dark:bg-neutral-900',
                 {
-                  "cursor-default ring-2 ring-blue-600": isActive,
-                  "ring-1 ring-transparent transition duration-300 ease-in-out hover:scale-110 hover:ring-blue-600 ":
-                    !isActive,
-
-                },
+                  'cursor-default ring-2 ring-blue-600': isActive,
+                  'ring-1 ring-transparent transition duration-300 ease-in-out hover:scale-110 hover:ring-blue-600 ':
+                    !isActive
+                }
               )}
             >
               {value}
