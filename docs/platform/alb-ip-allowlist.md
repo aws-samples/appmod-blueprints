@@ -63,7 +63,43 @@ ingressInboundCidrs:
 and `extraInboundCidrs` (duplicates removed). The hub NAT `/32` (`clusterEgressCidrs`) is still
 appended only when at least one list is non-empty, so the result is your CIDRs, the overlay lists
 and the hub NAT, nothing else. With the key absent or empty the rendered output is unchanged.
-Re-run the seed (`task install`) after changing the list. Spoke NAT EIPs are not added
+### Allow a managed prefix list as well
+
+To admit an AWS managed prefix list (for example a corporate range list that already exists in
+your account or is shared with it), add its id to the same file:
+
+```yaml
+ingressInboundPrefixLists:
+  - "pl-0123456789abcdef0"   # placeholder: an existing prefix list id in the ALB's region
+```
+
+The id is seeded as the `alb_inbound_prefix_lists` annotation, passed by the registry to the chart
+as `platformInboundPrefixLists`, and rendered into `IngressClassParams.spec.prefixListsIDs`
+(same field name in both controller modes; the OSS CRD also accepts the legacy `PrefixListsIDs`,
+but only one of the two may be set). Any number of ids is accepted, so another list is tried by
+changing the value and re-seeding.
+
+- **CIDRs and prefix lists are ORed.** The controller writes one security group rule per CIDR and
+  one per prefix list, per listener port. A client matching any of them is admitted.
+- **Prefix lists only is a restriction, not an open ALB.** When `inboundCIDRs` is empty and at
+  least one prefix list is set, the controller does not add its `0.0.0.0/0` default (checked in
+  the controller source, `model_builder.go`).
+- **The hub NAT `/32` is added for a prefix-list-only allowlist too.** The chart appends
+  `clusterEgressCidrs` when CIDRs *or* prefix lists are set. The reason: in-cluster apps call the
+  public Keycloak issuer through this ALB from the NAT address, and a prefix list is unlikely to
+  contain it. Without the append, SSO would time out (pitfall 1). With no CIDRs and no prefix
+  lists, nothing is added and the ALB stays open.
+- **Check that the list contains the address you work from.** Prefix list contents are not
+  visible in the ALB rules. Look at them with
+  `aws ec2 get-managed-prefix-list-entries --prefix-list-id <id> --region <region>`. A list
+  that does not contain your address does not admit you: keep your address in
+  `ingressInboundCidrs` as its own rule.
+- **Quota.** A security group rule that references a prefix list counts by the list's **maximum
+  size**, per listener port, not by its current entry count. A large list can exhaust the 60-rule
+  default quota (pitfall 3) on its own. The prefix list must be in the same region as the ALB and
+  visible to the account (own or shared).
+
+Re-run the seed (`task install`) after changing a list. Spoke NAT EIPs are not added
 (see [pitfall 1](#1-include-the-nat-egress-ips-of-the-hub-and-of-oap-spokes)). The `terraform`
 provider does not read this key.
 
