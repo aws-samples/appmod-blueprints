@@ -169,7 +169,7 @@ def aws_managed(name):
 def test_all_sinks_share_one_allowlist():
     lists = [tuple(allowlist(doc)) for _, doc, _ in SINKS]
     assert len(set(lists)) == 1, "the three ACK IAM identities carry different allowlists"
-    assert len(lists[0]) == 25, f"expected 25 allowlisted policies, got {len(lists[0])}"
+    assert len(lists[0]) == 13, f"expected 13 allowlisted policies, got {len(lists[0])}"
 
 
 def test_allowlist_entries_are_aws_managed_and_non_admin():
@@ -317,23 +317,25 @@ def test_scanner_sees_ack_pod_identity_managed_policy_arns(tmp_path, rel):
     assert "service-role/AmazonEBSCSIDriverPolicy" in ack_attached_aws_managed(str(tmp_path))
 
 
-# Allowlist entries no ACK CR in this repo attaches: shared with the Crossplane guard list or kept
-# for other ACK consumers (for example OAP). Listed explicitly so a NEW unused entry fails the test.
-# shortcut: some are broad (S3/EC2/RDS/Prometheus FullAccess); shrink once nothing outside this repo
-# needs them, see the PR "Residual risk" section.
-UNUSED_BY_THIS_REPO_ACK = {
-    "AWSGrafanaAccountAdministrator", "AWSXrayReadOnlyAccess", "AmazonDynamoDBFullAccess_v2",
-    "AmazonEC2ContainerRegistryReadOnly", "AmazonEC2FullAccess", "AmazonEKSWorkerNodePolicy",
-    "AmazonEKS_CNI_Policy", "AmazonPrometheusFullAccess", "AmazonPrometheusQueryAccess",
-    "AmazonRDSFullAccess", "AmazonS3FullAccess", "service-role/AmazonGrafanaCloudWatchAccess",
-}
+# The allowlist is exactly the set of AWS managed policies some ACK CR in this repo attaches:
+# no spare entry is carried. The 12 entries dropped from the earlier 25 were the ones only the
+# Crossplane path attaches; they stay in the Crossplane guard list
+# (cluster-providers/common/iam/crossplane-provider-policy.json), which governs a different
+# identity, and that list is already exactly minimal. Nothing outside this repo needs a spare
+# entry either: OAP main attaches no AWS managed policy at all (its roles use inline policies).
+#
+# So an allowlist entry nothing attaches is dead permission, and this guard refuses it. To attach
+# a new AWS managed policy, add the CR and the allowlist entry in the SAME change -- the entry
+# alone fails here, and the CR alone fails test_allowlist_covers_every_ack_attached_aws_policy.
+UNUSED_BY_THIS_REPO_ACK = set()
 
 
-def test_allowlist_has_no_new_unused_entry():
+def test_allowlist_carries_no_unused_entry():
     allow = {a.split("policy/", 1)[1] for a in allowlist(SINKS[0][1])}
     unused = allow - ack_attached_aws_managed()
     assert unused == UNUSED_BY_THIS_REPO_ACK, (
-        f"allowlist entries not attached by any ACK CR: {sorted(unused)}")
+        f"allowlist entries not attached by any ACK CR (dead permission -- drop them, or add the "
+        f"CR that needs them in this change): {sorted(unused)}")
 
 
 def _run_cross_account_script(tmp_path, *, with_jq=True, policy_file=True, strip_deny=False):
