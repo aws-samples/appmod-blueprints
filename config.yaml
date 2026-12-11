@@ -121,6 +121,11 @@ fleetScopeByPrefix: false
 # (kro-clusters/clusters/<name>.json and fleet/members/<name>/). Empty or omitted
 # builds and registers every spoke the fleet repo defines. Example: [oap-dev]
 fleetSpokes: []
+# Optional public domain per spoke (kind-kro-ack, insecure: false only). A spoke
+# listed here gets its own ALB, external-dns records and an ACM cert found by host,
+# so bring a cert that covers it. Spokes not listed have no public domain.
+# Example: { oap-dev: dev.example.com }
+spokeDomains: {}
 ingressName: ""                              # Defaults to {clusterName}-ingress if empty
 ingressSecurityGroups: ""
 

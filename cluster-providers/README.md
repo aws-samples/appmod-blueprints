@@ -257,6 +257,7 @@ Providers read shared configuration from `gitops/config.yaml`:
 | `resourcePrefix` | Prefix of account/region-global resource names. Must be unique per hub when several hubs share an account |
 | `fleetScopeByPrefix` | `kind-kro-ack` only, default `false`. When `true`, the hub reads only `clusters/<resourcePrefix>/*.json` and `fleet/members/<resourcePrefix>/*/values.yaml`. Set it before the first install when another hub runs in the same account or the fleet repo is a fork of, or shared with, another hub's: otherwise the hub adopts the other hubs' spokes and its teardown deletes them ([custom-install.md, section 3a](../docs/install/custom-install.md#3a-shared-account-or-forked-fleet-repo-scope-the-fleet)) |
 | `fleetSpokes` | `kind-kro-ack` only, default empty. A list of spoke names, for example `[oap-dev]`. When set, the hub builds and registers only those spokes from the fleet repo; `hub:seed` writes them as `fleet_spokes` on `<hub>/config`. Empty builds every spoke. Removing a name later does not delete a live spoke (`clusters-kro` never deletes Applications) |
+| `spokeDomains` | `kind-kro-ack` only, `insecure: false` only, default empty. A map of spoke name to public domain, for example `{oap-dev: dev.example.com}`. The spoke gets that domain as its `ingress_domain_name`, its own ALB and external-dns records; bring an ACM cert that covers it. Wins over a `domainName` in the fleet file |
 | `identityCenter.*` | AWS Identity Center config (for EKS ArgoCD Capability) |
 | `argocdCapability.*` | ArgoCD capability config |
 
