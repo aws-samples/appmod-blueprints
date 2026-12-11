@@ -10,6 +10,7 @@ Pins, without AWS or network:
 
 Run:  python -m pytest workshop/scripts/tests/test_idc_in_build.py -q
 """
+import json
 import os
 import re
 import shutil
@@ -350,6 +351,10 @@ def resources(tag, with_console):
                 "PhysicalResourceId": "decoy-custom"})
     res.append({"LogicalResourceId": "KeycloakIDCIntegrationFunction6062B9EC", "ResourceType": "AWS::Lambda::Function",
                 "PhysicalResourceId": fn(tag)})
+    # the stack's OWN SharedRole, so the by-name search in the account is a last resort
+    if os.environ.get("FAKE_STACK_SHARED", "1") == "1":
+        res.append({"LogicalResourceId": "ACMESharedRole5F6A", "ResourceType": "AWS::IAM::Role",
+                    "PhysicalResourceId": f"{tag}-ACMESharedRole-s"})
     if with_console:
         res.append({"LogicalResourceId": "ACMEIdcConsoleRole1C2D3E4F", "ResourceType": "AWS::IAM::Role",
                     "PhysicalResourceId": f"{tag}-ACMEIdcConsoleRole-x"})
@@ -386,6 +391,22 @@ elif (svc, op) == ("cloudformation", "list-stack-resources"):
     out = {"StackResourceSummaries": res}
     if opts.get("output") == "text":
         pages = [{"StackResourceSummaries": res[n:n + 100]} for n in range(0, len(res), 100)]
+elif (svc, op) == ("ssm", "get-parameter"):
+    store = os.environ.get("SSM_STORE", "")
+    db = json.load(open(store)) if store and os.path.exists(store) else {}
+    if opts["name"] not in db:
+        sys.stderr.write("An error occurred (ParameterNotFound) when calling the GetParameter operation\n")
+        sys.exit(254)
+    out = {"Parameter": {"Name": opts["name"], "Value": db[opts["name"]]}}
+elif (svc, op) == ("ssm", "put-parameter"):
+    store = os.environ.get("SSM_STORE", "")
+    if os.environ.get("FAKE_SSM_RO") == "1":
+        sys.stderr.write("An error occurred (AccessDeniedException) when calling the PutParameter operation\n")
+        sys.exit(254)
+    db = json.load(open(store)) if store and os.path.exists(store) else {}
+    db[opts["name"]] = opts["value"]
+    json.dump(db, open(store, "w"))
+    out = {"Version": 1}
 elif (svc, op) == ("iam", "list-roles"):
     out = {"Roles": [{"RoleName": "acme-SharedRole-z", "Arn": "arn:aws:iam::000000000000:role/acme-SharedRole-z"}]}
 elif (svc, op) == ("iam", "get-role"):
@@ -422,7 +443,8 @@ print(json.dumps(out) if opts.get("output") == "json" else text(out))
 '''
 
 
-def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc=0):
+def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc=0,
+               stack_shared=True, ssm_seed=None, ssm_readonly=False, role_env=None):
     pytest.importorskip("jmespath")
     (tmp_path / "bin").mkdir(exist_ok=True)
     for n, body in (("aws", FAKE_AWS_IDC_STACK.replace("{python}", sys.executable)),
@@ -430,11 +452,18 @@ def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc
         (tmp_path / "bin" / n).write_text(body)
         (tmp_path / "bin" / n).chmod(0o755)
     block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
+    store = tmp_path / "ssm.json"
+    if ssm_seed is not None:
+        store.write_text(json.dumps({"/acme/idc-console-role-arn": ssm_seed}))
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
                LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0",
-               FAKE_SHAPE=shape, FAKE_FAIL=fail or "")
+               FAKE_SHAPE=shape, FAKE_FAIL=fail or "", SSM_STORE=str(store),
+               FAKE_STACK_SHARED="1" if stack_shared else "0",
+               FAKE_SSM_RO="1" if ssm_readonly else "0")
     env.pop("IDC_CONSOLE_ROLE_ARN", None)
     env.pop("WORKSHOP_STACK_NAME", None)
+    if role_env:
+        env["IDC_CONSOLE_ROLE_ARN"] = role_env
     if stack_env:
         env["WORKSHOP_STACK_NAME"] = stack_env
     (tmp_path / "log").write_text("")
@@ -457,12 +486,14 @@ def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, shape, con
     The role and the Lambda come from the workshop stack, not from a nested stack of it nor from
     another prefix's stack listed first, and not from the first match by name in the account."""
     out, log, invoke, payload = _run_stack(tmp_path, console, shape)
-    if want is None:  # the stack's SharedRoleArn output where it exists, else the by-name fallback
-        want = "role/shared-own" if shape == "outputs" else "role/acme-SharedRole-z"
+    if want is None:
+        # the stack's SharedRoleArn output where it exports one, else the stack's OWN SharedRole
+        # resource -- never the first SharedRole by name in the account
+        want = "role/shared-own" if shape == "outputs" else "role/own-ACMESharedRole-s"
     assert want in payload, log
     assert "--function-name acme-workshop-team-stack-KeycloakIDCIntegrationFun-own " in invoke, log
     assert "lambda list-functions" not in log, log
-    assert ("iam list-roles" in log) is (not console and shape != "outputs"), log
+    assert "iam list-roles" not in log, log  # every case resolves inside the stack
     assert "WARN" not in out, out
 
 
@@ -509,6 +540,91 @@ def test_no_lambda_in_the_build_is_an_error_not_an_instance_profile_fallback(tmp
     assert "curl" not in log and "ssm put-parameter" not in log
 
 
+# ------------------------------------------------- the stack's own SharedRole, and the role cache
+
+CACHE_PARAM = "/acme/idc-console-role-arn"
+
+
+def _cache(tmp_path):
+    f = tmp_path / "ssm.json"
+    return json.loads(f.read_text()).get(CACHE_PARAM) if f.exists() else None
+
+
+def test_shared_role_comes_from_the_stack_not_the_first_one_in_the_account(tmp_path):
+    """A current stack exports no SharedRoleArn output, so before this the role was the first
+    `SharedRole` by name in the ACCOUNT -- with two root stacks, possibly the other stack's, and
+    with no warning. The stack's own SharedRole resource is tried first."""
+    out, log, invoke, payload = _run_stack(tmp_path, False, "two-roots",
+                                           stack_env="acme-workshop-team-stack")
+    assert "role/own-ACMESharedRole-s" in payload, log
+    assert "acme-SharedRole-z" not in payload, log
+    assert "iam list-roles" not in log, log
+    assert "console role: SharedRole of stack acme-workshop-team-stack" in out, out
+
+
+def test_account_wide_shared_role_is_the_last_resort_and_warns(tmp_path):
+    """With no SharedRole in the stack the by-name search still runs, as before -- but it now
+    says the role may belong to another stack, and it is not cached."""
+    out, log, invoke, payload = _run_stack(tmp_path, False, "no-outputs", stack_shared=False)
+    assert "role/acme-SharedRole-z" in payload, log
+    assert "WARN: console role is the first SharedRole by name in the account" in out, out
+    assert _cache(tmp_path) is None, "an account-wide guess must not be cached"
+
+
+def test_a_stack_scoped_role_is_cached_for_the_next_run(tmp_path):
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs")
+    assert "own-ACMEIdcConsoleRole-x" in payload, log
+    assert _cache(tmp_path) == "acme-workshop-team-stack arn:aws:iam::000000000000:role/own-ACMEIdcConsoleRole-x"
+    assert "cached console role (IdcConsoleRole of acme-workshop-team-stack)" in out, out
+
+
+def test_the_build_role_is_cached_so_a_rerun_needs_no_search(tmp_path):
+    """The review's ask: the build sets IDC_CONSOLE_ROLE_ARN, so record it for a re-run."""
+    role = "arn:aws:iam::000000000000:role/from-the-build"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs", role_env=role)
+    assert role in payload, log
+    assert _cache(tmp_path) == f"acme-workshop-team-stack {role}"
+    assert "iam get-role" not in log, log  # the build's value is used as is
+
+
+def test_a_second_run_reads_the_cache_instead_of_searching_the_stack(tmp_path):
+    role = "arn:aws:iam::000000000000:role/cached-console"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs",
+                                           ssm_seed=f"acme-workshop-team-stack {role}")
+    assert role in payload, log
+    assert "cached for stack acme-workshop-team-stack" in out, out
+    assert "iam get-role" not in log, log            # no role lookup
+    assert "ssm put-parameter" not in log, log       # nothing to rewrite
+
+
+def test_a_cache_written_for_another_stack_is_ignored(tmp_path):
+    """The stickiness trap: a run that picked one of several workshop stacks must not pin its
+    role once WORKSHOP_STACK_NAME names another."""
+    stale = "arn:aws:iam::000000000000:role/test-stack-console"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "two-roots",
+                                           stack_env="acme-workshop-team-stack",
+                                           ssm_seed=f"acme-workshop-test {stale}")
+    assert stale not in payload, log
+    assert "own-ACMEIdcConsoleRole-x" in payload, log
+    assert "cached console role ignored: it was written for stack acme-workshop-test" in out, out
+    assert _cache(tmp_path).startswith("acme-workshop-team-stack "), _cache(tmp_path)
+
+
+def test_a_cache_write_that_is_denied_is_not_fatal(tmp_path):
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs", ssm_readonly=True)
+    assert "own-ACMEIdcConsoleRole-x" in payload, log  # the run still configures IdC
+    assert "WARN: ssm put-parameter idc-console-role-arn failed" in out, out
+
+
+def test_no_root_stack_warns_that_the_lookups_fall_back_by_name(tmp_path):
+    """describe-stacks finds no `<prefix>-workshop` root stack: every lookup below is
+    stack-scoped, so the task silently used the first match by name in the account."""
+    out, log, invoke, _ = _run_stack(tmp_path, False, "no-outputs", fail="describe-stacks")
+    assert "WARN: no acme-workshop root stack found" in out, out
+    assert "FIRST MATCH BY NAME in the account" in out, out
+    assert _cache(tmp_path) is None, "nothing stack-scoped was resolved, so nothing to cache"
+
+
 # ---------------------------------------------------------------- console credentials lifetime, pins
 
 def _idc_task():
@@ -518,7 +634,9 @@ def _idc_task():
 def _creds_cmds():
     cmds = _idc_task()["cmds"]
     (defer,) = [c for c in cmds if isinstance(c, dict) and "defer" in c]
-    (get,) = [c for c in cmds if isinstance(c, str) and "ssm get-parameter" in c]
+    # the credentials read, not the console-role cache read which is also an ssm get-parameter
+    (get,) = [c for c in cmds if isinstance(c, str)
+              and 'get-parameter --name "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials"' in c]
     return defer, get
 
 
