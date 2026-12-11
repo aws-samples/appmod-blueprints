@@ -162,6 +162,10 @@ vars:
   # CIDRs). Seeded as the alb_inbound_cidrs annotation; empty => ALB unchanged.
   ALB_INBOUND_CIDRS:
     sh: yq '(.ingressInboundCidrs // []) | join(",")' {{.CONFIG_FILE}}
+  # Optional managed prefix lists for the platform ALB (config.yaml ingressInboundPrefixLists, a
+  # list of pl- ids). Seeded as the alb_inbound_prefix_lists annotation; empty => none.
+  ALB_INBOUND_PREFIX_LISTS:
+    sh: yq '(.ingressInboundPrefixLists // []) | join(",")' {{.CONFIG_FILE}}
   # Exposure: platform does not provision a domain/CloudFront. insecure -> HTTP-only
   # ALB (consumer terminates TLS upstream); false -> HTTPS with ACM. Written verbatim
   # to the cluster-secret annotation chain the addon charts consume.
@@ -1630,7 +1634,7 @@ tasks:
         # seeded Grafana URL / spoke scraper wiring.
         SECRET_VALUE=$(echo "$SECRET_VALUE" | jq \
           --arg ou "$PRESERVED_OVERLAY_URL" --arg orv "$PRESERVED_OVERLAY_REV" --arg ob "$PRESERVED_OVERLAY_BASE" \
-          --arg pt "$PLATFORM_TAGS_JSON" --arg fs "$FLEET_SCOPE" --arg edf "$EDF_FINAL" --arg nat "$NAT_FINAL" --arg abc "{{.ALB_INBOUND_CIDRS}}" --argjson obs "$PRESERVED_OBS" \
+          --arg pt "$PLATFORM_TAGS_JSON" --arg fs "$FLEET_SCOPE" --arg edf "$EDF_FINAL" --arg nat "$NAT_FINAL" --arg abc "{{.ALB_INBOUND_CIDRS}}" --arg apl "{{.ALB_INBOUND_PREFIX_LISTS}}" --argjson obs "$PRESERVED_OBS" \
           '.metadata |= ( (fromjson) as $m
              | $obs + $m
              | (if $ou  != "" then .overlay_repo_url      = $ou  else . end)
@@ -1641,6 +1645,7 @@ tasks:
              | (if $edf != "" then .external_dns_domain_filters = $edf else . end)
              | (if $nat != "" then .nat_egress_cidrs = $nat else . end)
              | (if $abc != "" then .alb_inbound_cidrs = $abc else . end)
+             | (if $apl != "" then .alb_inbound_prefix_lists = $apl else . end)
              | tojson )')
         aws secretsmanager restore-secret --secret-id "$SECRET_KEY" --region {{.AWS_REGION}} 2>/dev/null || true
         aws secretsmanager create-secret \

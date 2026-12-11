@@ -146,6 +146,10 @@ vars:
   # CIDRs). Seeded as the alb_inbound_cidrs annotation; empty => ALB unchanged.
   ALB_INBOUND_CIDRS:
     sh: yq '(.ingressInboundCidrs // []) | join(",")' {{.CONFIG_FILE}}
+  # Optional managed prefix lists for the platform ALB (config.yaml ingressInboundPrefixLists, a
+  # list of pl- ids). Seeded as the alb_inbound_prefix_lists annotation; empty => none.
+  ALB_INBOUND_PREFIX_LISTS:
+    sh: yq '(.ingressInboundPrefixLists // []) | join(",")' {{.CONFIG_FILE}}
   # Exposure: the platform does NOT provision a domain or CloudFront. The consumer
   # provides `domain` and terminates TLS however they like. `insecure: true` -> the
   # ALB serves plain HTTP (consumer fronts it with CloudFront/etc.); false (default)
@@ -1650,6 +1654,9 @@ tasks:
         fi
         if [ -n "{{.ALB_INBOUND_CIDRS}}" ]; then
           METADATA=$(echo "$METADATA" | jq -c --arg c "{{.ALB_INBOUND_CIDRS}}" '. + {alb_inbound_cidrs:$c}')
+        fi
+        if [ -n "{{.ALB_INBOUND_PREFIX_LISTS}}" ]; then
+          METADATA=$(echo "$METADATA" | jq -c --arg p "{{.ALB_INBOUND_PREFIX_LISTS}}" '. + {alb_inbound_prefix_lists:$p}')
         fi
         if [ "$PREV_OBS" != "{}" ]; then
           METADATA=$(echo "$METADATA" | jq -c --argjson o "$PREV_OBS" '$o + .')
