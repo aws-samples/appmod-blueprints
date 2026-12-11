@@ -1,11 +1,11 @@
-"use client";
+'use client';
 
-import { XMarkIcon } from "@heroicons/react/24/outline";
-import clsx from "clsx";
-import LoadingDots from "components/loading-dots";
-import type {CartProduct, Product} from "lib/dynamo/types";
-import { useFormState, useFormStatus } from "react-dom";
-import {removeWishlistItem} from "./actions";
+import { XMarkIcon } from '@heroicons/react/24/outline';
+import clsx from 'clsx';
+import LoadingDots from 'components/loading-dots';
+import type { CartProduct, Product } from 'lib/dynamo/types';
+import { useFormState, useFormStatus } from 'react-dom';
+import { removeWishlistItem } from './actions';
 
 function SubmitButton() {
   const { pending } = useFormStatus();
@@ -19,10 +19,10 @@ function SubmitButton() {
       aria-label="Remove cart item"
       aria-disabled={pending}
       className={clsx(
-        "ease flex h-[17px] w-[17px] items-center justify-center rounded-full bg-neutral-500 transition-all duration-200",
+        'ease flex h-[17px] w-[17px] items-center justify-center rounded-full bg-neutral-500 transition-all duration-200',
         {
-          "cursor-not-allowed px-0": pending,
-        },
+          'cursor-not-allowed px-0': pending
+        }
       )}
     >
       {pending ? (
