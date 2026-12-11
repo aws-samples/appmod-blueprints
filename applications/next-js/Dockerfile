@@ -1,9 +1,20 @@
-FROM node:18-alpine AS base
+# Debian bookworm from the ECR Public mirror, pinned by digest.
+#
+# Debian rather than Alpine: this image is published for workshop participants
+# to pull, so we redistribute every package in it, and Debian ships the full
+# per-package notice texts under /usr/share/doc/*/copyright. Alpine's apk
+# database records only a licence identifier per package and no notice texts.
+#
+# From the ECR Public mirror of the Docker official images rather than
+# docker.io: same content, served by AWS, so anonymous pulls are not subject to
+# Docker Hub's anonymous pull limit. The @sha256 pin is what makes the base
+# reproducible.
+FROM public.ecr.aws/docker/library/node:18-bookworm-slim@sha256:f9ab18e354e6855ae56ef2b290dd225c1e51a564f87584b9bd21dd651838830e AS base
 
 # Install dependencies only when needed
 FROM base AS deps
-# Check https://github.com/nodejs/docker-node/tree/b4117f9333da4138b03a546ec926ef50a31506c3#nodealpine to understand why libc6-compat might be needed.
-RUN apk add --no-cache libc6-compat
+# No libc6-compat here: it exists only to graft glibc symbols onto Alpine's
+# musl, and Debian is glibc.
 WORKDIR /app
 
 # Install dependencies based on the preferred package manager
