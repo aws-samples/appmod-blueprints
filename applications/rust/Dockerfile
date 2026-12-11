@@ -1,7 +1,12 @@
 # Dockerfile for creating a statically-linked Rust application using docker's
 # multi-stage build feature. This also leverages the docker build cache to avoid
 # re-downloading dependencies if they have not changed. 
-FROM rust:1.79-slim AS build
+# Rust 1.85 or newer is required: the patched versions of the crates this
+# image depends on (time >= 0.3.47, rustls >= 0.23.46, ring >= 0.17.12 and the
+# aws-sdk-* line) pull transitive crates declaring `edition = "2024"`, which
+# Cargo only accepts from 1.85 onwards. On rust:1.79 the build fails at
+# resolution with "feature `edition2024` is required".
+FROM rust:1.99-slim AS build
 WORKDIR /usr/app
 
 ENV RUSTFLAGS='-C linker=x86_64-linux-gnu-gcc'
