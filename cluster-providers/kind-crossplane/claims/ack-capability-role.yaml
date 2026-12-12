@@ -117,6 +117,7 @@ spec:
                 "arn:*:iam::aws:policy/AmazonS3FullAccess",
                 "arn:*:iam::aws:policy/AmazonSSMManagedInstanceCore",
                 "arn:*:iam::aws:policy/CloudWatchAgentServerPolicy",
+                "arn:*:iam::aws:policy/CloudWatchNetworkFlowMonitorAgentPublishPolicy",
                 "arn:*:iam::aws:policy/SecretsManagerReadWrite",
                 "arn:*:iam::aws:policy/service-role/AmazonGrafanaCloudWatchAccess"
               ]}
