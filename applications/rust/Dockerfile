@@ -10,7 +10,9 @@ FROM rust:1.99-slim AS build
 WORKDIR /usr/app
 
 ENV RUSTFLAGS='-C linker=x86_64-linux-gnu-gcc'
-ENV CC_x86_64_unknown_linux_musl=clang
+# aws-lc-sys (rustls 0.23 -> aws-lc-rs) must be compiled against musl, not glibc
+# headers: with clang it links glibc's __isoc23_* symbols and the build fails.
+ENV CC_x86_64_unknown_linux_musl=musl-gcc
 ENV AR_x86_64_unknown_linux_musl=llvm-ar
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clink-self-contained=yes -Clinker=rust-lld"
 
@@ -22,12 +24,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy manifests and build dependencies first
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src/api && echo "fn main() {}" > src/api/main.rs && \
-    cargo build --release --bin api --target x86_64-unknown-linux-musl
+    cargo build --locked --release --bin api --target x86_64-unknown-linux-musl
 
 # Copy actual source and build
 COPY src/api/ ./src/api/
 COPY static/ ./static/
-RUN cargo build --release --bin api --target x86_64-unknown-linux-musl && \
+# The copied main.rs can be older than the stub built above, and cargo then keeps
+# the stub binary: touch it so the real application is always compiled.
+RUN touch src/api/main.rs && \
+    cargo build --locked --release --bin api --target x86_64-unknown-linux-musl && \
     cp target/x86_64-unknown-linux-musl/release/api ./api
 
 # Copy the statically-linked binary into a scratch container.
