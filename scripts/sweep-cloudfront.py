@@ -5,6 +5,7 @@ Deletes CloudFront VPC origins and distributions associated with a peeks hub clu
 Called by task kind-kro-ack:destroy step 6a.
 """
 import os
+import re
 import sys
 import time
 
@@ -35,14 +36,16 @@ except sl.CredentialsError as e:
 listed = True
 
 # Find the VPC origin of this hub. cloudfront-attach-origin.sh names it
-# "<hub>-platform-vpc-origin", and it is matched exactly (review #1355): even with the
-# separator, startswith(hub + '-') also matched a neighbour hub named "<hub>-2".
-VPC_ORIGIN_NAME = f'{hub}-platform-vpc-origin'
+# "<hub>-platform-vpc-origin", or "<hub>-platform-vpc-origin-<epoch>" when it re-points a
+# drifted origin and the plain name is taken. It is matched exactly, or with that
+# "-<epoch>" suffix (review #1355): startswith(hub + '-') also matched a neighbour hub
+# named "<hub>-2", and a bare exact match left the re-pointed origin alive.
+VPC_ORIGIN_RE = re.compile(re.escape(f'{hub}-platform-vpc-origin') + r'(-\d+)?')
 vo_ids = set()
 try:
     items = cf.list_vpc_origins().get('VpcOriginList', {}).get('Items', [])
     for item in items:
-        if item['Name'] == VPC_ORIGIN_NAME:
+        if VPC_ORIGIN_RE.fullmatch(item['Name']):
             vo_ids.add(item['Id'])
             print(f'  Found VPC origin: {item["Id"]} ({item["Name"]})')
 except Exception as e:
@@ -50,10 +53,19 @@ except Exception as e:
     listed = False
     sl.record_failure('sweep-cloudfront')
 
-# Find distributions that reference our VPC origin or carry this hub's Comment.
+
+def _vpc_origin_ids(dist):
+    return {o.get('VpcOriginConfig', {}).get('VpcOriginId', '')
+            for o in dist.get('Origins', {}).get('Items', [])} - {''}
+
+
+# Find distributions that carry this hub's Comment or reference our VPC origin.
 # cloudfront-reserve-domain.sh writes the Comment "<hub>-platform", and it is matched
 # exactly (reviews #1318, #1355): startswith(hub) matched "x-hub2-platform", and
 # startswith(hub + '-') still matched "x-hub-2-platform", another hub's distribution.
+# Every VPC origin attached to a distribution matched by Comment is swept too, whatever
+# its name. Limit: a distribution whose Comment was overridden (CF_COMMENT) is found
+# only through a VPC origin matched by name above.
 DIST_COMMENT = f'{hub}-platform'
 dist_ids = set()
 try:
@@ -63,12 +75,14 @@ try:
         if comment == DIST_COMMENT:
             dist_ids.add(d['Id'])
             print(f'  Found distribution by comment: {d["Id"]} ({comment})')
-            continue
-        for o in d.get('Origins', {}).get('Items', []):
-            if o.get('VpcOriginConfig', {}).get('VpcOriginId', '') in vo_ids:
-                dist_ids.add(d['Id'])
-                print(f'  Found distribution by VPC origin: {d["Id"]}')
-                break
+            for vo_id in sorted(_vpc_origin_ids(d) - vo_ids):
+                vo_ids.add(vo_id)
+                print(f'  Found VPC origin by distribution {d["Id"]}: {vo_id}')
+    # Second pass, once vo_ids holds every origin of ours.
+    for d in dists:
+        if d['Id'] not in dist_ids and _vpc_origin_ids(d) & vo_ids:
+            dist_ids.add(d['Id'])
+            print(f'  Found distribution by VPC origin: {d["Id"]}')
 except Exception as e:
     print(f'  list-distributions error: {e}', file=sys.stderr)
     listed = False

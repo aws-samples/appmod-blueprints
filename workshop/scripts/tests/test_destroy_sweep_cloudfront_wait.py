@@ -322,6 +322,60 @@ def test_the_hubs_own_vpc_origin_is_matched_by_its_exact_name(monkeypatch):
     assert cf.deleted_vos == [VO], out
 
 
+def test_a_drift_suffixed_vpc_origin_is_swept(monkeypatch, tmp_path):
+    # Review #1355 replay: cloudfront-attach-origin.sh re-points a drifted origin by
+    # creating "<hub>-platform-vpc-origin-<epoch>". An exact-name match left it alive
+    # and destroy reported complete over it.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = _ListOnlyCf(
+        {"t": 0.0},
+        vpc_origins=[{"Id": "vo-new", "Name": HUB + "-platform-vpc-origin-1765540000"}],
+        distributions=[{"Id": DIST, "Comment": HUB + "-platform",
+                        "Origins": {"Items": [{"VpcOriginConfig": {"VpcOriginId": "vo-new"}}]}}],
+    )
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert cf.deleted_dists == [DIST], out
+    assert cf.deleted_vos == ["vo-new"], f"active drift origin left behind: {out}"
+    assert not failures.exists(), out
+
+
+def test_a_detached_drift_suffixed_vpc_origin_is_swept_by_name(monkeypatch):
+    # An intermediate "-<epoch>" origin left by a second drift is attached to nothing,
+    # so only the name match can find it.
+    cf = _ListOnlyCf({"t": 0.0},
+                     vpc_origins=[{"Id": "vo-old", "Name": HUB + "-platform-vpc-origin-1765530000"}],
+                     distributions=[])
+    out = run_script(monkeypatch, cf)
+    assert cf.deleted_vos == ["vo-old"], out
+
+
+def test_a_neighbours_drift_suffixed_vpc_origin_is_not_matched(monkeypatch, tmp_path):
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = _ListOnlyCf(
+        {"t": 0.0},
+        vpc_origins=[{"Id": "vo-other", "Name": HUB + "-2-platform-vpc-origin-1765540000"},
+                     {"Id": "vo-other2", "Name": HUB + "-platform-vpc-origin-dev"}],
+        distributions=[],
+    )
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert cf.deleted_vos == [], f"deleted another hub's VPC origin: {out}"
+    assert "No CloudFront resources to clean up." in out
+
+
+def test_a_vpc_origin_attached_to_our_distribution_is_swept_whatever_its_name(monkeypatch):
+    # The origin of a distribution matched by Comment is ours even if its name does not
+    # follow the convention.
+    cf = _ListOnlyCf(
+        {"t": 0.0},
+        vpc_origins=[{"Id": "vo-odd", "Name": "renamed-origin"}],
+        distributions=[{"Id": DIST, "Comment": HUB + "-platform",
+                        "Origins": {"Items": [{"VpcOriginConfig": {"VpcOriginId": "vo-odd"}}]}}],
+    )
+    out = run_script(monkeypatch, cf)
+    assert cf.deleted_dists == [DIST], out
+    assert cf.deleted_vos == ["vo-odd"], out
+
+
 def test_the_hubs_own_distribution_is_still_matched_by_comment(monkeypatch):
     # The separator must not cost us the real distribution: the Comment that
     # cloudfront-reserve-domain.sh writes is "<hub>-platform".
