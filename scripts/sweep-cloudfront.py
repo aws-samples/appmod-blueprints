@@ -34,12 +34,15 @@ except sl.CredentialsError as e:
 # "nothing found" line below says so instead of claiming the account is clean.
 listed = True
 
-# Find VPC origins for this hub (named <hub>-*)
+# Find the VPC origin of this hub. cloudfront-attach-origin.sh names it
+# "<hub>-platform-vpc-origin", and it is matched exactly (review #1355): even with the
+# separator, startswith(hub + '-') also matched a neighbour hub named "<hub>-2".
+VPC_ORIGIN_NAME = f'{hub}-platform-vpc-origin'
 vo_ids = set()
 try:
     items = cf.list_vpc_origins().get('VpcOriginList', {}).get('Items', [])
     for item in items:
-        if item['Name'].startswith(hub + '-'):
+        if item['Name'] == VPC_ORIGIN_NAME:
             vo_ids.add(item['Id'])
             print(f'  Found VPC origin: {item["Id"]} ({item["Name"]})')
 except Exception as e:
@@ -47,17 +50,17 @@ except Exception as e:
     listed = False
     sl.record_failure('sweep-cloudfront')
 
-# Find distributions that reference our VPC origins or match hub name in Comment.
-# The Comment is matched with the hub's own separator, as the VPC origin names are
-# above (review #1318): cloudfront-reserve-domain.sh writes "<hub>-platform", so a
-# bare startswith(hub) also matched the distribution of a hub whose name merely
-# starts with this one — "x-hub" would have deleted "x-hub2-platform".
+# Find distributions that reference our VPC origin or carry this hub's Comment.
+# cloudfront-reserve-domain.sh writes the Comment "<hub>-platform", and it is matched
+# exactly (reviews #1318, #1355): startswith(hub) matched "x-hub2-platform", and
+# startswith(hub + '-') still matched "x-hub-2-platform", another hub's distribution.
+DIST_COMMENT = f'{hub}-platform'
 dist_ids = set()
 try:
     dists = cf.list_distributions().get('DistributionList', {}).get('Items', [])
     for d in dists:
         comment = d.get('Comment', '')
-        if comment.startswith(hub + '-'):
+        if comment == DIST_COMMENT:
             dist_ids.add(d['Id'])
             print(f'  Found distribution by comment: {d["Id"]} ({comment})')
             continue

@@ -58,7 +58,7 @@ class FakeCf:
         return self.deployed_at is not None and self.clock["t"] >= self.deployed_at
 
     def list_vpc_origins(self):
-        return {"VpcOriginList": {"Items": [{"Id": VO, "Name": HUB + "-vo"}]}}
+        return {"VpcOriginList": {"Items": [{"Id": VO, "Name": HUB + "-platform-vpc-origin"}]}}
 
     def list_distributions(self):
         return {"DistributionList": {"Items": [{"Id": DIST, "Comment": HUB + "-platform"}]}}
@@ -294,6 +294,34 @@ def test_a_hub_whose_name_prefixes_another_does_not_delete_its_neighbour(monkeyp
     assert not failures.exists(), "an empty account must not fail destroy"
 
 
+@pytest.mark.parametrize("neighbour", [HUB + "-2", HUB + "-dev", HUB + "-platform"])
+def test_a_hyphenated_neighbour_hub_is_not_matched_either(monkeypatch, tmp_path, neighbour):
+    # Review #1355: with the "-" separator, hub "peeks-hub" still matched the resources
+    # of hub "peeks-hub-2" ("peeks-hub-2-platform", "peeks-hub-2-platform-vpc-origin").
+    # Only the exact names that cloudfront-reserve-domain.sh / cloudfront-attach-origin.sh
+    # write for this hub may match.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    cf = _ListOnlyCf(
+        {"t": 0.0},
+        vpc_origins=[{"Id": "vo-other", "Name": neighbour + "-platform-vpc-origin"}],
+        distributions=[{"Id": "EOTHER", "Comment": neighbour + "-platform"}],
+    )
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert cf.deleted_dists == [], f"deleted another hub's distribution: {out}"
+    assert cf.deleted_vos == [], f"deleted another hub's VPC origin: {out}"
+    assert "No CloudFront resources to clean up." in out
+    assert not failures.exists(), "an empty account must not fail destroy"
+
+
+def test_the_hubs_own_vpc_origin_is_matched_by_its_exact_name(monkeypatch):
+    cf = _ListOnlyCf({"t": 0.0},
+                     vpc_origins=[{"Id": VO, "Name": HUB + "-platform-vpc-origin"},
+                                  {"Id": "vo-other", "Name": HUB + "-2-platform-vpc-origin"}],
+                     distributions=[])
+    out = run_script(monkeypatch, cf)
+    assert cf.deleted_vos == [VO], out
+
+
 def test_the_hubs_own_distribution_is_still_matched_by_comment(monkeypatch):
     # The separator must not cost us the real distribution: the Comment that
     # cloudfront-reserve-domain.sh writes is "<hub>-platform".
@@ -307,7 +335,7 @@ def test_a_vpc_origin_gone_between_list_and_delete_is_not_residue(monkeypatch, t
     # NoSuchVpcOrigin is the outcome we wanted. Counting it as "still present" failed
     # destroy over a resource that no longer exists.
     failures = tmp_path / "private" / "destroy-sweep-failures"
-    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[{"Id": VO, "Name": HUB + "-vo"}],
+    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[{"Id": VO, "Name": HUB + "-platform-vpc-origin"}],
                      distributions=[])
 
     def vanished(Id, IfMatch):
@@ -323,7 +351,7 @@ def test_a_vpc_origin_gone_between_list_and_delete_is_not_residue(monkeypatch, t
 def test_a_real_vpc_origin_error_is_still_residue(monkeypatch, tmp_path):
     # The NoSuchVpcOrigin exemption must stay narrow.
     failures = tmp_path / "private" / "destroy-sweep-failures"
-    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[{"Id": VO, "Name": HUB + "-vo"}],
+    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[{"Id": VO, "Name": HUB + "-platform-vpc-origin"}],
                      distributions=[])
 
     def throttled(Id, IfMatch):
