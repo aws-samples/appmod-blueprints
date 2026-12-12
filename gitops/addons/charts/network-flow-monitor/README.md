@@ -165,7 +165,7 @@ VPC, another Region or an AWS service.
   monitor scope are created by the account owner, not by the agent. So on a fresh
   account the agent runs, reports healthy, and Workload insights stays empty until
   that one-time setup is done. See [Get started with Network Flow
-  Monitor](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-NetworkFlowMonitor-getting-started.html).
+  Monitor](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-NetworkFlowMonitor-get-started.html).
 
 ## References
 
