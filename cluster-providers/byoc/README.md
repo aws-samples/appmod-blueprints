@@ -78,7 +78,7 @@ and Applications being created for each enabled addon.
 
 ## What Happens Next
 
-1. `fleet-secrets` reads `fleet/members/hub/values.yaml` + `overlays/environments/control-plane/enabled-addons.yaml`
+1. `hub-fleet-secret` reads `fleet/hub/values.yaml` + `overlays/environments/control-plane/enabled-addons.yaml`
 2. The fleet-secret chart generates a new cluster secret with `enable_*` labels
 3. `cluster-addons` renders the appset-chart with registry domain files
 4. ApplicationSets match the `enable_*` labels and create Applications per addon
@@ -87,7 +87,7 @@ and Applications being created for each enabled addon.
 ## Customization
 
 - Edit `overlays/environments/control-plane/enabled-addons.yaml` to enable/disable addons
-- Edit `fleet/members/hub/values.yaml` to change cluster annotations
+- Edit `fleet/hub/values.yaml` to change the hub's cluster annotations (`fleet/members/` holds spokes only)
 - Edit `addons/registry/*.yaml` to add/modify addon definitions
 
 ## Spoke Cluster Provisioning
