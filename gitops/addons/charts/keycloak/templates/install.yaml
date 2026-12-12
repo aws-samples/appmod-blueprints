@@ -101,7 +101,7 @@ spec:
             app: keycloak
       initContainers:
         - name: keycloak-db-migration
-          image: quay.io/keycloak/keycloak:26.3.3
+          image: quay.io/keycloak/keycloak:26.8.2
           command: ["/opt/keycloak/bin/kc.sh"]
           args: ["build", "--db=postgres"]
           env:
@@ -146,7 +146,7 @@ spec:
           envFrom:
             - secretRef:
                 name: keycloak-config
-          image: quay.io/keycloak/keycloak:26.3.3
+          image: quay.io/keycloak/keycloak:26.8.2
           name: keycloak
           ports:
             - containerPort: 8080
