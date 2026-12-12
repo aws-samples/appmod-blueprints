@@ -64,9 +64,10 @@ def _vpc_origin_ids(dist):
 # exactly (reviews #1318, #1355): startswith(hub) matched "x-hub2-platform", and
 # startswith(hub + '-') still matched "x-hub-2-platform", another hub's distribution.
 # Every VPC origin attached to a distribution matched by Comment is swept too, whatever
-# its name. Limit: a distribution whose Comment was overridden (CF_COMMENT) is found
-# only through a VPC origin matched by name above.
-DIST_COMMENT = f'{hub}-platform'
+# its name. CF_COMMENT overrides the Comment exactly as it does for the reserve and
+# attach scripts (review #1355): a reserved, never-attached distribution with a custom
+# Comment has no VPC origin, so nothing else would find it.
+DIST_COMMENT = os.environ.get('CF_COMMENT') or f'{hub}-platform'
 dist_ids = set()
 try:
     dists = cf.list_distributions().get('DistributionList', {}).get('Items', [])

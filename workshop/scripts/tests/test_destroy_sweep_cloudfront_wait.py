@@ -88,6 +88,13 @@ class FakeCf:
         self.vo_deleted = True
 
 
+@pytest.fixture(autouse=True)
+def _no_inherited_cf_comment(monkeypatch):
+    # The script reads CF_COMMENT; one exported in the caller's shell must not change
+    # what the default-Comment tests select. Tests that need it set it themselves.
+    monkeypatch.delenv("CF_COMMENT", raising=False)
+
+
 def run_script(monkeypatch, cf, failures=None):
     clock = cf.clock
     if failures is not None:
@@ -447,3 +454,33 @@ def test_one_failed_listing_still_sweeps_what_the_other_found(monkeypatch, tmp_p
     out = run_script(monkeypatch, cf, failures=failures)
     assert cf.deleted_dists == [DIST], out
     assert failures.exists(), "the failed VPC-origin listing must still fail destroy"
+
+
+def test_a_custom_cf_comment_distribution_is_swept(monkeypatch, tmp_path):
+    # Review #1355: CF_COMMENT is a documented override for reserve and attach. A
+    # distribution reserved under it and never attached has no VPC origin, so with the
+    # Comment hard-coded the sweep found nothing and destroy reported clean over it.
+    failures = tmp_path / "private" / "destroy-sweep-failures"
+    monkeypatch.setenv("CF_COMMENT", "my-custom-comment")
+    cf = _ListOnlyCf({"t": 0.0}, vpc_origins=[],
+                     distributions=[{"Id": DIST, "Comment": "my-custom-comment"},
+                                    {"Id": "EOTHER", "Comment": HUB + "-2-platform"}])
+    out = run_script(monkeypatch, cf, failures=failures)
+    assert cf.deleted_dists == [DIST], f"custom-Comment distribution left alive: {out}"
+    assert "No CloudFront resources to clean up." not in out, out
+    assert not failures.exists(), out
+
+
+def test_a_distribution_is_found_through_our_vpc_origin_whatever_its_comment(monkeypatch):
+    # Second pass: a distribution whose Comment is not ours but that references
+    # "<hub>-platform-vpc-origin" holds our origin, so it must go first.
+    cf = _ListOnlyCf(
+        {"t": 0.0},
+        vpc_origins=[{"Id": VO, "Name": HUB + "-platform-vpc-origin"}],
+        distributions=[{"Id": DIST, "Comment": "renamed-by-hand",
+                        "Origins": {"Items": [{"VpcOriginConfig": {"VpcOriginId": VO}}]}},
+                       {"Id": "EOTHER", "Comment": "unrelated"}],
+    )
+    out = run_script(monkeypatch, cf)
+    assert cf.deleted_dists == [DIST], f"distribution holding our VPC origin left alive: {out}"
+    assert cf.deleted_vos == [VO], out
