@@ -2807,7 +2807,7 @@ tasks:
         warn_lookup() { echo "WARN: $1 failed: $(head -1 "$IDC_ERR" 2>/dev/null)" >&2; }  # stderr: also called in $(...)
         command -v jq >/dev/null 2>&1 || { echo "ERROR: idc:configure needs jq."; exit 1; }
         ROOTS=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-          --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, Outputs: Outputs}" \
+          --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, StackId: StackId, Outputs: Outputs}" \
           --output json 2>"$IDC_ERR") || { warn_lookup "describe-stacks"; ROOTS=""; }
         [ -n "$ROOTS" ] || ROOTS='[]'
         STACK="${WORKSHOP_STACK_NAME:-}"
@@ -2828,6 +2828,13 @@ tasks:
         # No root stack (a stack named otherwise, or describe-stacks failed): every lookup below
         # is stack-scoped, so the task silently drops to the account-wide by-name fallbacks and
         # can pick another stack's Lambda and SharedRole. Say so rather than look successful.
+        # The StackId of that stack: unlike its name it changes when the stack is deleted and
+        # re-created, so the console-role cache below is keyed on it (review #1361).
+        STACK_ID=""
+        if [ -n "$STACK" ]; then
+          STACK_ID=$(echo "$ROOTS" | jq -r --arg s "$STACK" \
+            '[.[] | select(.StackName == $s) | .StackId][0] // empty' 2>/dev/null) || STACK_ID=""
+        fi
         if [ -z "$STACK" ]; then
           echo "WARN: no {{.RESOURCE_PREFIX}}-workshop root stack found; the IDC Lambda and the console role fall back to the FIRST MATCH BY NAME in the account, which may belong to another stack. Set WORKSHOP_STACK_NAME to pin the stack."
         fi
@@ -2890,10 +2897,12 @@ tasks:
             [ -z "$ROLE_ARN" ] || ROLE_SRC="IDC_CONSOLE_ROLE_ARN"
             # Outside the build (an operator re-running `task idc:configure`) the variable is not
             # set. The previous run cached what it resolved, so read that one parameter before
-            # searching the stacks again. The cached value is "<stack> <arn>" and is used ONLY
-            # when <stack> is the stack THIS run resolved: on an account with several workshop
-            # stacks a cache written for one of them must not stick when WORKSHOP_STACK_NAME
-            # then pins another. An empty $STACK therefore never matches, which is right --
+            # searching the stacks again. The cached value is "<stack-id> <arn>" and is used
+            # ONLY when <stack-id> is the StackId of the stack THIS run resolved: on an account
+            # with several workshop stacks a cache written for one of them must not stick when
+            # WORKSHOP_STACK_NAME then pins another, and a stack deleted and re-created under
+            # the same name has a new StackId, so the deleted stack's role is not reused
+            # (review #1361). An empty $STACK_ID therefore never matches, which is right --
             # nothing stack-scoped was resolved.
             if [ -z "$ROLE_ARN" ]; then
               CACHED=$(aws ssm get-parameter --name "/{{.RESOURCE_PREFIX}}/idc-console-role-arn" \
@@ -2901,14 +2910,14 @@ tasks:
               case "$CACHED" in
                 None) CACHED="" ;;
               esac
-              if [ -n "$CACHED" ] && [ -n "$STACK" ] && [ "${CACHED%% *}" = "$STACK" ]; then
+              if [ -n "$CACHED" ] && [ -n "$STACK_ID" ] && [ "${CACHED%% *}" = "$STACK_ID" ]; then
                 ROLE_ARN=$(echo "${CACHED#* }" | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
                 if [ -n "$ROLE_ARN" ]; then
                   ROLE_SRC="cache"
                   echo "  console role: /{{.RESOURCE_PREFIX}}/idc-console-role-arn (cached for stack $STACK by an earlier run)"
                 fi
               elif [ -n "$CACHED" ]; then
-                echo "  cached console role ignored: it was written for stack ${CACHED%% *}, this run resolved ${STACK:-none}"
+                echo "  cached console role ignored: it was written for stack ${CACHED%% *}, this run resolved ${STACK_ID:-none}"
               fi
             fi
             # A stack that has an IdcConsoleRole only lets the Lambda assume that role, so look
@@ -2958,9 +2967,9 @@ tasks:
             # Cache a stack-scoped resolution so the next run reads one parameter instead of
             # describe-stacks + list-stack-resources + get-role. Non-fatal and never cached from
             # the account-wide fallback: a stale or missing cache only costs the search again.
-            if [ -n "$ROLE_ARN" ] && [ -n "$ROLE_SRC" ] && [ "$ROLE_SRC" != "cache" ] && [ -n "$STACK" ]; then
+            if [ -n "$ROLE_ARN" ] && [ -n "$ROLE_SRC" ] && [ "$ROLE_SRC" != "cache" ] && [ -n "$STACK_ID" ]; then
               if aws ssm put-parameter --name "/{{.RESOURCE_PREFIX}}/idc-console-role-arn" \
-                --value "$STACK $ROLE_ARN" --type String --overwrite --region {{.AWS_REGION}} >/dev/null 2>"$IDC_ERR"; then
+                --value "$STACK_ID $ROLE_ARN" --type String --overwrite --region {{.AWS_REGION}} >/dev/null 2>"$IDC_ERR"; then
                 echo "  cached console role ($ROLE_SRC) in /{{.RESOURCE_PREFIX}}/idc-console-role-arn"
               else
                 warn_lookup "ssm put-parameter idc-console-role-arn"

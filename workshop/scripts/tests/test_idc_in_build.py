@@ -368,13 +368,18 @@ def outs(tag):
     return [{"OutputKey": "SharedRoleArn", "OutputValue": f"arn:{part}:iam::000000000000:role/shared-{tag}"},
             {"OutputKey": "KeycloakIDCCredentialsLambdaArn",
              "OutputValue": f"arn:aws:lambda:us-west-2:000000000000:function:kc-{tag}"}]
-stacks = [{"StackName": f"{stack}-Nested-1", "ParentId": "arn:parent", "RootId": "arn:parent",
-           "Outputs": outs("nested")},
-          {"StackName": "x" + stack, "Outputs": outs("other")},
-          {"StackName": stack, "Outputs": outs("own")}]
+# FAKE_STACK_GEN is the generation of the stacks: a stack deleted and re-created under the same
+# name gets a new StackId, as CloudFormation gives it a new UUID.
+def sid(name):
+    return f"arn:aws:cloudformation:us-west-2:000000000000:stack/{name}/{os.environ.get('FAKE_STACK_GEN', 'gen1')}"
+stacks = [{"StackName": f"{stack}-Nested-1", "StackId": sid(f"{stack}-Nested-1"), "ParentId": "arn:parent",
+           "RootId": "arn:parent", "Outputs": outs("nested")},
+          {"StackName": "x" + stack, "StackId": sid("x" + stack), "Outputs": outs("other")},
+          {"StackName": stack, "StackId": sid(stack), "Outputs": outs("own")}]
 tags = {f"{stack}-Nested-1": "nested", "x" + stack: "other", stack: "own"}
 if shape.startswith("two-roots"):
-    stacks.insert(0, {"StackName": "acme-workshop-test", "Outputs": outs("test")})
+    stacks.insert(0, {"StackName": "acme-workshop-test", "StackId": sid("acme-workshop-test"),
+                      "Outputs": outs("test")})
     tags["acme-workshop-test"] = "test"
 pages = None
 if (svc, op) == ("cloudformation", "describe-stacks"):
@@ -444,7 +449,8 @@ print(json.dumps(out) if opts.get("output") == "json" else text(out))
 
 
 def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc=0,
-               stack_shared=True, ssm_seed=None, ssm_readonly=False, role_env=None):
+               stack_shared=True, ssm_seed=None, ssm_readonly=False, role_env=None,
+               stack_gen="gen1"):
     pytest.importorskip("jmespath")
     (tmp_path / "bin").mkdir(exist_ok=True)
     for n, body in (("aws", FAKE_AWS_IDC_STACK.replace("{python}", sys.executable)),
@@ -459,7 +465,7 @@ def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc
                LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0",
                FAKE_SHAPE=shape, FAKE_FAIL=fail or "", SSM_STORE=str(store),
                FAKE_STACK_SHARED="1" if stack_shared else "0",
-               FAKE_SSM_RO="1" if ssm_readonly else "0")
+               FAKE_SSM_RO="1" if ssm_readonly else "0", FAKE_STACK_GEN=stack_gen)
     env.pop("IDC_CONSOLE_ROLE_ARN", None)
     env.pop("WORKSHOP_STACK_NAME", None)
     if role_env:
@@ -545,6 +551,14 @@ def test_no_lambda_in_the_build_is_an_error_not_an_instance_profile_fallback(tmp
 CACHE_PARAM = "/acme/idc-console-role-arn"
 
 
+def _sid(name, gen="gen1"):
+    """The StackId the fake CLI gives stack `name` in generation `gen`."""
+    return f"arn:aws:cloudformation:us-west-2:000000000000:stack/{name}/{gen}"
+
+
+OWN_ID = _sid("acme-workshop-team-stack")
+
+
 def _cache(tmp_path):
     f = tmp_path / "ssm.json"
     return json.loads(f.read_text()).get(CACHE_PARAM) if f.exists() else None
@@ -574,7 +588,7 @@ def test_account_wide_shared_role_is_the_last_resort_and_warns(tmp_path):
 def test_a_stack_scoped_role_is_cached_for_the_next_run(tmp_path):
     out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs")
     assert "own-ACMEIdcConsoleRole-x" in payload, log
-    assert _cache(tmp_path) == "acme-workshop-team-stack arn:aws:iam::000000000000:role/own-ACMEIdcConsoleRole-x"
+    assert _cache(tmp_path) == f"{OWN_ID} arn:aws:iam::000000000000:role/own-ACMEIdcConsoleRole-x"
     assert "cached console role (IdcConsoleRole of acme-workshop-team-stack)" in out, out
 
 
@@ -583,14 +597,14 @@ def test_the_build_role_is_cached_so_a_rerun_needs_no_search(tmp_path):
     role = "arn:aws:iam::000000000000:role/from-the-build"
     out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs", role_env=role)
     assert role in payload, log
-    assert _cache(tmp_path) == f"acme-workshop-team-stack {role}"
+    assert _cache(tmp_path) == f"{OWN_ID} {role}"
     assert "iam get-role" not in log, log  # the build's value is used as is
 
 
 def test_a_second_run_reads_the_cache_instead_of_searching_the_stack(tmp_path):
     role = "arn:aws:iam::000000000000:role/cached-console"
     out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs",
-                                           ssm_seed=f"acme-workshop-team-stack {role}")
+                                           ssm_seed=f"{OWN_ID} {role}")
     assert role in payload, log
     assert "cached for stack acme-workshop-team-stack" in out, out
     assert "iam get-role" not in log, log            # no role lookup
@@ -603,11 +617,38 @@ def test_a_cache_written_for_another_stack_is_ignored(tmp_path):
     stale = "arn:aws:iam::000000000000:role/test-stack-console"
     out, log, invoke, payload = _run_stack(tmp_path, True, "two-roots",
                                            stack_env="acme-workshop-team-stack",
-                                           ssm_seed=f"acme-workshop-test {stale}")
+                                           ssm_seed=f"{_sid('acme-workshop-test')} {stale}")
     assert stale not in payload, log
     assert "own-ACMEIdcConsoleRole-x" in payload, log
-    assert "cached console role ignored: it was written for stack acme-workshop-test" in out, out
-    assert _cache(tmp_path).startswith("acme-workshop-team-stack "), _cache(tmp_path)
+    assert f"cached console role ignored: it was written for stack {_sid('acme-workshop-test')}" in out, out
+    assert _cache(tmp_path).startswith(OWN_ID + " "), _cache(tmp_path)
+
+
+def test_a_cache_written_for_a_deleted_stack_of_the_same_name_is_ignored(tmp_path):
+    """Review #1361: the stack is deleted and re-created under the same name. Keyed on the name,
+    the cache still matched and the re-created stack was handed the deleted stack's role, which
+    no longer exists (or, worse, the Lambda may not assume it). Keyed on the StackId it does not
+    match, the role is looked up in the new stack and the cache is rewritten for it."""
+    stale = "arn:aws:iam::000000000000:role/deleted-stack-console"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs", stack_gen="gen2",
+                                           ssm_seed=f"{OWN_ID} {stale}")
+    assert stale not in payload, log
+    assert "own-ACMEIdcConsoleRole-x" in payload, log
+    assert "iam get-role" in log, log  # looked up again in the re-created stack
+    assert f"cached console role ignored: it was written for stack {OWN_ID}" in out, out
+    assert _cache(tmp_path) == (f"{_sid('acme-workshop-team-stack', 'gen2')} "
+                                "arn:aws:iam::000000000000:role/own-ACMEIdcConsoleRole-x")
+
+
+def test_a_cache_in_the_old_name_keyed_format_is_ignored_and_rewritten(tmp_path):
+    """A cache written by the name-keyed version ("<stack-name> <arn>") cannot tell a re-created
+    stack apart, so it is not trusted: one more lookup, then the StackId-keyed value."""
+    stale = "arn:aws:iam::000000000000:role/name-keyed"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs",
+                                           ssm_seed=f"acme-workshop-team-stack {stale}")
+    assert stale not in payload, log
+    assert "own-ACMEIdcConsoleRole-x" in payload, log
+    assert _cache(tmp_path).startswith(OWN_ID + " "), _cache(tmp_path)
 
 
 def test_a_cache_write_that_is_denied_is_not_fatal(tmp_path):
