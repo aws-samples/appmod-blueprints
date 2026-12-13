@@ -10,9 +10,9 @@ FROM rust:1.99-slim AS build
 WORKDIR /usr/app
 
 ENV RUSTFLAGS='-C linker=x86_64-linux-gnu-gcc'
-# aws-lc-sys (rustls 0.23 -> aws-lc-rs) must be compiled against musl, not glibc
-# headers: with clang it links glibc's __isoc23_* symbols and the build fails.
-ENV CC_x86_64_unknown_linux_musl=musl-gcc
+# Unchanged from before the bump: with the crypto provider pinned to ring there
+# is no C crypto library (aws-lc-sys) left to cross-compile, so clang stays.
+ENV CC_x86_64_unknown_linux_musl=clang
 ENV AR_x86_64_unknown_linux_musl=llvm-ar
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clink-self-contained=yes -Clinker=rust-lld"
 
