@@ -22,8 +22,16 @@ The roles can be, because the existing `iam` controller handles them.
 
 - A hub on the `kro-ack` provider with the ACK `iam` capability and an `IAMRoleSelector` covering the
   namespace named after the cluster (the `multi-acct` chart already provides it).
-- The role the selector points to must be allowed to create IAM roles and attach AWS managed policies
-  (the shipped `cluster-mgmt-iam` policy allows `iam:*` on roles and policies).
+- The role the selector points to must be allowed to create IAM roles and to attach the two AWS
+  managed policies of the chart, `AIDevOpsAgentAccessPolicy` and `AIDevOpsOperatorAppAccessPolicy`.
+  For least privilege, the shipped `cluster-mgmt-iam` policy lets ACK attach only an explicit list
+  of AWS managed policies (`DenyAttachAwsManagedPolicyOutsideAllowlist` in
+  `cluster-providers/common/iam/cluster-mgmt-iam-policy.json`); both policies are on that list. A
+  bring-your-own `iam` role must allow these two attaches.
+- A hub installed before these two policies were on the list keeps the older document until the
+  cluster-mgmt roles are applied again: `task privileged:pre` on the privileged runner under
+  `privilegedSteps: external`, or `task install` otherwise. Until then the attach is refused and
+  the two `Role` resources do not sync.
 - The hub account used by ACK is the one in `multi-acct` (`clusters.<hub>` may pin an account different from the `aws_account_id` annotation). The roles are created in the pinned account while the trust policy names the annotation account: keep them identical.
 - Permission to create the CloudFormation stack in the account and Region of the Agent Space.
 

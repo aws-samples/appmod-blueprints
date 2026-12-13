@@ -43,11 +43,14 @@ CLUSTER_MGMT_IAM = os.path.join(REPO, "cluster-providers", "common", "iam",
 # Repo-relative globs of the dirs whose iam.services.k8s.aws CRs are reconciled under an ACK
 # IAM identity (cluster-mgmt-iam, or the fallback capability role): the kro RGDs, and the
 # ack-pod-identity chart, whose Role template renders identities[*].managedPolicyArns into
-# `policies:`, with the per-environment overlays that feed it.
+# `policies:`, with the per-environment overlays that feed it; and the ops-agent-space chart
+# templates, whose ACK Roles attach the AWS Ops Agent managed policies (its CloudFormation
+# template is not ACK and is left out).
 ACK_RGD_DIRS = ["gitops/addons/charts/kro",
                 "gitops/abstractions/kro",
                 "gitops/addons/charts/ack-pod-identity",
-                "gitops/overlays/environments/*/ack-pod-identities"]
+                "gitops/overlays/environments/*/ack-pod-identities",
+                "gitops/addons/charts/ops-agent-space/templates"]
 ACCT = "111111111111"
 ADMIN_LIKE = ["AdministratorAccess", "PowerUserAccess", "IAMFullAccess"]
 
@@ -169,7 +172,7 @@ def aws_managed(name):
 def test_all_sinks_share_one_allowlist():
     lists = [tuple(allowlist(doc)) for _, doc, _ in SINKS]
     assert len(set(lists)) == 1, "the three ACK IAM identities carry different allowlists"
-    assert len(lists[0]) == 25, f"expected 25 allowlisted policies, got {len(lists[0])}"
+    assert len(lists[0]) == 27, f"expected 27 allowlisted policies, got {len(lists[0])}"
 
 
 def test_allowlist_entries_are_aws_managed_and_non_admin():
