@@ -1,0 +1,192 @@
+---
+inclusion: auto
+---
+
+# ACK and Crossplane: who serves what, and the IAM model
+
+Which controller actually reconciles a managed AWS resource, and how it gets its
+IAM identity. Every statement below carries the file it was read from, because an
+earlier draft of this file stated four of them wrongly. Read it before adding a
+managed AWS resource to a chart or an RGD, and re-read the cited file rather than
+trusting a summary.
+
+## Key facts
+
+### 1. On the EKS hub and spokes, ACK is the managed capability
+
+`gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml` declares
+`kind: Capability` / `name: ack` / `type: ACK`, with
+`roleARN: ${ackCapabilityRole.status.ackResourceMetadata.arn}`. Those controllers
+run in the EKS-managed control plane.
+
+The load-bearing evidence is the combination: **every `ack_*` flag is `false`** in
+`gitops/overlays/environments/control-plane/enabled-addons.yaml` (`ack_iam`,
+`ack_eks`, `ack_ec2`, `ack_ecr`, `ack_s3`, `ack_dynamodb`, `ack_efs`) **while the
+spokes are nonetheless provisioned by ACK**, and `rg-eks.yaml` is built entirely
+from `eks.`, `iam.` and `secretsmanager.services.k8s.aws` kinds. With no
+open-source controller enabled, only the capability can be reconciling them.
+
+- **Do not enable `ack_<service>` to obtain a CRD.** The capability already serves
+  the GA services. Enabling the chart stacks a second, self-managed controller on
+  top of it, and this repo creates no Pod Identity association for those service
+  accounts, so it would hold no AWS identity.
+- `ack_s3: false` is the normal state, not a misconfiguration.
+- **On the EKS clusters there is no ACK controller pod to restart.** This is true
+  of the hub and the spokes only. The `kind-kro-ack` provider does helm-install
+  `ack-{iam,eks,ec2,secretsmanager}-controller` into `ack-system` on its
+  **bootstrap kind cluster** (`cluster-providers/kind-kro-ack/Taskfile.yaml`
+  around line 765), and its own README tells you to
+  `kubectl rollout restart deploy -n ack-system` there. Check which cluster you
+  are on before concluding there is nothing to bounce.
+
+### 2. Crossplane does not enable every provider
+
+`gitops/addons/registry/platform.yaml` (`crossplane-base`) enables **family, iam,
+ec2, eks, rds, dynamodb, amp, grafana, kubernetes**. It does not enable s3.
+`gitops/addons/charts/crossplane-base/values.yaml` says "All providers disabled by
+default", and `platform.yaml` simply never sets `providers.s3` — that absence, not
+the empty default, is what decides it. The template guard is
+`crossplane-base/templates/providers.yaml` (`if .Values.providers.s3.version`).
+
+A `s3.aws.upbound.io` Bucket therefore has no CRD, and that is not a soft
+failure. Argo CD dry-runs every manifest before applying any wave, so a missing
+CRD fails **the whole sync**, earlier waves included — not merely the wave the
+resource sits in. The exception is a resource annotated
+`argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true`. Check the
+enabled provider list before reaching for a Crossplane kind, and prefer ACK for a
+service the capability already serves.
+
+### 3. The capability role is scoped, not empty — fix gaps with an IAMRoleSelector
+
+Two corrections to what this file used to claim. The role is named
+`<cluster-name>-ack-capability-role` (`rg-eks.yaml`, the `ackCapabilityRole`
+node), from `${schema.spec.name}` — the **cluster** name, not the resource prefix.
+And it is **not** empty. On a control-plane fleet member it carries three inline
+policies:
+
+- `AssumeWorkloadRoles` — `sts:AssumeRole` and `sts:TagSession` on
+  `<resourcePrefix>-cluster-mgmt-*`. This is the indirection the model rests on.
+- `ManageIRSARoles` — real IAM write access (`iam:CreateRole`, `iam:PutRolePolicy`,
+  `iam:AttachRolePolicy`, `iam:UpdateAssumeRolePolicy` and more) scoped to
+  `role/<cluster-name>-*`, plus a `DenyAttachAwsManagedPolicyOutsideAllowlist`
+  statement. Note the allowlist is broad and includes `AmazonS3FullAccess`.
+- `SelfManageHub` — `eks:DescribeCluster`, `eks:UpdateClusterConfig` and Pod
+  Identity management on the cluster's own ARN.
+
+So "the capability role can do nothing" is false. What remains true, and is the
+rule to follow, is that it carries **no per-service data-plane permissions**: an
+`IAMRoleSelector` maps a namespace to the `cluster-mgmt-*` role ACK assumes for
+resources in it, and **those** roles carry the service permissions.
+
+A selector matches a namespace **and an API group**, not a namespace alone — see
+`gitops/addons/charts/devlake/templates/iam-role-selectors.yaml` for the hub
+pattern and `gitops/abstractions/kro/kro-clusters/templates/iam-role-selectors.yaml`
+for spokes. Where no selector covers a namespace, ACK falls back to the capability
+role and the create is denied; this repo documents that case as a
+`403 ec2:CreateVpc` on the spoke VPC (`kro-clusters/README.md` around line 102).
+
+**Fix a missing permission with a selector for the namespace, not by granting the
+capability role.** Granting it there defeats the AssumeRole indirection and
+widens a role every cluster shares. Note also that the role is itself a kro/ACK
+managed IAM Role, so an imperative `aws iam put-role-policy` is reconciled away;
+the change belongs in the RGD.
+
+The failure is not always silent: `gitops/addons/configs/argo-cd/values.yaml`
+maps an `ACK.Recoverable` or `ACK.Terminal` condition to Degraded, so a denied
+create usually shows up as a Degraded resource.
+
+This model is specific to the kro/ACK provider. `kind-crossplane` builds its own
+`<cluster>-ACKCapabilityRole` as a Crossplane resource
+(`cluster-providers/kind-crossplane/claims/ack-capability-role.yaml`) and does
+attach service permissions to it directly. Confirm which provider is in play
+before applying this section.
+
+### 4. ACK S3 specifics
+
+Read from the s3-chart 1.3.1 CRD. That is the version of the registry entry which
+is disabled here, so treat it as indicative: the capability runs an AWS-managed
+controller version, and `kubectl explain bucket.spec` on the hub is the
+authoritative check.
+
+`s3.services.k8s.aws/v1alpha1`, kind `Bucket`, `spec` requires only `name`.
+
+- **Region comes from the `services.k8s.aws/region` annotation**, which every ACK
+  resource in this repo sets (`rg-eks.yaml` carries it on each node). There is no
+  `region` field in the spec. `createBucketConfiguration.locationConstraint` only
+  has to agree with that annotation, and **must be omitted for us-east-1**, which
+  S3 rejects as `InvalidLocationConstraint`. Setting locationConstraint and
+  expecting it to place the bucket on its own puts it in the wrong region.
+- **No `forceDestroy`.** The Crossplane provider has one; ACK does not. Emptying a
+  bucket before deletion is a deliberate operator step; `DeleteBucket` fails while
+  any object remains and the Application wedges in Deleting.
+- **`publicAccessBlock` is inline on the Bucket**, where Crossplane needed a
+  separate `BucketPublicAccessBlock` resource.
+- **The flag names differ in case** from Crossplane's: ACK spells them
+  `blockPublicACLs` and `ignorePublicACLs`.
+- Retention is the per-resource `services.k8s.aws/deletion-policy` annotation
+  (`retain` | `delete`). The chart's own default is `delete`; the capability's
+  default is not visible from this repo.
+
+**Before writing a new Bucket, look at
+`gitops/addons/charts/kro/resource-groups/manifests/rg-s3-bucket.yaml`.** That
+RGD (`s3bucket.kro.run`, kind `S3Bucket`) is the established pattern: it creates
+its own `IAMRoleSelector` for `group: s3.services.k8s.aws` pointing at
+`<resourcePrefix>-cluster-mgmt-s3`, then the `Bucket` with the region annotation.
+Reuse it rather than hand-rolling a Bucket plus selector.
+
+### 5. The S3 controller adopts an existing bucket, then strips it
+
+Scoped to S3. The ACK runtime calls ReadOne and moves to update when the resource
+already exists, and the S3 controller's `pkg/resource/bucket/hook.go` then calls
+`DeleteBucketLifecycle`, `DeleteBucketPolicy`, `DeleteBucketTagging`,
+`DeleteBucketCors` and `DeleteBucketEncryption` for every setting the chart
+leaves nil.
+
+Pointing a chart at an existing bucket therefore **removes that bucket's policy,
+lifecycle, tags, CORS and encryption config**, and a re-install that derives the
+same name silently adopts the previous environment's bucket and its data. Set the
+fields you care about, and force `deletion-policy: retain` when a name is supplied
+explicitly.
+
+Do not generalize the "no adoption annotation needed" part to every ACK kind:
+`rg-eks.yaml` records a Capability that went Terminal with "Resource already
+exists" until `services.k8s.aws/adoption-policy: adopt-or-create` was set.
+
+### 6. `kubectl scale` on an addon does not hold, and prune will not clean up after you
+
+`gitops/addons/registry/_defaults.yaml` sets `selfHeal: true`, and Deployments
+render `replicas` from values, so Argo CD sees `replicas: 0` as drift and restores
+it within seconds. Any runbook step that says "scale the Deployment to 0 first" is
+wrong here. The exception is the addons that pin `selfHeal: false` in their own
+registry entry — external-secrets, kubevela and kyverno, per the comment in that
+same file.
+
+That file also sets **`prune: false`** and `preserveResourcesOnDeletion: true`.
+So removing the Application or its enable label does **not** delete the
+Deployments, and `.kiro/steering/cluster-lifecycle.md` states the rule plainly:
+never flip `prune: true` on the cluster appsets to make a delete work. Use a
+one-off `argocd app sync <app> --prune`, which prunes for that operation only
+without changing the policy.
+
+### 7. Sync waves order the apply, not readiness — but health checks do exist
+
+A negative `argocd.argoproj.io/sync-wave` only guarantees the manifest is applied
+earlier, not that the resource is Ready.
+
+It does not follow that an unready managed resource goes unnoticed.
+`gitops/addons/configs/argo-cd/values.yaml` defines `resource.customizations`
+health checks for both `*.services.k8s.aws/*` and `*.aws.upbound.io/*`, which hold
+a resource at Progressing until it is Ready, and upstream Argo CD ships
+equivalent built-ins for both groups. So a resource that never provisions normally
+holds its wave rather than letting the Application go green.
+
+One caveat worth checking on the hub: it runs with `argocd: false` and the managed
+Argo CD capability, so this repo's own config may not reach it; the upstream
+built-ins would still apply. When a managed resource is involved, confirm with
+`kubectl -n <ns> describe <kind>` rather than reading the Application's color.
+
+## Consumer-side copy
+
+The platform-engineering-on-eks repo carries the same rules in
+`.kiro/steering/ack-and-crossplane.md`, because its agents consume this platform
+without editing it. Keep the two in step when the model changes here.
