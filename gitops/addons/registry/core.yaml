@@ -217,6 +217,13 @@ ack_pod_identities:
       # itself is pointed at: external_dns_domain_filters when set (kro clusters set
       # it to their domainName), else ingress_domain_name. Empty = no writes.
       ingressDomainName: '{{default (default "" (index .metadata.annotations "ingress_domain_name")) (index .metadata.annotations "external_dns_domain_filters")}}'
+      clusterArn: '{{default "" (index .metadata.annotations "aws_cluster_arn")}}'
+      # Optional IAM permissions boundary for the roles this chart creates. Written to the
+      # cluster secret when hub.iam.permissionsBoundary is true; absent = no boundary.
+      permissionsBoundaryArn: '{{default "" (index .metadata.annotations "aws_permissions_boundary_arn")}}'
+    podIdentityTrust:
+      # Opt-in: annotate the cluster secret with pod_identity_trust_session_tags=true.
+      sessionTagConditions: '{{default "false" (index .metadata.annotations "pod_identity_trust_session_tags")}}'
     identities:
       # SCOPE BOUNDARY: eso is deliberately NOT managed here -- the EksCluster RGD keeps
       # ownership of external-secrets/external-secrets-sa. This is not just caution, the

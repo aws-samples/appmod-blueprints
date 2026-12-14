@@ -57,9 +57,22 @@ spec:
             "sts:AssumeRole",
             "sts:TagSession"
           ]
+          {{- if eq (toString $.Values.podIdentityTrust.sessionTagConditions) "true" }},
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/eks-cluster-arn": {{ required "aws.clusterArn is required when podIdentityTrust.sessionTagConditions is true" $.Values.aws.clusterArn | quote }},
+              "aws:RequestTag/kubernetes-namespace": {{ $identity.namespace | quote }},
+              "aws:RequestTag/kubernetes-service-account": {{ $identity.serviceAccount | quote }}
+            }
+          }
+          {{- end }}
         }
       ]
     }
+  {{- end }}
+  {{- with $.Values.aws.permissionsBoundaryArn }}
+  # Caps the role's effective permissions whatever policies are attached to it.
+  permissionsBoundary: {{ . | quote }}
   {{- end }}
   {{- if $identity.managedPolicyArns }}
   policies:

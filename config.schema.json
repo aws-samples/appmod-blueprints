@@ -209,6 +209,11 @@
               "default": "",
               "description": "Role for the Crossplane provider-aws-iam/eks pod identities on the hub (trust pods.eks.amazonaws.com). Empty = create <hub>-crossplane-provider. Applies when the pod identity associations are created (fresh hub, or reinstall after destroy); existing associations are not repointed."
             },
+            "permissionsBoundary": {
+              "type": "boolean",
+              "default": false,
+              "description": "Opt-in (kind-kro-ack): create the customer-managed policy <resourcePrefix>-permissions-boundary (cluster-providers/common/iam/permissions-boundary-policy.json) before the hub, and set it as the IAM permissions boundary of the roles the ack-pod-identity chart creates on the hub. false = no boundary, roles unchanged."
+            },
             "clusterMgmtRoleArns": {
               "type": "object",
               "description": "Per-service cluster-mgmt roles assumed by ACK. Each ARN must name <resourcePrefix>-cluster-mgmt-<service> in aws.accountId.",

@@ -41,6 +41,17 @@ policy documents are identical by construction. Keep them that way:
 task test-pod-identity-drift
 ```
 
+## Optional hardening (both off by default)
+
+- `aws.permissionsBoundaryArn`: set as the IAM `permissionsBoundary` of every role the
+  chart creates. The registry entry reads it from the cluster secret annotation
+  `aws_permissions_boundary_arn`, which `kind-kro-ack` writes when
+  `hub.iam.permissionsBoundary` is true (see `docs/install/privileged-steps.md`).
+- `podIdentityTrust.sessionTagConditions`: the Pod Identity trust policy of each role
+  requires the session tags EKS Pod Identity sets (`eks-cluster-arn` from `aws.clusterArn`,
+  `kubernetes-namespace`, `kubernetes-service-account`). IRSA identities are not changed.
+  Annotation: `pod_identity_trust_session_tags`.
+
 ## Adoption (this is what makes migration safe)
 
 Every resource carries `adoption-policy: adopt-or-create` and

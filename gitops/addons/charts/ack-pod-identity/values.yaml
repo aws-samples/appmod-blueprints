@@ -16,6 +16,18 @@ aws:
   # Domain external-dns manages on this cluster (external_dns_domain_filters, else
   # ingress_domain_name). Scopes its Route 53 write permission; empty = no writes.
   ingressDomainName: ''
+  # ARN of the cluster (aws_cluster_arn). Used only by podIdentityTrust.sessionTagConditions.
+  clusterArn: ''
+  # Managed policy set as the IAM permissions boundary of every role this chart creates.
+  # Empty = no boundary (roles unchanged). The policy must exist before the roles sync.
+  permissionsBoundaryArn: ''
+podIdentityTrust:
+  # true = the Pod Identity trust policy of each role requires the session tags EKS Pod
+  # Identity sets (eks-cluster-arn, kubernetes-namespace, kubernetes-service-account), so
+  # the role can be assumed only through an association for this cluster, namespace and
+  # service account. Requires session tags enabled on the association (the default).
+  # IRSA identities (skipPIA) are not affected. false = trust unchanged.
+  sessionTagConditions: false
 crdWait:
   enabled: true
   timeoutSeconds: 600

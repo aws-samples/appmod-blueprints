@@ -99,6 +99,11 @@ vars:
   # space-separated: the external verify only checks that those roles exist.
   BYO_MGMT_SERVICES:
     sh: yq '(.hub.iam.clusterMgmtRoleArns // {}) | to_entries | .[] | select(.value != null and .value != "") | .key' {{.CONFIG_FILE}} | tr '\n' ' '
+  # hub.iam.permissionsBoundary (opt-in, default false): create <prefix>-permissions-boundary
+  # (common/iam/permissions-boundary-policy.json) and set it on the roles the ack-pod-identity
+  # chart creates. "true" or "false".
+  PERMISSIONS_BOUNDARY:
+    sh: yq '.hub.iam.permissionsBoundary // false' {{.CONFIG_FILE}}
   # Uniform start/done timing markers (stdout + /tmp/install-timing.log); never fails.
   MARK: 'sh "{{.ROOT_DIR}}/scripts/install-timing.sh"'
   REQUIRED_CLIS: [kind, kubectl, helm, yq, aws]
@@ -1620,7 +1625,7 @@ tasks:
           --arg cluster_security_group_id "{{.CLUSTER_SG}}" \
           '{id:$id, subnet_ids:$subnet_ids, cluster_security_group_id:$cluster_security_group_id}' | jq -c .)
         SECRET_VALUE=$(jq -n \
-          --arg metadata '{"addonsRepoURL":"{{.REPO_URL}}","addonsRepoRevision":"{{.REPO_REVISION}}","addonsRepoBasepath":"{{.REPO_BASEPATH}}","addons_repo_url":"{{.AGENTIC_REPO_URL}}","addons_repo_revision":"{{.AGENTIC_REPO_REVISION}}","fleetRepoURL":"{{.FLEET_REPO_URL}}","fleetRepoRevision":"{{.FLEET_REPO_REVISION}}","fleetRepoBasepath":"{{.FLEET_REPO_BASEPATH}}","aws_region":"{{.AWS_REGION}}","aws_account_id":"{{.AWS_ACCOUNT_ID}}","aws_cluster_name":"{{.HUB_CLUSTER_NAME}}","aws_cluster_arn":"{{.CLUSTER_ARN}}","aws_vpc_id":"{{.VPC_ID}}","aws_private_subnet_ids":"{{.PRIVATE_SUBNET_IDS}}","aws_cluster_security_group_id":"{{.CLUSTER_SG}}","alb_controller_mode":"oss","ingress_domain_name":"'"$RUNTIME_DOMAIN"'","ingress_name":"{{.HUB_CLUSTER_NAME}}-platform","ingress_security_groups":"{{.INGRESS_SECURITY_GROUPS}}","resource_prefix":"{{.RESOURCE_PREFIX}}","enable_general_purpose_nodepool":"'"$HUB_ENABLE_GP"'","fallback_nodepool_instance_size_floor":"'"$HUB_GP_FLOOR"'","insecure":"{{.INSECURE}}","certificate_arn":"{{.INGRESS_CERT_ARN}}","admin_role_name":"{{.ADMIN_ROLE_NAME}}","gitlab_domain_name":"'"$GIT_DOMAIN"'","git_token":"{{.USER_PASSWORD}}","aws_argocd_url":"'"$ARGOCD_FINAL"'"}' \
+          --arg metadata '{"addonsRepoURL":"{{.REPO_URL}}","addonsRepoRevision":"{{.REPO_REVISION}}","addonsRepoBasepath":"{{.REPO_BASEPATH}}","addons_repo_url":"{{.AGENTIC_REPO_URL}}","addons_repo_revision":"{{.AGENTIC_REPO_REVISION}}","fleetRepoURL":"{{.FLEET_REPO_URL}}","fleetRepoRevision":"{{.FLEET_REPO_REVISION}}","fleetRepoBasepath":"{{.FLEET_REPO_BASEPATH}}","aws_region":"{{.AWS_REGION}}","aws_account_id":"{{.AWS_ACCOUNT_ID}}","aws_cluster_name":"{{.HUB_CLUSTER_NAME}}","aws_cluster_arn":"{{.CLUSTER_ARN}}","aws_vpc_id":"{{.VPC_ID}}","aws_private_subnet_ids":"{{.PRIVATE_SUBNET_IDS}}","aws_cluster_security_group_id":"{{.CLUSTER_SG}}","alb_controller_mode":"oss","ingress_domain_name":"'"$RUNTIME_DOMAIN"'","ingress_name":"{{.HUB_CLUSTER_NAME}}-platform","ingress_security_groups":"{{.INGRESS_SECURITY_GROUPS}}","resource_prefix":"{{.RESOURCE_PREFIX}}","enable_general_purpose_nodepool":"'"$HUB_ENABLE_GP"'","fallback_nodepool_instance_size_floor":"'"$HUB_GP_FLOOR"'","insecure":"{{.INSECURE}}","certificate_arn":"{{.INGRESS_CERT_ARN}}","admin_role_name":"{{.ADMIN_ROLE_NAME}}","aws_permissions_boundary_arn":"{{if eq .PERMISSIONS_BOUNDARY "true"}}arn:aws:iam::{{.AWS_ACCOUNT_ID}}:policy/{{.RESOURCE_PREFIX}}-permissions-boundary{{end}}","gitlab_domain_name":"'"$GIT_DOMAIN"'","git_token":"{{.USER_PASSWORD}}","aws_argocd_url":"'"$ARGOCD_FINAL"'"}' \
           --arg config '{"tlsClientConfig":{"insecure":false}}' \
           --arg server '{{.CLUSTER_ARN}}' \
           --arg addons '{"provider":"kro-ack"}' \
@@ -4621,6 +4626,7 @@ tasks:
         RESOURCE_PREFIX='{{.RESOURCE_PREFIX}}' BYO_SERVICES='{{.BYO_MGMT_SERVICES}}' SCOPED_ROLES="$SCOPED" \
           sh '{{.ROOT_DIR}}/cluster-providers/common/scripts/mgmt-roles-verify.sh' \
           "$@" '{{.RESOURCE_PREFIX}}-model-prestage-role' '{{.RESOURCE_PREFIX}}-ray-worker-role'
+      - task: hub:permissions-boundary:verify
 
   # After task destroy: the roles privileged:pre created (with their scoped policies) and the
   # capability-log deliveries privileged:post created (task destroy's own deletes of these
@@ -4646,6 +4652,10 @@ tasks:
           HUB_CLUSTER='{{.HUB_CLUSTER_NAME}}' AWS_REGION='{{.AWS_REGION}}' \
             SCOPED_POLICY_ACCOUNT='{{.AWS_ACCOUNT_ID}}' RESOURCE_PREFIX='{{.RESOURCE_PREFIX}}' \
             sh '{{.ROOT_DIR}}/cluster-providers/common/scripts/iam-role-delete.sh' "$@" || RC=1
+          # After the roles: a boundary still set on a role cannot be deleted (DeleteConflict).
+          if [ "{{.PERMISSIONS_BOUNDARY}}" = true ]; then
+            sh "{{.IAM_POLICY_DIR}}/permissions-boundary.sh" delete "{{.AWS_ACCOUNT_ID}}" "{{.RESOURCE_PREFIX}}" || RC=1
+          fi
         else
           echo "✗ cannot read hub.iam.* from {{.CONFIG_FILE}}: no IAM role deleted (a bring-your-own role could not be told apart)" >&2
           RC=1
@@ -4666,6 +4676,25 @@ tasks:
         sh: yq '.privilegedSteps // "inline"' {{.CONFIG_FILE}}
     cmds:
       - task: 'hub:create-mgmt-roles:{{if eq .MGMT_ROLES_MODE "external"}}verify{{else}}apply{{end}}'
+      - task: 'hub:permissions-boundary{{if eq .MGMT_ROLES_MODE "external"}}:verify{{end}}'
+
+  # Opt-in (hub.iam.permissionsBoundary): the platform permissions boundary, created before
+  # any controller creates a role. Its ARN goes to the hub cluster secret as
+  # aws_permissions_boundary_arn (hub:seed), which the ack-pod-identity chart sets as the
+  # permissionsBoundary of its roles. Off: nothing is created or checked.
+  hub:permissions-boundary:
+    desc: Create or update the platform IAM permissions boundary policy (hub.iam.permissionsBoundary)
+    status:
+      - '[ "{{.PERMISSIONS_BOUNDARY}}" != true ]'
+    cmds:
+      - sh "{{.IAM_POLICY_DIR}}/permissions-boundary.sh" ensure "{{.AWS_ACCOUNT_ID}}" "{{.RESOURCE_PREFIX}}" "{{.IAM_POLICY_DIR}}/permissions-boundary-policy.json"
+
+  hub:permissions-boundary:verify:
+    desc: Read-only check of the platform IAM permissions boundary policy (hub.iam.permissionsBoundary)
+    status:
+      - '[ "{{.PERMISSIONS_BOUNDARY}}" != true ]'
+    cmds:
+      - sh "{{.IAM_POLICY_DIR}}/permissions-boundary.sh" verify "{{.AWS_ACCOUNT_ID}}" "{{.RESOURCE_PREFIX}}" "{{.IAM_POLICY_DIR}}/permissions-boundary-policy.json"
 
   hub:create-mgmt-roles:verify:
     desc: Read-only check that the cluster-mgmt IAM roles exist with their policies (no IAM write)

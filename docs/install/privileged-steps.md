@@ -68,6 +68,15 @@ The runner's role must allow, on the role names above (`<prefix>-cluster-mgmt-*`
   delivery actions. It needs `python3` with `boto3`. Bring-your-own roles (`hub.iam.*`,
   `kind-kro-ack`) are not deleted.
 
+- `hub.iam.permissionsBoundary: true` (`kind-kro-ack`, opt-in): `privileged:pre` also
+  creates or updates the policy `<prefix>-permissions-boundary`, and `privileged:destroy`
+  deletes it after the roles. On `arn:aws:iam::<account>:policy/<prefix>-permissions-boundary`
+  the runner needs `iam:GetPolicy`, `iam:GetPolicyVersion`, `iam:ListPolicyVersions`,
+  `iam:CreatePolicy`, `iam:CreatePolicyVersion`, `iam:DeletePolicyVersion` and
+  `iam:DeletePolicy`. Unlike the scoped policies, a changed document becomes a new default
+  version of the same policy (`iam:CreatePolicyVersion`), because roles reference the
+  boundary by ARN. See [Permissions boundary](#permissions-boundary-opt-in).
+
 A runner role scoped to `<prefix>-cluster-mgmt-*` only is not enough since the
 crossplane-provider and Ray roles moved to `privileged:pre`.
 
@@ -103,3 +112,28 @@ above from the host. The host still needs:
 Not covered: `spokes:seed-provider-identity` (both providers), a manual task, still creates
 its roles from wherever it runs. The Ray roles are created and verified in external mode
 even when the install does not use Ray.
+
+## Permissions boundary (opt-in)
+
+`hub.iam.permissionsBoundary: true` (`kind-kro-ack`, default `false`) creates the
+customer-managed policy `<prefix>-permissions-boundary` from
+`cluster-providers/common/iam/permissions-boundary-policy.json` before the hub, and writes
+its ARN to the hub configuration as `aws_permissions_boundary_arn`. The `ack-pod-identity`
+chart then sets it as the `permissionsBoundary` of every role it creates on the hub. A
+permissions boundary caps the effective permissions of a role, whatever policies, inline or
+managed, are attached to it. This boundary allows every action except IAM changes and
+Organizations or account administration; IAM reads and `iam:CreateServiceLinkedRole` stay
+allowed. With `false`, nothing is created and the roles are unchanged.
+
+In external mode the install host checks the policy read-only (`iam:GetPolicy`,
+`iam:GetPolicyVersion`, in `ReadOnlyAccess`); the ACK IAM identity sets the boundary on the
+roles (`iam:PutRolePermissionsBoundary`, already allowed by
+`<prefix>-cluster-mgmt-iam-scoped`).
+
+The same chart can also restrict the Pod Identity trust policy of its roles to the session
+tags EKS Pod Identity adds (`eks-cluster-arn`, `kubernetes-namespace`,
+`kubernetes-service-account`), so a role is assumable only through an association for its
+own cluster, namespace and service account. It is off by default; set the cluster secret
+annotation `pod_identity_trust_session_tags: "true"` to turn it on. It needs session tags
+enabled on the association (the default). See
+[Grant Pods access to AWS resources based on tags](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-abac.html).

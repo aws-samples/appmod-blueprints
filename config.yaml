@@ -70,6 +70,8 @@ hub:
   #   clusterMgmtRoleArns:                   # per service; the name MUST be <resourcePrefix>-cluster-mgmt-<service>
   #     iam: "arn:aws:iam::<account-id>:role/<prefix>-cluster-mgmt-iam"
   #     # ec2, eks, ecr, s3, dynamodb, secretsmanager, rds work the same way
+  #   permissionsBoundary: false             # true = create <prefix>-permissions-boundary and set it on the
+  #                                          # roles the ack-pod-identity chart creates (docs/install/privileged-steps.md)
 
 # AWS configuration
 aws:
