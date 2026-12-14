@@ -26,32 +26,41 @@ spec:
   generators:
     - matrix:
         generators:
-          - clusters:
-              selector:
-                matchLabels:
-                  fleet_member: control-plane
-          - git:
-              # Read per-cluster trigger JSONs from the overlay (fleet-config) where
-              # `task spokes:enable-kro` and users declare clusters. One JSON file per
-              # cluster keeps a separate clusters-kro Application per cluster. Falls
-              # back to the base fleet repo when no overlay is wired. Mirrors the
-              # overlay/base fallback used by the value sources below.
-              repoURL: '{{ or (index .metadata.annotations "overlay_repo_url") .metadata.annotations.fleetRepoURL }}'
-              revision: '{{ or (index .metadata.annotations "overlay_repo_revision") .metadata.annotations.fleetRepoRevision }}'
-              files:
-              # Multi-hub scoping (OPT-IN). When the hub cluster-secret carries
-              # fleet_scope_by_prefix: "true", its existing resource_prefix annotation is
-              # inserted as a sub-directory segment, so this hub globs
-              # clusters/<resource_prefix>/*.json and provisions only its own spokes.
-              # Several control-plane hubs can then share ONE fleet repo on ONE branch
-              # without the clusters(control-plane) x git(*.json) matrix making every hub
-              # provision every spoke. Default (annotation absent or not "true"): the path
-              # is clusters/*.json, byte-identical to the single-hub / workshop layout that
-              # `task spokes:enable-kro` and the Backstage EKS template write. Both
-              # annotations are read via `index` (absent -> "", no missingkey=error); the
-              # template adds the trailing slash. The segment sits AFTER clusters/, so the
-              # tenant stays at splitList index 4 in the valueFiles below.
-                - path: '{{ or (index .metadata.annotations "overlay_repo_basepath") .metadata.annotations.fleetRepoBasepath }}fleet/spoke-values/tenants/*/kro-clusters/clusters/{{ if eq (index .metadata.annotations "fleet_scope_by_prefix") "true" }}{{ with (index .metadata.annotations "resource_prefix") }}{{ . }}/{{ end }}{{ end }}*.json'
+          - matrix:
+              generators:
+                - clusters:
+                    selector:
+                      matchLabels:
+                        fleet_member: control-plane
+                - git:
+                    # Read per-cluster trigger JSONs from the overlay (fleet-config) where
+                    # `task spokes:enable-kro` and users declare clusters. One JSON file per
+                    # cluster keeps a separate clusters-kro Application per cluster. Falls
+                    # back to the base fleet repo when no overlay is wired. Mirrors the
+                    # overlay/base fallback used by the value sources below.
+                    repoURL: '{{ or (index .metadata.annotations "overlay_repo_url") .metadata.annotations.fleetRepoURL }}'
+                    revision: '{{ or (index .metadata.annotations "overlay_repo_revision") .metadata.annotations.fleetRepoRevision }}'
+                    files:
+                    # Multi-hub scoping (OPT-IN). When the hub cluster-secret carries
+                    # fleet_scope_by_prefix: "true", its existing resource_prefix annotation is
+                    # inserted as a sub-directory segment, so this hub globs
+                    # clusters/<resource_prefix>/*.json and provisions only its own spokes.
+                    # Several control-plane hubs can then share ONE fleet repo on ONE branch
+                    # without the clusters(control-plane) x git(*.json) matrix making every hub
+                    # provision every spoke. Default (annotation absent or not "true"): the path
+                    # is clusters/*.json, byte-identical to the single-hub / workshop layout that
+                    # `task spokes:enable-kro` and the Backstage EKS template write. Both
+                    # annotations are read via `index` (absent -> "", no missingkey=error); the
+                    # template adds the trailing slash. The segment sits AFTER clusters/, so the
+                    # tenant stays at splitList index 4 in the valueFiles below.
+                      - path: '{{ or (index .metadata.annotations "overlay_repo_basepath") .metadata.annotations.fleetRepoBasepath }}fleet/spoke-values/tenants/*/kro-clusters/clusters/{{ if eq (index .metadata.annotations "fleet_scope_by_prefix") "true" }}{{ with (index .metadata.annotations "resource_prefix") }}{{ . }}/{{ end }}{{ end }}*.json'
+          # Spoke selection (opt-in, kind-kro-ack): config `fleetSpokes: [a, b]` makes
+          # hub:seed write fleet_spokes="a,b" on the hub cluster-secret, and only those
+          # spokes pass this filter. Absent or empty -> every spoke passes, as before.
+          # An empty list here yields no parameters, so the matrix yields nothing for that
+          # spoke (ArgoCD list generator elementsYaml, consumed after the inner matrix).
+          - list:
+              elementsYaml: '{{ $s := index .metadata.annotations "fleet_spokes" }}{{ if or (not $s) (has .clusterName (splitList "," $s)) }}[{}]{{ else }}[]{{ end }}'
   template:
     metadata:
       name: 'clusters-kro-{{ .clusterName }}'
