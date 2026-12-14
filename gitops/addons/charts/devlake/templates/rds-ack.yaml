@@ -14,3 +14,21 @@ spec:
   privateSubnetIds: {{ splitList "," .Values.rds.privateSubnetIds | toJson }}
   vpcId: {{ .Values.rds.vpcId }}
   createService: true
+  # Platform-wide AWS tags (SpringClean auto-delete=no, cost, compliance) forwarded
+  # to the RelationalDatabase RGD so the DB cluster/instance/subnet group/SG carry
+  # them. `platformTags` is the compact-JSON string from the cluster-secret
+  # `platform_tags` annotation (see devlake valuesObject in registry/platform.yaml);
+  # parsed here with fromJson, same idiom as kro-clusters/templates/clusters.yaml.
+  # Empty/absent -> awsTags: {} -> the RGD leaves only its built-in Name tags.
+  {{- $awsTags := dict }}
+  {{- with .Values.platformTags }}
+  {{-   $awsTags = (. | fromJson) }}
+  {{- end }}
+  {{- if $awsTags }}
+  awsTags:
+    {{- range $k, $v := $awsTags }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+  {{- else }}
+  awsTags: {}
+  {{- end }}

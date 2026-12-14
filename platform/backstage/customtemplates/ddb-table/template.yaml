@@ -67,6 +67,9 @@ spec:
           accountId: ${{ parameters.accountId | default(steps['fetchSystem'].output.entity.spec.aws_account_id) }}
           attributeName: ${{ parameters.attributeName }}
           attributeType: ${{ parameters.attributeType }}
+          # Platform AWS tags (compact JSON) from system-info, stamped on the table
+          # via the DynamoDBTable RGD awsTags (SpringClean auto-delete=no). "{}" if unset.
+          awsTags: ${{ steps['fetchSystem'].output.entity.spec.platform_tags or '{}' }}
           repoUrl: ${{ steps['fetchSystem'].output.entity.spec.gitlab_hostname }}/${{ steps['fetchSystem'].output.entity.spec.gituser }}
     - id: publish
       name: Publishing to GitLab repository
