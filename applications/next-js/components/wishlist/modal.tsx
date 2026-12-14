@@ -4,7 +4,7 @@ import { Dialog, Transition } from '@headlessui/react';
 import { BookmarkIcon } from '@heroicons/react/24/outline';
 import Price from 'components/price';
 import { DEFAULT_OPTION } from 'lib/constants';
-import type {Wishlist} from 'lib/dynamo/types';
+import type { Wishlist } from 'lib/dynamo/types';
 import { createUrl } from 'lib/utils';
 import Image from 'next/image';
 import Link from 'next/link';
