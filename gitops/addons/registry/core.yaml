@@ -14,6 +14,29 @@ default-storage-class:
     argocd.argoproj.io/sync-wave: '-1'
   goTemplateOptions:
     - "missingkey=zero"
+  valuesObject:
+    # Forward the cluster-secret `platform_tags` annotation (compact JSON, default
+    # "{}") to the chart so every dynamically-provisioned EBS volume gets a
+    # tagSpecification_N entry (SpringClean auto-delete=no, cost, compliance). Same
+    # pattern as backstage/devlake in registry/platform.yaml. The matching custom-tag
+    # IAM policy on the cluster role (eks/rg-eks.yaml clusterRole.inlinePolicies) is
+    # what makes CreateVolume accept the custom key.
+    #
+    # PROVIDER SCOPE: this addon is selected on any cluster (enable_default_storage_class),
+    # but the custom-tag IAM relaxation lives ONLY in the kro/ACK path (eks/rg-eks.yaml
+    # clusterRole.inlinePolicies). The crossplane/terraform/byoc Auto Mode cluster role
+    # attaches the managed AmazonEKSBlockStoragePolicy with no such relaxation, so a
+    # non-empty platform_tags there would make CreateVolume fail with UnauthorizedOperation
+    # and break PVC provisioning. The platform_tags annotation ORIGINATES on the hub from
+    # cluster-providers/kind-kro-ack (hub:seed writes config.local.yaml's platformTags into
+    # the <hub>/config Secrets Manager metadata, expanded by ESO into the hub cluster-secret
+    # annotation); clusters-kro.yaml and bootstrap/fleet-secrets.yaml only READ it and
+    # forward it to spokes. Since a spoke of a kro/ACK hub may now carry the annotation
+    # regardless of its own provider, the value below is GATED on the provider label so EBS
+    # tagging happens ONLY on kro/ACK clusters that have the relaxation; every other cluster
+    # renders "{}" and emits no tagSpecification, so its StorageClass is untouched. (The hub
+    # and kro spokes carry provider=kro-ack; crossplane/terraform clusters do not.)
+    platformTags: '{{if eq (index .metadata.labels "provider") "kro-ack"}}{{default "{}" (index .metadata.annotations "platform_tags")}}{{else}}{}{{end}}'
   selector:
     matchExpressions:
       - key: enable_default_storage_class

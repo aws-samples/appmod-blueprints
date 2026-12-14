@@ -322,6 +322,56 @@ spec:
             - arn:aws:iam::aws:policy/AmazonEKSBlockStoragePolicy
             - arn:aws:iam::aws:policy/AmazonEKSLoadBalancingPolicy
             - arn:aws:iam::aws:policy/AmazonEKSNetworkingPolicy
+          # Custom-tag relaxation for EKS Auto Mode. The managed AmazonEKSBlockStorage
+          # policy allows CreateVolume only when ALL tag keys fall in its allowlist
+          # (ForAllValues:StringLike aws:TagKeys = eks:* / kubernetes.io/* / Name / ...),
+          # so a custom key such as auto-delete is DENIED (UnauthorizedOperation) and
+          # PVC provisioning breaks. This inline policy re-allows CreateVolume/
+          # CreateSnapshot with the SAME cluster scope (aws:RequestTag/eks:eks-cluster-name
+          # == this cluster's name, which EKS Auto Mode always stamps) but WITHOUT an
+          # aws:TagKeys restriction, so the StorageClass tagSpecification_N keys are
+          # accepted. The second statement allows adding/removing tags on volumes/
+          # snapshots already owned by this cluster (day-2 changes, SpringClean toggling
+          # auto-delete). It is created by ACK as part of this Role, BEFORE the EKS
+          # Cluster (ekscluster.spec.roleARN references clusterRole.status...arn, so kro
+          # orders the role first) and therefore long before any PVC can provision a
+          # volume. Fully generic: no account/region/prefix literal — the only variables
+          # are schema.spec.name (cluster name) and schema.spec.aws_partition (interpolated
+          # exactly as the oidcProvider adoption-fields ARN below). The custom tag KEYS
+          # do not appear here; they ride on the resource via the cluster-name condition.
+          # Source: EKS Auto Mode cluster IAM role — Custom AWS tags for EKS Auto
+          # resources (docs.aws.amazon.com/eks/latest/userguide/auto-cluster-iam-role.html).
+          inlinePolicies:
+            AutoModeCustomTags: |
+              {
+                "Version": "2012-10-17",
+                "Statement": [
+                  {
+                    "Sid": "AutoModeCreateVolumeCustomTags",
+                    "Effect": "Allow",
+                    "Action": ["ec2:CreateVolume", "ec2:CreateSnapshot"],
+                    "Resource": [
+                      "arn:${schema.spec.aws_partition}:ec2:*:*:volume/*",
+                      "arn:${schema.spec.aws_partition}:ec2:*:*:snapshot/*"
+                    ],
+                    "Condition": {
+                      "StringEquals": {"aws:RequestTag/eks:eks-cluster-name": "${schema.spec.name}"}
+                    }
+                  },
+                  {
+                    "Sid": "AutoModeModifyVolumeCustomTags",
+                    "Effect": "Allow",
+                    "Action": ["ec2:CreateTags", "ec2:DeleteTags"],
+                    "Resource": [
+                      "arn:${schema.spec.aws_partition}:ec2:*:*:volume/*",
+                      "arn:${schema.spec.aws_partition}:ec2:*:*:snapshot/*"
+                    ],
+                    "Condition": {
+                      "StringEquals": {"aws:ResourceTag/eks:eks-cluster-name": "${schema.spec.name}"}
+                    }
+                  }
+                ]
+              }
           assumeRolePolicyDocument: |
             {
               "Version": "2012-10-17",
