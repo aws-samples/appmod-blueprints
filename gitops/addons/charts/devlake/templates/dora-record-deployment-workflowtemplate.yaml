@@ -187,8 +187,9 @@ spec:
 
           # 5. The record. The id is unique per Rollout object (uid), rollout (revision) and
           #    outcome, so a redelivered message updates the same row and a rollback adds one.
-          #    A rollback's record carries the older commit it brings back, so DevLake counts
-          #    that commit as deployed again (deployment frequency, and lead time from it).
+          #    A rollback's record carries the older commit it brings back, so it counts as
+          #    another deployment (deployment frequency; DORA would call it rework). It doesn't
+          #    start a new lead time: DevLake measures to a change's first production deployment.
           #    created/started/finished are all the event's time on purpose: a Rollout does not
           #    expose when its ReplicaSet was created, so there is no deployment duration.
           #    DevLake's DORA metrics read the finished date only.
