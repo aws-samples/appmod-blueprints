@@ -100,9 +100,16 @@ widens a role every cluster shares. Note also that the role is itself a kro/ACK
 managed IAM Role, so an imperative `aws iam put-role-policy` is reconciled away;
 the change belongs in the RGD.
 
-The failure is not always silent: `gitops/addons/configs/argo-cd/values.yaml`
-maps an `ACK.Recoverable` or `ACK.Terminal` condition to Degraded, so a denied
-create usually shows up as a Degraded resource.
+How a denied create looks in Argo CD depends on which health check reaches the
+hub (see section 7). The upstream Argo CD built-in for ACK
+(`resource_customizations/_.services.k8s.aws/_/health.lua`, shipped only since
+Argo CD v3.6.0) marks **only `ACK.Terminal`** Degraded. `Ready=False` and every
+other condition stay **Progressing**, and ACK classifies an AWS `AccessDenied` as
+recoverable, so under the built-in a denied create shows as **Progressing**, not
+Degraded. This repo's `gitops/addons/configs/argo-cd/values.yaml` would mark
+`ACK.Recoverable` Degraded too, but that config may not reach the hub. Either
+way, confirm with `kubectl -n <ns> describe <kind>` and read the
+`ACK.Recoverable` condition message.
 
 This model is specific to the kro/ACK provider. `kind-crossplane` builds its own
 `<cluster>-ACKCapabilityRole` as a Crossplane resource
@@ -146,17 +153,31 @@ Reuse it rather than hand-rolling a Bucket plus selector.
 
 ### 5. The S3 controller adopts an existing bucket, then strips it
 
-Scoped to S3. The ACK runtime calls ReadOne and moves to update when the resource
-already exists, and the S3 controller's `pkg/resource/bucket/hook.go` then calls
-`DeleteBucketLifecycle`, `DeleteBucketPolicy`, `DeleteBucketTagging`,
-`DeleteBucketCors` and `DeleteBucketEncryption` for every setting the chart
-leaves nil.
+Scoped to S3, and read from the upstream s3-controller `main` branch, not from
+the controller version the capability runs. The ACK runtime calls ReadOne and
+moves to update when the resource already exists. The S3 controller's
+`pkg/resource/bucket/hook.go` then resets, for every setting the chart leaves
+nil, the bucket's live config to the empty default (`customPreCompare`) and
+applies that. Among the calls it makes are `DeleteBucketLifecycle`,
+`DeleteBucketPolicy`, `DeleteBucketTagging`, `DeleteBucketCors`,
+`DeleteBucketEncryption`, `DeletePublicAccessBlock`,
+`DeleteBucketOwnershipControls`, `DeleteBucketReplication` and
+`DeleteBucketWebsite`. Notification, analytics, metrics, inventory,
+intelligent-tiering, logging, request-payment, accelerate and versioning config
+are reset to their defaults the same way. The list is not exhaustive: treat any
+Bucket spec field you leave unset as "make it empty on the live bucket".
 
 Pointing a chart at an existing bucket therefore **removes that bucket's policy,
-lifecycle, tags, CORS and encryption config**, and a re-install that derives the
-same name silently adopts the previous environment's bucket and its data. Set the
-fields you care about, and force `deletion-policy: retain` when a name is supplied
-explicitly.
+lifecycle, tags, CORS, encryption, public access block, ownership controls,
+replication and website config, among others**, and a re-install that derives
+the same name silently adopts the previous environment's bucket and its data.
+Set the fields you care about, and force `deletion-policy: retain` when a name is
+supplied explicitly.
+
+**Set `publicAccessBlock` explicitly on any adopted bucket, with the flags you
+want `true`.** A `publicAccessBlock` whose four flags are all `false` matches the
+controller's default and is itself treated as "delete the block", the same as
+leaving it unset.
 
 Do not generalize the "no adoption annotation needed" part to every ACK kind:
 `rg-eks.yaml` records a Capability that went Terminal with "Resource already
@@ -170,9 +191,8 @@ it within seconds. Any runbook step that says "scale the Deployment to 0 first" 
 wrong here. The one exception is kyverno, which pins `selfHeal: false` in its own
 entry (`gitops/addons/registry/security.yaml`). external-secrets
 (`gitops/addons/registry/core.yaml`) and kubevela
-(`gitops/addons/registry/platform.yaml`) set `selfHeal: true` explicitly. Do not
-trust the example list in the `_defaults.yaml` comment, which is out of date on
-those two.
+(`gitops/addons/registry/platform.yaml`) set `selfHeal: true` explicitly, and the
+comment in `_defaults.yaml` names only kyverno.
 
 That file also sets `syncPolicyAppSet.preserveResourcesOnDeletion: true`, so
 removing the Application or its enable label does **not** delete the
@@ -190,14 +210,22 @@ earlier, not that the resource is Ready.
 It does not follow that an unready managed resource goes unnoticed.
 `gitops/addons/configs/argo-cd/values.yaml` defines `resource.customizations`
 health checks for both `*.services.k8s.aws/*` and `*.aws.upbound.io/*`, which hold
-a resource at Progressing until it is Ready, and upstream Argo CD ships
-equivalent built-ins for both groups. So a resource that never provisions normally
-holds its wave rather than letting the Application go green.
+a resource at Progressing until it is Ready and mark `ACK.Recoverable`,
+`ACK.Terminal` and any `Unknown` condition Degraded. So a resource that never
+provisions normally holds its wave rather than letting the Application go green.
 
 One caveat worth checking on the hub: it runs with `argocd: false` and the managed
-Argo CD capability, so this repo's own config may not reach it; the upstream
-built-ins would still apply. When a managed resource is involved, confirm with
-`kubectl -n <ns> describe <kind>` rather than reading the Application's color.
+Argo CD capability, so this repo's own config may not reach it. What applies then
+is upstream Argo CD's built-in health checks, which are not equivalent to this
+repo's. The built-in for ACK (`resource_customizations/_.services.k8s.aws`) exists
+only since Argo CD v3.6.0 and marks only `ACK.Terminal` Degraded; a recoverable
+error such as `AccessDenied` stays Progressing. The hub's Argo CD version is not
+visible from this repo. Under the built-in a stuck resource still does not go
+green (Progressing holds the wave), but it may never turn Degraded. On an Argo CD
+older than v3.6.0 with no custom check, ACK resources get no health assessment at
+all and do not hold the wave. When a managed resource is
+involved, confirm with `kubectl -n <ns> describe <kind>` rather than reading the
+Application's color.
 
 ## Consumer-side copy
 
