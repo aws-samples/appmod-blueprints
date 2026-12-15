@@ -281,12 +281,31 @@ spec:
           template:
             # From the devlake chart: may only create Workflows in this namespace.
             serviceAccountName: dora-deployment-sensor
+            # The AMP scraper's kubernetes-pods job: argo_events_action_retries_failed_total
+            # (a record lost after the trigger's retries) is alerted on in observability-aws.
+            metadata:
+              annotations:
+                prometheus.io/scrape: "true"
+                prometheus.io/port: "7777"
+                prometheus.io/path: /metrics
           dependencies:
             - name: rollout
               eventSourceName: ${eventsource.metadata.name}
               eventName: rollout
           triggers:
-            - template:
+            # The EventSource has deleted the SQS message and the bus acks it whatever the
+            # trigger does, so a failed submit is retried here or the record is lost.
+            # atLeastOnce makes the trigger blocking: without it (Argo Events v1.9) the trigger
+            # runs in the background and retryStrategy never sees its error. A retry after a
+            # submit that did succeed adds a second Workflow, which writes the same record id.
+            # About 2.5 minutes of retries; then action_retries_failed_total counts the loss.
+            - atLeastOnce: true
+              retryStrategy:
+                steps: 6
+                duration: 5s
+                factor: 2
+                jitter: 0.1
+              template:
                 name: record-deployment
                 conditions: rollout
                 argoWorkflow:

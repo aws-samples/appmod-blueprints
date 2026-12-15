@@ -204,6 +204,49 @@ def test_resource_graph_has_no_cycle_and_the_queue_waits_for_the_consumer_role(r
         visit(n)
 
 
+def test_sensor_retries_a_failed_submit_and_exposes_the_loss(res):
+    spec = res["sensor"]["spec"]
+    (trig,) = spec["triggers"]
+    # Argo Events v1.9: without atLeastOnce the trigger runs in the background, so
+    # retryStrategy never sees its error and nothing is retried.
+    assert trig["atLeastOnce"] is True
+    rs = trig["retryStrategy"]
+    assert rs["steps"] > 1 and rs["duration"] and float(rs["factor"]) > 1
+    # Scraped by AMP's kubernetes-pods job (argo_events_action_retries_failed_total).
+    ann = spec["template"]["metadata"]["annotations"]
+    assert ann == {"prometheus.io/scrape": "true", "prometheus.io/port": "7777", "prometheus.io/path": "/metrics"}
+
+
+OBS = os.path.join(REPO, "gitops", "addons", "charts", "observability-aws")
+AMP_INCIDENT = os.path.join(REPO, "gitops", "addons", "charts", "kro", "resource-groups", "manifests",
+                            "amp-incident", "ampincident-rgd.yaml")
+
+
+def _dora_alert(*sets):
+    out = subprocess.run(["helm", "template", "t", OBS, "--show-only", "templates/amp-alerting-rules.yaml",
+                          "--set", ",".join(("resourcePrefix=peeks", "aws.region=us-west-2") + sets)],
+                         capture_output=True, text=True, check=True).stdout
+    groups = yaml.safe_load(yaml.safe_load(out)["spec"]["forProvider"]["data"])["groups"]
+    return [r for g in groups for r in g["rules"] if r["alert"] == "DoraDeploymentNotRecorded"]
+
+
+@needs_helm
+def test_lost_record_alert_matches_the_sensors_and_is_not_routed_to_the_agent(res):
+    (rule,) = _dora_alert()
+    assert "argo_events_action_retries_failed_total" in rule["expr"]
+    sensor_re = re.search(r'sensor_name=~"([^"]+)"', rule["expr"]).group(1)
+    sensor = res["sensor"]["metadata"]["name"].replace("${schema.spec.clusterName}", "peeks-spoke-dev")
+    assert re.fullmatch(sensor_re, sensor)
+    # The AMP AlertManager routes only warning|critical to the AIOps agent.
+    route = re.search(r'severity=~"([^"]+)"', open(AMP_INCIDENT).read()).group(1)
+    assert not re.fullmatch(route, rule["labels"]["severity"])
+
+
+@needs_helm
+def test_lost_record_alert_can_be_turned_off():
+    assert _dora_alert("amp.alerting.doraDeployment.enabled=false") == []
+
+
 def test_every_resource_is_labeled_part_of_devlake(res):
     assert all(t["metadata"]["labels"]["app.kubernetes.io/part-of"] == "devlake" for t in res.values())
 
