@@ -9,10 +9,38 @@
 # docker.io: same content, served by AWS, so anonymous pulls are not subject to
 # Docker Hub's anonymous pull limit. The @sha256 pin is what makes the base
 # reproducible.
-FROM public.ecr.aws/docker/library/node:18-bookworm-slim@sha256:f9ab18e354e6855ae56ef2b290dd225c1e51a564f87584b9bd21dd651838830e AS base
+#
+# Node 26 (Active LTS from 2026-10-28, security support to 2029-04-30) rather
+# than the 18 this image used to carry: Node 18 left Maintenance LTS on
+# 2025-04-30, so its tag is no longer rebuilt and its digest accumulates
+# unpatched advisories for as long as it stays pinned, in the Debian packages
+# and in the JavaScript libraries npm bundles alike. OpenSSL is linked into the
+# Node binary, so it is not visible to an image scanner either way. A digest pin
+# only reproduces the base; it does not keep it patched, so the major has to be
+# one that upstream still rebuilds.
+FROM public.ecr.aws/docker/library/node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS base
+
+# Build-time package manager. Upstream unbundled corepack in Node 25, so it is
+# absent from 25 and 26 alike and `corepack enable pnpm` is "not found" on this
+# base, although it is still present on 18, 20, 22 and 24. Reinstalling corepack
+# rather than installing pnpm directly keeps `packageManager` in package.json the
+# one place the pnpm version is declared.
+#
+# Only the build stages derive from this; the published runtime stage derives
+# from `base`, so corepack and pnpm stay out of the image participants pull.
+FROM base AS pkgmgr
+# Non-interactive build: take the package manager named by `packageManager`
+# without the confirmation prompt corepack shows before a first download.
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+# Pinned, and kept current by the corepack custom manager in renovate.json. The
+# pin is not cosmetic: corepack carries npm's registry signing keys, and when
+# those keys were rotated in early 2025 older corepack versions failed signature
+# verification outright.
+# renovate: datasource=npm depName=corepack
+RUN npm install --global corepack@0.37.0
 
 # Install dependencies only when needed
-FROM base AS deps
+FROM pkgmgr AS deps
 # No libc6-compat here: it exists only to graft glibc symbols onto Alpine's
 # musl, and Debian is glibc.
 WORKDIR /app
@@ -28,7 +56,7 @@ RUN \
 
 
 # Rebuild the source code only when needed
-FROM base AS builder
+FROM pkgmgr AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
