@@ -175,9 +175,9 @@ Set the fields you care about, and force `deletion-policy: retain` when a name i
 supplied explicitly.
 
 **Set `publicAccessBlock` explicitly on any adopted bucket, with the flags you
-want `true`.** A `publicAccessBlock` whose four flags are all `false` matches the
-controller's default and is itself treated as "delete the block", the same as
-leaving it unset.
+want `true`.** A `publicAccessBlock` with all four flags `false` protects
+nothing: the controller writes an all-false block, which leaves the bucket as
+open as having no block.
 
 Do not generalize the "no adoption annotation needed" part to every ACK kind:
 `rg-eks.yaml` records a Capability that went Terminal with "Resource already
@@ -210,8 +210,9 @@ earlier, not that the resource is Ready.
 It does not follow that an unready managed resource goes unnoticed.
 `gitops/addons/configs/argo-cd/values.yaml` defines `resource.customizations`
 health checks for both `*.services.k8s.aws/*` and `*.aws.upbound.io/*`, which hold
-a resource at Progressing until it is Ready and mark `ACK.Recoverable`,
-`ACK.Terminal` and any `Unknown` condition Degraded. So a resource that never
+a resource at Progressing until it is Ready. The ACK one marks `ACK.Recoverable`,
+`ACK.Terminal` and any `Unknown` condition Degraded (the upbound one marks
+`Synced=False` and `LastAsyncOperation=False` Degraded). So a resource that never
 provisions normally holds its wave rather than letting the Application go green.
 
 One caveat worth checking on the hub: it runs with `argocd: false` and the managed
@@ -223,9 +224,8 @@ error such as `AccessDenied` stays Progressing. The hub's Argo CD version is not
 visible from this repo. Under the built-in a stuck resource still does not go
 green (Progressing holds the wave), but it may never turn Degraded. On an Argo CD
 older than v3.6.0 with no custom check, ACK resources get no health assessment at
-all and do not hold the wave. When a managed resource is
-involved, confirm with `kubectl -n <ns> describe <kind>` rather than reading the
-Application's color.
+all and do not hold the wave. When a managed resource is involved, confirm with
+`kubectl -n <ns> describe <kind>` rather than reading the Application's color.
 
 ## Consumer-side copy
 
