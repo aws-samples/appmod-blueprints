@@ -56,6 +56,11 @@ tasks:
     cmds:
       - python3 {{.ROOT_DIR}}/scripts/post_install_verify.py --config {{.CONFIG_FILE}} {{.CLI_ARGS}}
 
+  config:validate:
+    desc: Fail fast when config.local.yaml does not match config.schema.json (runs first in install)
+    cmds:
+      - uvx -q check-jsonschema@0.38.2 --schemafile {{.ROOT_DIR}}/config.schema.json {{.CONFIG_FILE}}
+
   install:
     desc: Bootstrap the platform using the configured cluster provider
     preconditions:
@@ -69,6 +74,7 @@ tasks:
       INSTALL_START:
         sh: date +%s
     cmds:
+      - task: config:validate
       - echo "Using cluster provider {{.PROVIDER}}"
       # privilegedSteps=external: check read-only, before kind/ACK/kro, that the privileged
       # runner created what this host no longer creates (task privileged:pre).
@@ -119,6 +125,7 @@ tasks:
       INSTALL_START:
         sh: date +%s
     cmds:
+      - task: config:validate
       - echo "Using cluster provider {{.PROVIDER}}"
       # privilegedSteps=external: check read-only, before kind/ACK/kro, that the privileged
       # runner created what this host no longer creates (task privileged:pre).

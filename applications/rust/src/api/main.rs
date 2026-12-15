@@ -9,7 +9,10 @@ extern crate tracing;
 
 use aws_config::default_provider::credentials::DefaultCredentialsChain;
 use aws_config::default_provider::region::DefaultRegionChain;
+use aws_config::provider_config::ProviderConfig;
 use aws_config::Region;
+use aws_smithy_http_client::tls::rustls_provider::CryptoMode;
+use aws_smithy_http_client::{tls, Builder as HttpClientBuilder};
 use aws_sdk_dynamodb as ddb;
 use rocket::fs::FileServer;
 use rocket::{self, routes};
@@ -23,6 +26,16 @@ use setup::PRODUCT_IMAGES_DIR;
 async fn main() -> Result<(), rocket::Error> {
     let mut config;
 
+    // The crypto provider is pinned to ring, so `default-https-client` is off on
+    // aws-config and aws-sdk-dynamodb and no client is supplied automatically.
+    // Every component that performs HTTP has to be handed this one explicitly:
+    // the credentials chain (STS, IMDS) via ProviderConfig, and the SdkConfig
+    // the DynamoDB client is built from. Forgetting one still compiles, and
+    // fails only at the first request, so they are wired together here.
+    let http_client = HttpClientBuilder::new()
+        .tls_provider(tls::Provider::rustls(CryptoMode::Ring))
+        .build_https();
+
     let region = DefaultRegionChain::builder()
         .build()
         .region()
@@ -30,11 +43,17 @@ async fn main() -> Result<(), rocket::Error> {
         .unwrap_or(Region::from_static("us-east-1"));
 
     let creds = DefaultCredentialsChain::builder()
+        .configure(
+            ProviderConfig::without_region()
+                .with_region(Some(region.clone()))
+                .with_http_client(http_client.clone()),
+        )
         .region(region.clone())
         .build()
         .await;
 
     config = aws_config::from_env()
+        .http_client(http_client.clone())
         .credentials_provider(creds)
         .region(region)
         .load()

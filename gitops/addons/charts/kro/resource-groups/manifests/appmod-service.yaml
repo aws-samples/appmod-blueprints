@@ -20,6 +20,12 @@ spec:
       accountId: string | default=""
       resourcePrefix: string | default="peeks"
       apiBaseUrl: string | default=""
+      # Optional extra AWS tags applied to the DynamoDB Table this service creates
+      # (SpringClean auto-delete=no, cost allocation, compliance). Same {key,value}
+      # idiom as the EksCluster/VPC/RDS RGDs. Absent -> {} -> Table keeps only its
+      # built-in Name tag. The AppmodService CR is authored per app (participant
+      # GitOps / workshop content), so the tag only lands if the instance sets it.
+      awsTags: "map[string]string"
       env: "[]map[string]string | default=[{\"name\": \"ENVIRONMENT\", \"value\": \"production\"}]"
       components:
         dynamodb:
@@ -165,6 +171,9 @@ spec:
               keyType: HASH
             - attributeName: ${schema.spec.components.dynamodb.sortKey}
               keyType: RANGE
+          # Built-in Name tag + optional user awsTags (SpringClean/cost/compliance),
+          # rendered as sorted {key,value} entries. Empty/absent awsTags -> Name only.
+          tags: '${[{"key": "Name", "value": schema.spec.components.dynamodb.tableName}] + schema.spec.?awsTags.orValue({}).map(k, k).sort().map(k, {"key": k, "value": schema.spec.awsTags[k]})}'
     - id: iamrole
       includeWhen:
         - ${schema.spec.components.dynamodb.enabled == true}

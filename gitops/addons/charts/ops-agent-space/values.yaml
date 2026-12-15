@@ -1,0 +1,23 @@
+# ACK-managed IAM roles for an AWS Ops Agent (formerly AWS DevOps Agent) Agent Space.
+# Disabled by default: the registry entry (gitops/addons/registry/platform.yaml) only
+# renders this chart when the cluster secret carries enable_ops_agent_space=true.
+# See README.md.
+# aws.* is injected by the registry entry from the cluster-secret annotations. Everything
+# else may be overridden per cluster in the fleet overlay (ops-agent-space/values.yaml).
+aws:
+  region: ''
+  clusterName: ''
+  accountId: ''
+  partition: aws
+agentSpace:
+  # Region of the Agent Space. Used in the trust policy aws:SourceArn
+  # (arn:<partition>:aidevops:<region>:<account>:agentspace/*). Empty = aws.region.
+  # The Agent Space may live in a different region than the hub (see README, Regions).
+  region: ''
+# Role names, at most 64 characters.
+# Empty = <aws.clusterName>-ops-agent-space and <aws.clusterName>-ops-agent-operator.
+agentSpaceRoleName: ''
+operatorRoleName: ''
+# Keep the IAM roles in AWS when the ACK CR is deleted (deletion-policy: retain). A role
+# deleted while an Agent Space still uses it breaks that Agent Space.
+retainRoles: true

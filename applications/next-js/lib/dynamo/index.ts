@@ -1,5 +1,14 @@
 import { v4 as uuidv4 } from 'uuid';
-import {Menu, Page, Product, Category, Cart, CartProduct, ProductVariants, Wishlist} from './types';
+import {
+  Menu,
+  Page,
+  Product,
+  Category,
+  Cart,
+  CartProduct,
+  ProductVariants,
+  Wishlist
+} from './types';
 
 const API_URL = process.env.API_BASE_URL ?? 'http://rust-backend.team-rust.svc.cluster.local:8080';
 
@@ -65,7 +74,10 @@ export async function getWishlist(wishlistId: string): Promise<Wishlist> {
   );
 }
 
-export async function removeFromWishlist(wishlistId: string, wishlistItem: String): Promise<Wishlist> {
+export async function removeFromWishlist(
+  wishlistId: string,
+  wishlistItem: String
+): Promise<Wishlist> {
   return fetch(`${API_URL}/wishlist/${wishlistId}/remove/`, {
     method: 'POST',
     headers: {
@@ -75,7 +87,10 @@ export async function removeFromWishlist(wishlistId: string, wishlistItem: Strin
   }).then(async (res) => (await res.json()) as Wishlist);
 }
 
-export async function addToWishlist(wishlistId: string, wishlistItem: CartProduct): Promise<Wishlist> {
+export async function addToWishlist(
+  wishlistId: string,
+  wishlistItem: CartProduct
+): Promise<Wishlist> {
   return fetch(`${API_URL}/wishlist/${wishlistId}/add`, {
     method: 'POST',
     headers: {

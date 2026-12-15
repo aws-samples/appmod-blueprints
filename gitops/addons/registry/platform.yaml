@@ -152,6 +152,11 @@ backstage:
     gitlab_domain_name: '{{default "" .metadata.annotations.gitlab_domain_name}}'
     git_username: 'user1'
     working_repo: 'fleet-config'
+    # Platform-wide AWS tags (compact JSON string) from the cluster-secret
+    # platform_tags annotation, surfaced on the system-info entity so the
+    # ddb-table scaffolder stamps auto-delete=no on self-service DynamoDB tables.
+    # Empty/absent -> "{}".
+    platform_tags: '{{default "{}" (index .metadata.annotations "platform_tags")}}'
     argocd_hostname: '{{default .metadata.annotations.ingress_domain_name .metadata.annotations.aws_argocd_url}}'
     # Langfuse homepage Quick Link (only rendered when the Langfuse addon is enabled).
     langfuse_enabled: '{{default "false" (index .metadata.labels "enable_langfuse")}}'
@@ -600,6 +605,11 @@ devlake:
     clusterName: '{{.metadata.annotations.aws_cluster_name}}'
     clusterRegion: '{{.metadata.annotations.aws_region}}'
     awsAccountId: '{{.metadata.annotations.aws_account_id}}'
+    # Platform-wide AWS tags (compact JSON string) from the cluster-secret
+    # `platform_tags` annotation, forwarded verbatim to the devlake chart which
+    # fromJson-parses it onto the RelationalDatabase RGD awsTags (SpringClean
+    # auto-delete=no on the RDS cluster/instance/subnet group/SG). Empty/absent -> "".
+    platformTags: '{{default "" (index .metadata.annotations "platform_tags")}}'
     namespace: devlake
     rds:
       vpcId: '{{default "" (index .metadata.annotations "aws_vpc_id")}}'
@@ -922,3 +932,37 @@ platform-manifests-post:
       resourcePrefix: '{{.metadata.annotations.resource_prefix}}'
       accountId: '{{.metadata.annotations.aws_account_id}}'
       region: '{{.metadata.annotations.aws_region}}'
+
+# ops-agent-space — ACK-managed IAM roles for an AWS Ops Agent Space (agent space role,
+# operator app role; secondary accounts are handled by the CloudFormation template). DISABLED BY DEFAULT: the selector
+# requires the enable_ops_agent_space label, which exists only when an overlay sets
+# `ops_agent_space: true` in its enabled-addons.yaml (default false). The Agent Space
+# itself is NOT created here (no ACK controller exists for AWS::DevOpsAgent::*): use the
+# CloudFormation template shipped in the chart (cloudformation/ops-agent-space.yaml).
+# Like ack_pod_identities, the CRs live on the hub in the namespace named after the
+# cluster, which the hub IAMRoleSelector (multi-acct) already routes to the iam role.
+# Every environment-specific value comes from the cluster secret annotations.
+ops_agent_space:
+  namespace: '{{.metadata.annotations.aws_cluster_name}}'
+  path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/ops-agent-space'
+  destinationHub: true
+  annotationsAppSet:
+    argocd.argoproj.io/sync-wave: '6'
+  selector:
+    matchExpressions:
+      - key: enable_ops_agent_space
+        operator: In
+        values: ['true']
+      - key: provider
+        operator: In
+        values: ['kro-ack']
+  valuesObject:
+    aws:
+      region: '{{.metadata.annotations.aws_region}}'
+      clusterName: '{{.metadata.annotations.aws_cluster_name}}'
+      accountId: '{{.metadata.annotations.aws_account_id}}'
+  ignoreDifferences:
+    - group: iam.services.k8s.aws
+      kind: Role
+      jsonPointers:
+        - /status

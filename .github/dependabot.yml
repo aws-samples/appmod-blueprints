@@ -1,9 +1,73 @@
-# Dependabot is disabled in favor of Renovate
-# See .github/workflows/renovate.yml and renovate.json for dependency management configuration
+# Dependency updates are split by SURFACE, not by tool, so the two bots never
+# open competing pull requests for the same thing:
+#
+#   Renovate  (.github/workflows/renovate.yml + renovate.json)
+#     owns DECLARED versions: the ranges in package.json, the Helm chart
+#     versions matched by its custom.regex managers, and GitHub Actions.
+#
+#   Dependabot  (this file)
+#     owns the two committed LOCKFILES.
+#       - applications/rust/Cargo.lock had no coverage at all: Renovate's
+#         `enabledManagers` lists only custom.regex, github-actions and npm,
+#         so `cargo` was never scanned by anything.
+#       - applications/next-js/pnpm-lock.yaml is covered here with
+#         `versioning-strategy: lockfile-only`, which refreshes transitive
+#         resolutions and never edits a declared range -- the surface Renovate
+#         owns. That is also where every one of the 65 npm advisories in #1363
+#         lived: all of them were transitive.
+#
+# Known limitation of lockfile-only: when a dependent caps a vulnerable
+# transitive package below its patched version, Dependabot opens no pull
+# request and records `security_update_not_possible` instead of rewriting the
+# cap. Those need a deliberate `pnpm.overrides` entry by hand, as in #1365.
 version: 2
 updates:
+  # GitHub Actions is Renovate's: kept here at a 0 limit so Dependabot stays
+  # quiet rather than being absent, which keeps the split explicit.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 0
+
+  # applications/next-js -- pnpm-lock.yaml transitive resolutions.
+  - package-ecosystem: "npm"
+    directory: "/applications/next-js"
+    versioning-strategy: "lockfile-only"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    # Renovate runs Mondays at 06:00 UTC. Landing on Wednesday keeps the two
+    # runs apart, so a lockfile pull request is never racing a range bump.
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request per run instead of one per transitive package: the
+      # 65 advisories in #1363 spanned 20 packages in a single lockfile.
+      next-js-lockfile:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+
+  # applications/rust -- Cargo.lock.
+  - package-ecosystem: "cargo"
+    directory: "/applications/rust"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    groups:
+      rust-lockfile:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "rust"

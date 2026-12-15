@@ -33,17 +33,30 @@ customNodepools:
           consolidateAfter: 5m
           budgets:
             # Consolidation OFF ~23h/day, allowed only in a single ~1h daily
-            # maintenance window. Karpenter takes the MOST RESTRICTIVE (minimum) of
-            # all budgets, and a SCHEDULED budget is enforced ONLY inside its window
-            # (an UNscheduled `nodes: "0"` would be always-active and mask any window
+            # maintenance window, and capped at ONE node even inside that window.
+            #
+            # Karpenter takes the MOST RESTRICTIVE (minimum) of all ACTIVE budgets,
+            # and a SCHEDULED budget is enforced ONLY inside its window (an
+            # UNscheduled `nodes: "0"` would be always-active and mask any window
             # — issue #892). So "off by default" is expressed as a scheduled `nodes:
-            # "0"` that covers 23h and deliberately leaves a 1h gap. During that gap
-            # no budget is active, so Karpenter's own default (`nodes: 10%`) applies
-            # and consolidation can proceed.
+            # "0"` that covers 23h and deliberately leaves a 1h gap.
+            #
+            # That gap needs its OWN always-on cap, which is the `nodes: "1"` entry
+            # below. An INACTIVE budget is UNBOUNDED upstream
+            # (`Budget.GetAllowedDisruptions` returns `math.MaxInt32` when the budget
+            # is out of window, and `GetAllowedDisruptionsByReason` starts from
+            # `math.MaxInt32` and takes the minimum), and the `nodes: 10%` default is
+            # a CRD default that applies ONLY when `budgets` is UNDEFINED — it does
+            # NOT come back during the gap. Without the always-on entry, EVERY node in
+            # this pool could be consolidated concurrently during the 02:00-03:00 UTC
+            # gap, which is the cascading shape #892 was about. See issue #1332 for
+            # the code references.
             #
             # Window below: BLOCK 03:00->02:00 (next day) UTC = 23h; the 02:00-03:00
-            # UTC gap is the only time consolidation runs. CHANGE this schedule to
-            # whatever low-traffic hour suits your audience (schedules are UTC only).
+            # UTC gap is the only time consolidation runs, and then one node at a
+            # time. CHANGE this schedule to whatever low-traffic hour suits your
+            # audience (schedules are UTC only).
+            - nodes: "1"
             - nodes: "0"
               schedule: "0 3 * * *"
               duration: 23h
@@ -84,11 +97,15 @@ customNodepools:
           consolidateAfter: 5m
           budgets:
             # Consolidation OFF ~23h/day, allowed only in a single ~1h daily
-            # maintenance window. See general-purpose-peeks above for the rationale:
-            # a SCHEDULED `nodes: "0"` covering 23h (most-restrictive-wins + a
-            # scheduled budget only enforced inside its window) leaves a 1h gap
-            # (02:00-03:00 UTC) where Karpenter's default `nodes: 10%` applies.
+            # maintenance window, capped at ONE node inside it. See
+            # general-purpose-peeks above for the rationale: a SCHEDULED `nodes: "0"`
+            # covering 23h (most-restrictive-wins + a scheduled budget enforced only
+            # inside its window) leaves a 1h gap at 02:00-03:00 UTC, and that gap is
+            # UNBOUNDED unless an always-on budget caps it — an inactive budget is
+            # unbounded upstream, and the `nodes: 10%` default applies only when
+            # `budgets` is undefined. Hence the `nodes: "1"` entry. See issue #1332.
             # CHANGE this schedule to your own low-traffic hour (UTC only).
+            - nodes: "1"
             - nodes: "0"
               schedule: "0 3 * * *"
               duration: 23h

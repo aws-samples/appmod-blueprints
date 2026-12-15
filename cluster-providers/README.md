@@ -215,7 +215,10 @@ Authorization and teardown therefore key on something other than the name:
   `<prefix>-ray-vllm-custom` / `<prefix>-ray-neuron-custom`; `kind-crossplane` destroy runs
   the same two sweeps (deliveries, Ray) in its Phase 6b (skipped, with a message, when
   `python3` or `boto3` is missing). `DESTROY_KEEP_DATA=true task destroy`
-  keeps those EBS volumes, the Ray bucket and repos, and takes a
+  keeps those EBS volumes, the Ray bucket and repos, and, on kind-kro-ack, the AgentCore memories (step 6b of
+  `hub:destroy-addons`, `scripts/keep-agentcore-memories.py`, marks the hub's Memory CRs
+  retain/Orphan before step 6c deletes the OAM apps; the task stops there if a CR cannot be
+  marked), and takes a
   final snapshot of the DevLake databases before deleting them (default: deleted without a
   snapshot).
 - The python helpers use the same AWS profile as the `aws` CLI calls of the task
@@ -256,6 +259,7 @@ Providers read shared configuration from `gitops/config.yaml`:
 | `insecure` | ALB serves plain HTTP because TLS is terminated upstream (e.g. CloudFront). Also makes the platform ALB `internal` and names it `<clusterName>-platform` |
 | `resourcePrefix` | Prefix of account/region-global resource names. Must be unique per hub when several hubs share an account |
 | `fleetScopeByPrefix` | `kind-kro-ack` only, default `false`. When `true`, the hub reads only `clusters/<resourcePrefix>/*.json` and `fleet/members/<resourcePrefix>/*/values.yaml`. Set it before the first install when another hub runs in the same account or the fleet repo is a fork of, or shared with, another hub's: otherwise the hub adopts the other hubs' spokes and its teardown deletes them ([custom-install.md, section 3a](../docs/install/custom-install.md#3a-shared-account-or-forked-fleet-repo-scope-the-fleet)) |
+| `fleetSpokes` | `kind-kro-ack` only, default empty. A list of spoke names, for example `[oap-dev]`. When set, the hub builds and registers only those spokes from the fleet repo; `hub:seed` writes them as `fleet_spokes` on `<hub>/config`. Empty builds every spoke. Removing a name later does not delete a live spoke (`clusters-kro` never deletes Applications) |
 | `identityCenter.*` | AWS Identity Center config (for EKS ArgoCD Capability) |
 | `argocdCapability.*` | ArgoCD capability config |
 

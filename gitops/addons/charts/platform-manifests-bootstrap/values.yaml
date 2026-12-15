@@ -31,6 +31,155 @@ enableGeneralPurposeNodePool: "true"
 # the EKS Auto Mode built-in system/general-purpose pools.
 #   OPT-OUT NOTE: emptying this on a cluster whose add-ons select the -peeks pools
 #   leaves those pods Pending — only empty it if nothing pins to them.
+#
+# PATTERN: TWO TIERS FOR ACCELERATED SERVING (warm floor + burst).
+# The accelerator pools this chart ships are each a single dynamic pool, so one
+# cannot express two intents at once: keep one node warm, so a loaded model is not
+# reloaded between two bursts, AND scale out cheaply under load. A consumer that
+# serves a model expresses that as TWO pools here. Both can use the same instance
+# family; what differs is the declared disruption intent, not the machine.
+#
+# FENCE THE PAIR OFF FIRST. Both tiers carry a SECOND taint that only this model's
+# pods tolerate, on top of the accelerator taint. Without it the pair is reachable by
+# anything that tolerates the accelerator taint and fits the instance family,
+# including the workloads the chart's own accelerator pool serves at no weight:
+# Karpenter would place a training job on the weight-100 floor ahead of that pool,
+# the job would take the warm node, and `consolidateAfter: Never` would keep the node
+# for it, which defeats the whole point of the floor.
+#
+# What the fence does NOT stop, in both directions. A toleration written with
+# `operator: Exists` and no `key` matches every taint -- every taint of its `effect`,
+# when one is set -- so such a pod still lands here. Two cases, and they differ:
+#  - A DAEMONSET pod lands harmlessly. Karpenter ignores DaemonSet-owned pods: it
+#    does not provision for them, and a node carrying only them still counts as
+#    empty, so `WhenEmpty` still reclaims it. The node-exporter add-on is one, by
+#    its upstream chart default.
+#  - A pod that is NOT DaemonSet-owned does keep its node alive, because Karpenter
+#    counts it like any other. A managed add-on or a platform component deployed as
+#    a Deployment can carry such a toleration, and one of its replicas then lands on
+#    either tier and keeps a BURST node from being empty. The floor stays capped at
+#    its one node by `limits`, so the warm node is not at stake; a burst node simply
+#    may not go away. Worth checking against whatever your cluster actually runs.
+# The useful corollary is the reverse one: an accelerator agent you add yourself, a
+# GPU metrics exporter for instance, will NOT reach these nodes unless it also
+# tolerates the model taint.
+#
+# HOW THE TWO TIERS DIVIDE THE WORK. Inside that fence the serving pods are eligible
+# for BOTH pools -- no tier nodeSelector -- so `weight` decides the order and `limits`
+# the size:
+#   floor  weight 100 so Karpenter tries it first, `limits: {nodes: 1}` so it never
+#          grows past the warm node, `WhenEmpty` + `consolidateAfter: Never` so that
+#          node is not reclaimed between bursts, on-demand only.
+#   burst  weight 10, so it only takes pods the floor can no longer fit, `WhenEmpty`
+#          + a short `consolidateAfter` and on-demand + spot, so burst nodes are
+#          cheap to lose and go away on their own.
+# `limits` on the floor is what makes this safe: without it, a scaled-out workload
+# would keep adding on-demand accelerator nodes that `consolidateAfter: Never` never
+# reclaims, even once empty. Do NOT pin a tier with a nodeSelector: a pod eligible
+# for only one pool makes both weights inert. A consumer that really wants one
+# workload per tier uses two Deployments and pins each.
+#
+# The `nodes` limit is enforced by upstream Karpenter -- every node counts as one,
+# and a pool at its limit is skipped so the next pool by weight takes the pod rather
+# than leaving it Pending -- but the EKS Auto Mode managed controller's version is
+# not published and the EKS docs mention `limits.nodes` only for static pools, so
+# treat the cap as upstream behaviour rather than a documented Auto Mode guarantee.
+# And "warm" is a first choice, not a reservation: once the floor node reaches
+# `expireAfter` and is replaced, a replica can land on an existing burst node.
+#
+# BUDGETS: both tiers below carry the same shape as this chart's accelerator pools.
+# See `gpu.disruption` further down for why it is shaped that way -- the reasoning is
+# identical and is not repeated here.
+#
+# A FLOOR AND AUTO MODE. `expireAfter: Never` is rejected, and `expireAfter` plus
+# `terminationGracePeriod` cannot exceed 21 days, so a floor declares "do not
+# consolidate", never "never replace". Auto Mode also supports static capacity
+# (`spec.replicas`), which holds a fixed node count regardless of pod demand -- but a
+# pool cannot switch between static and dynamic in place, `weight` is rejected once
+# `replicas` is set and `consolidationPolicy` is ignored, so static capacity does not
+# compose with the weight routing above.
+#
+# WHY THIS IS NOT A CHART DEFAULT. The instance family, the floor size and the
+# capacity type are per-model choices, so the pools belong to the consumer's overlay
+# through this key. The chart keeps shipping its own accelerator pools.
+#
+# Example (values supplied by the consumer's overlay, never shipped here):
+#   customNodepools:
+#     pools:
+#       - name: inference-floor
+#         spec:
+#           weight: 100
+#           limits:
+#             nodes: 1
+#           disruption:
+#             consolidationPolicy: WhenEmpty
+#             consolidateAfter: Never
+#             budgets:
+#               - nodes: "1"
+#               - nodes: "0"
+#                 reasons: ["Drifted"]
+#                 schedule: "0 3 * * *"
+#                 duration: 23h
+#           template:
+#             metadata:
+#               labels:
+#                 inference-tier: floor      # observability only, NOT a selector
+#             spec:
+#               nodeClassRef:
+#                 group: eks.amazonaws.com
+#                 kind: NodeClass
+#                 name: default
+#               requirements:
+#                 - key: "karpenter.sh/capacity-type"
+#                   operator: In
+#                   values: ["on-demand"]
+#                 - key: "eks.amazonaws.com/instance-family"
+#                   operator: In
+#                   values: ["g6e"]
+#               taints:
+#                 - key: nvidia.com/gpu
+#                   effect: NoSchedule
+#                 - key: inference.example.com/model   # the fence: only this model's
+#                   value: my-model                    # pods tolerate it (see the
+#                   effect: NoSchedule                 # caveat above on keyless ones)
+#       - name: inference-burst
+#         spec:                              # same shape as the floor, except:
+#           weight: 10                       #   lower, so it takes the overflow
+#           disruption:                      #   no `limits`: this is the elastic tier
+#             consolidationPolicy: WhenEmpty
+#             consolidateAfter: 10m          #   reclaimed on its own, not held
+#             budgets:                       #   identical to the floor's
+#               - nodes: "1"
+#               - nodes: "0"
+#                 reasons: ["Drifted"]
+#                 schedule: "0 3 * * *"
+#                 duration: 23h
+#           template:                        #   identical to the floor's, except
+#             metadata:                      #   the label and spot below
+#               labels:
+#                 inference-tier: burst
+#             spec:
+#               nodeClassRef:
+#                 group: eks.amazonaws.com
+#                 kind: NodeClass
+#                 name: default
+#               requirements:
+#                 - key: "karpenter.sh/capacity-type"
+#                   operator: In
+#                   values: ["on-demand", "spot"]
+#                 - key: "eks.amazonaws.com/instance-family"
+#                   operator: In
+#                   values: ["g6e"]
+#               taints:
+#                 - key: nvidia.com/gpu
+#                   effect: NoSchedule
+#                 - key: inference.example.com/model   # same fence as the floor
+#                   value: my-model
+#                   effect: NoSchedule
+#
+# Using `capacity-type: reserved` on the floor needs a NodeClass carrying a capacity
+# reservation selector; the built-in `default` NodeClass used above has none, so add
+# one through `customNodeClasses` below first.
 # ─────────────────────────────────────────────────────────────────────────────
 customNodepools:
   pools: []
@@ -168,5 +317,87 @@ fallbackNodepools:
                 operator: Gt
                 values: ["5"]
 
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# gpu.disruption / trainium.disruption — the accelerator NodePools' Karpenter
+# `spec.disruption`, rendered verbatim. The defaults below are the shipped shape;
+# a consumer that wants its own maintenance window overrides only this key,
+# without forking the templates.
+#
+# THE DEFAULT SHAPE, AND WHY. One always-on cap, deliberately NOT `nodes: "0"`
+# and deliberately WITHOUT `reasons`, plus one scheduled hold on `Drifted`.
+#
+#  - The most restrictive ACTIVE budget wins, and an UNscheduled budget is
+#    active at every hour. So an unscheduled `nodes: "0"` wins at every hour: it
+#    masks any scheduled window next to it (dead config) and leaves
+#    consolidation inert, so no node in the pool is ever consolidated — not even
+#    an empty one. Only forceful methods then reclaim it (expiration, spot
+#    interruption, manual delete).
+#  - A faster off-hours window has to be written as two COMPLEMENTARY SCHEDULED
+#    budgets, because next to an always-on cap a window can only narrow and is
+#    dead config.
+#  - An unset `reasons` applies the cap to EVERY disruption reason (upstream
+#    Karpenter v1.14/v1.15: `budget.Reasons == nil` matches all of them,
+#    `Unhealthy` node repair included on v1.15; on upstream main's default
+#    `reasons` the shape still caps Empty and Drifted). These pools are
+#    reconciled by the EKS Auto Mode managed controller, whose version is not
+#    published, so the shape is chosen to hold under either semantics.
+#    Narrowing to `reasons: ["Empty"]` would leave Drifted covered by no active
+#    budget during the window, and a reason no active budget covers is
+#    UNBOUNDED upstream — drift could replace every accelerator node at once.
+#  - EKS Auto Mode drifts nodes whenever it releases a new AMI (roughly weekly).
+#    Without a hold, every node here would be replaced at whatever hour the AMI
+#    lands, evicting a loaded model or a running job mid-session. The scheduled
+#    `Drifted` budget blocks drift 03:00->02:00 (next day) UTC, leaving a
+#    02:00-03:00 UTC maintenance window in which the `"1"` cap applies. Empty
+#    nodes are reclaimed at any hour, one at a time, unless another disruption
+#    is already in flight in the pool (a draining or NotReady node counts
+#    against every reason's budget).
+#
+# WhenEmpty, not WhenEmptyOrUnderutilized: a node that still runs a pod is not
+# consolidated for bin-packing, so a loaded model or a running job is not
+# evicted to save a fraction of an accelerator. An EMPTY node is still reclaimed
+# after consolidateAfter. Trade-off: one small pod can hold a large accelerator
+# node until it expires.
+#
+# UPGRADE NOTE: on a cluster where `nodes: "0"` had been blocking Drift, nodes
+# that are already drifted become replaceable in the next window — one at a
+# time, within terminationGracePeriod — which evicts their pods. Each new Auto
+# Mode AMI drifts the nodes again. Drift replaces nodes one at a time and a
+# drain still running holds back the next drift, so a window may not reach every
+# node on a large pool; the stragglers are replaced outside the window by the
+# pool's own `expireAfter` where it sets one, otherwise by Auto Mode's 21-day
+# maximum node lifetime.
+#
+# To widen the window to 02:00-04:00 UTC, for example, override:
+#   gpu:
+#     disruption:
+#       budgets:
+#         - nodes: "1"
+#         - nodes: "0"
+#           reasons: ["Drifted"]
+#           schedule: "0 4 * * *"
+#           duration: 22h
+# ─────────────────────────────────────────────────────────────────────────────
 gpu:
   enabled: true
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+    budgets:
+      - nodes: "1"
+      - nodes: "0"
+        reasons: ["Drifted"]
+        schedule: "0 3 * * *"
+        duration: 23h
+
+trainium:
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+    budgets:
+      - nodes: "1"
+      - nodes: "0"
+        reasons: ["Drifted"]
+        schedule: "0 3 * * *"
+        duration: 23h

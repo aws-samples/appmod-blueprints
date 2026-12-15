@@ -15,6 +15,13 @@ spec:
       vpcId: string
       createService: boolean | default=false
       resourcePrefix: string | default="peeks"
+      # Optional extra AWS tags applied to every AWS resource this RGD creates
+      # (DB cluster, DB instance, subnet group, security group): SpringClean
+      # retention (auto-delete=no), cost allocation, compliance. Threaded from the
+      # hub/spoke cluster-secret `platform_tags` annotation by the consuming chart
+      # (e.g. devlake), mirroring the EksCluster/VPC awsTags path. Absent -> {} ->
+      # the resources keep only their built-in Name tag.
+      awsTags: "map[string]string"
   resources:
     - id: subnetgroup
       readyWhen:
@@ -38,6 +45,10 @@ spec:
           name: ${schema.spec.resourcePrefix}-${schema.metadata.name}-subnet-group
           description: rds-mysql
           subnetIDs: ${schema.spec.privateSubnetIds}
+          # Built-in Name tag + optional user awsTags (SpringClean/cost/compliance).
+          # awsTags (map) rendered as sorted {key,value} entries (stable ordering
+          # avoids a perpetual ACK diff). Empty/absent awsTags -> only the Name tag.
+          tags: '${[{"key": "Name", "value": schema.spec.resourcePrefix + "-" + schema.metadata.name + "-subnet-group"}] + schema.spec.?awsTags.orValue({}).map(k, k).sort().map(k, {"key": k, "value": schema.spec.awsTags[k]})}'
 
     - id: securitygroup
       readyWhen:
@@ -67,6 +78,8 @@ spec:
               ipRanges:
                 - cidrIP: 10.0.0.0/8
                   description: 'in vpc traffic'
+          # Built-in Name tag + optional user awsTags (SpringClean/cost/compliance).
+          tags: '${[{"key": "Name", "value": schema.spec.resourcePrefix + "-" + schema.metadata.name + "-sg"}] + schema.spec.?awsTags.orValue({}).map(k, k).sort().map(k, {"key": k, "value": schema.spec.awsTags[k]})}'
 
     - id: cluster
       readyWhen:
@@ -100,6 +113,8 @@ spec:
           preferredBackupWindow: 02:00-03:00
           preferredMaintenanceWindow: sun:04:00-sun:05:00
           storageEncrypted: true
+          # Built-in Name tag + optional user awsTags (SpringClean/cost/compliance).
+          tags: '${[{"key": "Name", "value": schema.spec.resourcePrefix + "-" + schema.metadata.name + "-cluster"}] + schema.spec.?awsTags.orValue({}).map(k, k).sort().map(k, {"key": k, "value": schema.spec.awsTags[k]})}'
 
     - id: clusterinstance
       readyWhen:
@@ -132,6 +147,8 @@ spec:
           # This value resolves identically to the cluster node's dbClusterIdentifier.
           dbClusterIdentifier: ${schema.spec.resourcePrefix}-${schema.metadata.name}-cluster
           dbSubnetGroupName: ${subnetgroup.spec.name}
+          # Built-in Name tag + optional user awsTags (SpringClean/cost/compliance).
+          tags: '${[{"key": "Name", "value": schema.spec.resourcePrefix + "-" + schema.metadata.name + "-instance"}] + schema.spec.?awsTags.orValue({}).map(k, k).sort().map(k, {"key": k, "value": schema.spec.awsTags[k]})}'
 
     - id: externalsecret
       readyWhen:

@@ -1,0 +1,202 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  AWS Ops Agent (formerly AWS DevOps Agent) - Agent Space, operator app, monitor
+  association, optional secondary-account association and optional skill.
+  SAMPLE CODE: review and test in a non-production account first. Resource types
+  AWS::DevOpsAgent::* are in a fast-moving service; see README.md in this directory.
+
+# The stack is created in the Region where the Agent Space must live (the Region you
+# select when you create the stack). Specialists (networking, FinOps) are NOT in this
+# template: no AWS::DevOpsAgent::* resource exposes them (see README.md).
+
+Parameters:
+  AgentSpaceName:
+    Type: String
+    Default: ops-agent-space
+    MinLength: 1
+    MaxLength: 255
+    Description: Name of the Agent Space.
+  AgentSpaceDescription:
+    Type: String
+    Default: Agent Space deployed with CloudFormation
+    MinLength: 1
+    MaxLength: 1000
+    Description: Description of the Agent Space.
+  AgentSpaceRoleArn:
+    Type: String
+    Default: ''
+    Description: >-
+      ARN of an existing IAM role for the Agent Space (for example the one created by the
+      ops_agent_space addon). Empty = this stack creates the role.
+  OperatorRoleArn:
+    Type: String
+    Default: ''
+    Description: >-
+      ARN of an existing IAM role for the operator app. Empty = this stack creates the role.
+  RoleNamePrefix:
+    Type: String
+    Default: ops-agent
+    AllowedPattern: '^[A-Za-z0-9+=,.@_-]{1,40}$'
+    Description: >-
+      Prefix of the roles this stack creates (only used when a role ARN above is empty).
+      IAM role names are global to the account: a second stack in another Region of the
+      same account needs a different prefix.
+  SecondaryAccountId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([0-9]{12})?$'
+    Description: Optional 12-digit id of a secondary (monitored) account. Empty = none.
+  SecondaryAccountRoleArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Role in the secondary account that trusts this Agent Space (see the AWS
+      cross-account guide). Required when SecondaryAccountId is set.
+  SkillName:
+    Type: String
+    Default: ''
+    Description: Optional. Name of one skill to add to the Agent Space. Empty = no skill.
+  SkillDescription:
+    Type: String
+    Default: ''
+    Description: Description of the skill (used when SkillName is set).
+  SkillContent:
+    Type: String
+    Default: ''
+    Description: Markdown body of the skill's SKILL.md (used when SkillName is set; 4096 characters maximum).
+
+Conditions:
+  CreateAgentSpaceRole: !Equals [!Ref AgentSpaceRoleArn, '']
+  CreateOperatorRole: !Equals [!Ref OperatorRoleArn, '']
+  HasSecondary: !Not [!Equals [!Ref SecondaryAccountId, '']]
+  HasSkill: !Not [!Equals [!Ref SkillName, '']]
+
+Rules:
+  SecondaryNeedsRole:
+    RuleCondition: !Not [!Equals [!Ref SecondaryAccountId, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SecondaryAccountRoleArn, '']]
+        AssertDescription: SecondaryAccountRoleArn is required when SecondaryAccountId is set.
+
+  SkillNeedsContent:
+    RuleCondition: !Not [!Equals [!Ref SkillName, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SkillContent, '']]
+        AssertDescription: SkillContent is required when SkillName is set.
+      - Assert: !Not [!Equals [!Ref SkillDescription, '']]
+        AssertDescription: SkillDescription is required when SkillName is set.
+
+Resources:
+  AgentSpaceRole:
+    Type: AWS::IAM::Role
+    Condition: CreateAgentSpaceRole
+    Properties:
+      RoleName: !Sub '${RoleNamePrefix}-agent-space'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: aidevops.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:aidevops:${AWS::Region}:${AWS::AccountId}:agentspace/*'
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AIDevOpsAgentAccessPolicy'
+      Policies:
+        - PolicyName: AllowCreateServiceLinkedRoles
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AllowCreateServiceLinkedRoles
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/resource-explorer-2.amazonaws.com/AWSServiceRoleForResourceExplorer'
+
+  OperatorRole:
+    Type: AWS::IAM::Role
+    Condition: CreateOperatorRole
+    Properties:
+      RoleName: !Sub '${RoleNamePrefix}-operator'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: aidevops.amazonaws.com
+            Action:
+              - sts:AssumeRole
+              - sts:TagSession
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:aidevops:${AWS::Region}:${AWS::AccountId}:agentspace/*'
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AIDevOpsOperatorAppAccessPolicy'
+
+  AgentSpace:
+    Type: AWS::DevOpsAgent::AgentSpace
+    Properties:
+      Name: !Ref AgentSpaceName
+      Description: !Ref AgentSpaceDescription
+      OperatorApp:
+        Iam:
+          OperatorAppRoleArn: !If [CreateOperatorRole, !GetAtt OperatorRole.Arn, !Ref OperatorRoleArn]
+
+  MonitorAssociation:
+    Type: AWS::DevOpsAgent::Association
+    Properties:
+      AgentSpaceId: !GetAtt AgentSpace.AgentSpaceId
+      ServiceId: aws
+      Configuration:
+        Aws:
+          AssumableRoleArn: !If [CreateAgentSpaceRole, !GetAtt AgentSpaceRole.Arn, !Ref AgentSpaceRoleArn]
+          AccountId: !Ref AWS::AccountId
+          AccountType: monitor
+
+  SecondaryAssociation:
+    Type: AWS::DevOpsAgent::Association
+    Condition: HasSecondary
+    DependsOn: MonitorAssociation
+    Properties:
+      AgentSpaceId: !GetAtt AgentSpace.AgentSpaceId
+      ServiceId: aws
+      Configuration:
+        SourceAws:
+          AccountId: !Ref SecondaryAccountId
+          AccountType: source
+          AssumableRoleArn: !Ref SecondaryAccountRoleArn
+
+  Skill:
+    Type: AWS::DevOpsAgent::Asset
+    Condition: HasSkill
+    # The type is PUBLIC in the CloudFormation registry; cfn-lint's bundled schema does not know it
+    # yet and reports a false-positive E3006. Remove this once cfn-lint ships the schema.
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+            - E3006
+    Properties:
+      AgentSpaceId: !GetAtt AgentSpace.AgentSpaceId
+      AssetType: skill
+      Metadata:
+        name: !Ref SkillName
+        description: !Ref SkillDescription
+        agent_types:
+          - GENERIC
+      Files:
+        - Path: SKILL.md
+          ContentText: !Ref SkillContent
+
+Outputs:
+  AgentSpaceId:
+    Description: The Agent Space id
+    Value: !GetAtt AgentSpace.AgentSpaceId
+  AgentSpaceArn:
+    Description: The Agent Space ARN (needed to trust it from secondary-account roles)
+    Value: !GetAtt AgentSpace.Arn

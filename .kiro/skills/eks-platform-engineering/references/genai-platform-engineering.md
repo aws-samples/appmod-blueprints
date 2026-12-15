@@ -40,7 +40,7 @@ reference example  +  target schema/CRD  +  a precise prompt (or spec)  →  gen
 ```
 
 Examples from the platform:
-- **Generate a kro composition** — "use the S3 `ResourceGraphDefinition` as a template and create a `ddb-table` composition from this DynamoDB ACK CRD; only required properties except `billingMode: PAY_PER_REQUEST`; 4 params." Developers then self-serve the resulting custom resource. *(On a KubeVela platform, the analogous task is generating an OAM `ddb-table` component into `vela-system`.)*
+- **Generate a kro composition** — "use the S3 `ResourceGraphDefinition` as a template and create a `ddb-table` composition from this DynamoDB ACK CRD; only required properties except `billingMode: PAY_PER_REQUEST`, plus an optional `awsTags: "map[string]string"` map layered onto the table's tags; 4 params." The `awsTags` field is required because the self-service Backstage template stamps the platform's SpringClean tags onto `spec.awsTags`; a composition that omits it makes the generated table fail to sync. Developers then self-serve the resulting custom resource. *(On a KubeVela platform, the analogous task is generating an OAM `ddb-table` component into `vela-system`.)*
 - **Generate a Backstage template** — "use the S3 Backstage template's folder structure and stages to create a DynamoDB template; reference this composition." Produces `template.yaml` + `skeleton/` (catalog-info + manifests).
 - **Generate a deployment manifest** — "create the application manifest using these templates, in strict dependency order: DynamoDB table → service account → app → path-based ingress; default/required params; reference `src/` for context."
 

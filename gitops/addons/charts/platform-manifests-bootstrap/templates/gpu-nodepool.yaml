@@ -4,14 +4,11 @@ kind: NodePool
 metadata:
   name: gpu
 spec:
+  # Rendered from `gpu.disruption` in values.yaml, where the shipped shape and the
+  # Karpenter budget semantics behind it are documented. A consumer picks its own
+  # maintenance window by overriding that key -- do not inline a shape here.
   disruption:
-    consolidationPolicy: WhenEmptyOrUnderutilized
-    consolidateAfter: 5m
-    budgets:
-    - nodes: "30%"
-      schedule: "0 20 * * *"
-      duration: 2h
-    - nodes: "0"
+{{- toYaml .Values.gpu.disruption | nindent 4 }}
   template:
     metadata:
       labels:
