@@ -56,3 +56,15 @@ def test_ddb_template_passes_resource_prefix():
     assert "resource_prefix: ${{ steps['fetchSystem'].output.entity.spec.resource_prefix }}" in template
     skeleton = open(os.path.join(DDB_TPL, "skeleton", "manifests", "kro-dynamodb-table.yaml")).read()
     assert re.search(r"^  resourcePrefix: \$\{\{values\.resource_prefix\}\}$", skeleton, re.M)
+
+
+def test_kubevela_amp_secret_key_follows_prefix():
+    """The OAM amp-workspace-secrets ExternalSecret reads <prefix>/platform/amp."""
+    paths = glob.glob(os.path.join(REPO, "platform", "oam", "definitions", "components", "*.cue"))
+    paths += glob.glob(os.path.join(REPO, "gitops", "addons", "charts", "kubevela", "templates", "components", "*.yaml"))
+    offenders = [os.path.relpath(p, REPO) for p in paths if '"peeks/platform/amp"' in open(p).read()]
+    assert not offenders, f"literal peeks/platform/amp in: {offenders}"
+    values = yaml.safe_load(open(os.path.join(REPO, "gitops", "addons", "charts", "kubevela", "values.yaml")))
+    assert values["global"]["resourcePrefix"] == "peeks"
+    registry = yaml.safe_load(open(os.path.join(REPO, "gitops", "addons", "registry", "platform.yaml")))
+    assert "resource_prefix" in registry["kubevela"]["valuesObject"]["global"]["resourcePrefix"]
