@@ -1,7 +1,7 @@
 # Design: Record DORA deployments from Argo Rollouts via SQS
 
-Status: Implemented on branch `feat/dora-rollout-sqs` (one PR). This doc describes what was built; where it differs from earlier review rounds, the change is noted.
-Scope: `argo-rollouts` addon, `ack-pod-identity` and `crossplane-pod-identity` (argo-rollouts identity), a new hub-side `devlake-spoke-queue` addon and `DevlakeSpokeQueue` RGD, `devlake` chart (shared consumer), `cicd-pipeline` RGD (one ConfigMap added, the push-based DORA path removed), both cluster providers, `kind-kro-ack` and `kind-crossplane` (a new `<prefix>-cluster-mgmt-sqs` role), and both teardown sweeps.
+Status: Implemented in #1338 (open), branch `feat/dora-rollout-sqs`. This doc matches that branch at `aab4969f`; where it differs from earlier review rounds, the change is noted.
+Scope: `argo-rollouts` addon, `ack-pod-identity` and `crossplane-pod-identity` (argo-rollouts identity), a new hub-side `devlake-spoke-queue` addon and `DevlakeSpokeQueue` RGD, `devlake` chart (shared consumer), `cicd-pipeline` RGD (one ConfigMap added, the push-based DORA path removed), both cluster providers, `kind-kro-ack` and `kind-crossplane` (a new `<prefix>-cluster-mgmt-sqs` role), `scripts/create-cross-account-roles.sh`, both teardown sweeps, and an AMP alert in `observability-aws`.
 
 ## Problem
 
@@ -32,18 +32,19 @@ The measuring-platform-success blog (`containers-blog-maelstrom/measuring-platfo
 ```
 spoke (labeled enable_devlake_spoke_queue=true, environment=dev|prod)     hub, devlake namespace
 Rollout ─ Healthy / Degraded ─┐
-argo-rollouts notifications ──┴─awssqs──▶ SQS <prefix>-dora-<spoke>   (in the spoke's region)
+argo-rollouts notifications ──┴─awssqs──▶ SQS <prefix>-dora-<spoke>   (the spoke's account and region)
   (default subscription: every Rollout)        │  long poll
                                                ▼
-                                     EventSource dora-deployments-<spoke>      (per spoke, Pod Identity)
+                                     EventSource dora-deployments-<spoke>      (per spoke, Pod Identity,
+                                                                                consumer role in the hub's account)
                                                │  publishes
                                                ▼
                                      EventBus dora-deployment-events           (shared, devlake chart)
                                                │
                                                ▼
                                      Sensor dora-deployments-<spoke>           (per spoke, runs as
-                                               │  submits, with this spoke's      dora-deployment-sensor)
-                                               │  DevLake environment
+                                               │  submits, with this spoke's      dora-deployment-sensor;
+                                               │  DevLake environment             retried, alerted in AMP)
                                                ▼
                                      WorkflowTemplate dora-record-deployment   (shared, devlake chart)
                                        read ConfigMap dora-app-<namespace>     (written by cicd-pipeline)
@@ -57,14 +58,16 @@ Principles:
 
 - The spoke sends a **plain rollout event that knows nothing about DevLake**. All DevLake details stay on the hub.
 - **One queue per spoke, created from the fleet.** Each spoke's cluster secret produces that spoke's queue, EventSource and Sensor on the hub. No cluster names are hard-coded or derived from `resourcePrefix`; `resourcePrefix` only namespaces the queue name within the account. New spokes get a queue automatically.
-- **The queue is in the spoke's region.** The spoke sends within its region; the hub EventSource polls the queue there.
+- **The queue is in the spoke's region and account; everything else is on the hub.** The spoke sends within its region and account; the hub's EventSource polls the queue there. The consumer's IAM role and pod identity association are in the hub's account, and the queue policy allows that role by ARN, so a spoke in another account works the same way (section 6). Nothing DORA-specific is installed on a spoke except its Rollouts notification config.
 - **The environment comes from the hub's view of the spoke, not from the sender.** It is the spoke cluster secret's `environment` label, mapped to a DevLake environment. Each spoke's argo-rollouts role can send only to its own queue (exact ARN), so a dev spoke can't produce PRODUCTION records.
 - **The pipeline owns everything app-specific.** The consumer is generic: it knows nothing about GitLab, the `team-` namespace convention, or ECR naming. `cicd-pipeline` records, per app, the DevLake connection name, the real repo URL and the image repository in one ConfigMap in `devlake`. Events from namespaces without such a ConfigMap are skipped.
 - DevLake stays private. The hub pulls from SQS, so nothing is exposed.
 
 ### How it's triggered
 
-There is no schedule. The EventSource long-polls its queue (each receive waits up to 20 seconds). When the Rollouts controller sends a message, the EventSource receives it within seconds, publishes it on `dora-deployment-events`, and the spoke's Sensor creates a `dora-record-deployment` Workflow. The EventSource deletes the message from SQS once the bus has it, so retries live in the workflow.
+There is no schedule. The EventSource long-polls its queue (each receive waits up to 20 seconds). When the Rollouts controller sends a message (the `awssqs` notifier sends with `DelaySeconds: 10`), the EventSource receives it within about 10–30 seconds, publishes it on `dora-deployment-events`, and the spoke's Sensor creates a `dora-record-deployment` Workflow.
+
+The EventSource deletes the message from SQS once the bus has it, and in Argo Events v1.9.10 the JetStream Sensor acks every event after its trigger runs, whether the trigger succeeded or not. So nothing is redelivered after that point: retries live in the Sensor's trigger (a failed submit) and in the workflow (a failed record), and a record lost after both is alerted on (sections 4, 6 and 9).
 
 ### DevLake API support (checked against the source)
 
@@ -90,16 +93,14 @@ There is no schedule. The EventSource long-polls its queue (each receive waits u
   "images": ["<image of each container in the pod template>", "..."],
   "revision": "<rollout.argoproj.io/revision annotation>",
   "podHash": "<rollout.status.currentPodHash>",
-  "finishedAt": "<condition lastTransitionTime, else the notification time>"
+  "finishedAt": "<the time the notification is sent, UTC>"
 }
 ```
 
 - There's no `environment` field: the hub sets it from the spoke's cluster secret.
 - `images` lists **every** container, so a sidecar listed first doesn't hide the app image. The consumer picks the one from the app's image repository.
-- `finishedAt` is the time the rollout reached the state, not when the notification was sent:
-  - SUCCESS: `lastTransitionTime` of the `Healthy` condition;
-  - FAILURE: `lastTransitionTime` of the `Progressing` condition (reason `RolloutAborted` when aborted);
-  - if the condition is missing, the notification time.
+- `finishedAt` is the time the notification is sent. **Differs from review:** an earlier revision used the `Healthy` / `Progressing` condition's `lastTransitionTime`, but the trigger fires in the reconcile that reaches the state, when those conditions still hold the previous revision's time (seen on a cluster: revision 2 went out stamped with revision 1's time). The send is within seconds of the state change.
+- There is no deployment duration: a Rollout doesn't expose when its ReplicaSet was created, so the record's created, started and finished dates are all `finishedAt`. DevLake's DORA metrics read only the finished date.
 - `uid` and `revision` together identify one rollout of one Rollout object. `uid` keeps record ids unique across two spokes with the same `environment` label and after a Rollout is deleted and re-created, which restarts its revisions at 1. `podHash` is for debugging only.
 - `result` is `SUCCESS` or `FAILURE`, the only deployment results DevLake beta14 defines (`core/models/domainlayer/devops/cicd_pipeline.go`). There's no `ABORT`, so an aborted canary is a `FAILURE`.
 
@@ -136,6 +137,7 @@ The managed ACK capability can only act through `<prefix>-cluster-mgmt-*` roles 
 - No AWS managed policy (`AmazonSQSFullAccess` is account-wide). An inline `sqs-dora-queues` policy allows only `CreateQueue`, `DeleteQueue`, `Get/SetQueueAttributes`, `GetQueueUrl`, `Tag/UntagQueue` and `ListQueueTags` on `arn:aws:sqs:*:<account>:<prefix>-dora-*`.
 - `common/scripts/mgmt-roles-verify.sh` (`privilegedSteps: external`) checks the role and its inline policy.
 - `config.yaml`: `sqs` is listed for `hub.iam.clusterMgmtRoleArns` (bring your own).
+- `scripts/create-cross-account-roles.sh` (the manual helper for spokes in another account): creates `<prefix>-cluster-mgmt-sqs` in the spoke's account with the same inline policy, scoped to that account's `<prefix>-dora-*` queues. It also gives `rds` the policy entries it lacked, which stopped the script under `set -u` before any later role. The script's other roles are broader than the same-account ones; tightening them is a separate PR.
 
 ### 3. Teardown sweeps
 
@@ -151,8 +153,9 @@ The `DevlakeSpokeQueue` graph orders deletion (section 6), so a queue normally g
 |---|---|
 | `values.yaml` (new) | The chart's own values (the upstream DevLake values stay in `configs/devlake/values.yaml`). |
 | `templates/dora-deployment-events-eventbus.yaml` | EventBus `dora-deployment-events` (JetStream, 3 replicas, same spec as the team namespaces) and its PDB. Named, not `default`, so nothing else in the namespace uses it by accident. |
-| `templates/dora-deployment-sensor-rbac.yaml` | ServiceAccount `dora-deployment-sensor`, which every per-spoke Sensor runs as. It may only create Workflows in `devlake`. |
+| `templates/dora-deployment-sensor-rbac.yaml` | ServiceAccount `dora-deployment-sensor`, which every per-spoke Sensor runs as. It may only `create` and `list` Workflows in `devlake` and `get` the `dora-record-deployment` WorkflowTemplate: the `argoWorkflow` trigger reads the template before submitting and lists Workflows after (both were PermissionDenied on a cluster without them). |
 | `templates/dora-record-deployment-workflowtemplate.yaml` | WorkflowTemplate `dora-record-deployment`, its ServiceAccount, and a Role that can only `get` ConfigMaps and report step results. |
+| `templates/dora-deployment-tracking-hub-configmap.yaml` | ConfigMap `dora-deployment-tracking-hub` with the hub's account (`hubAccountId`, from the hub's cluster secret), which every `DevlakeSpokeQueue` instance reads (section 6). The render fails if the account is empty. |
 
 Values:
 
@@ -172,9 +175,9 @@ There is **no dry-run phase**: `dryRun` defaults to `false`, and the push-based 
 2. **Read `dora-app-<namespace>`.** Missing: not a pipeline app, skipped. Present but incomplete: fail.
 3. **Pick the app image:** the image from the ConfigMap's `imageRepository` with a 40-hex commit tag, in any container. None (placeholder, gate or another app's image): skipped.
 4. **Check the DevLake connection by name.** 404: skipped.
-5. **Post the record:** id `<uid>-<revision>-<result>`, `environment` from the trigger, one deployment commit (`repoUrl` from the ConfigMap, `commitSha` from the image tag), start = finish = `finishedAt`. `refName` is left out: a rollout event doesn't say which branch it came from.
+5. **Post the record:** id `<uid>-<revision>-<result>`, `environment` from the trigger, one deployment commit (`repoUrl` from the ConfigMap, `commitSha` from the image tag), created = started = finished = `finishedAt`. `refName` is left out: a rollout event doesn't say which branch it came from.
 
-Kubernetes or DevLake being unavailable exits non-zero, and `retryStrategy` retries (6 attempts, exponential backoff, about 10 minutes). `argo_workflows_dora_record_deployment_failed_total{environment}` counts workflows that failed after every retry; a failure there is a lost record.
+Kubernetes or DevLake being unavailable exits non-zero, and `retryStrategy` retries (6 attempts, exponential backoff, about 10 minutes). `argo_workflows_dora_record_deployment_failed_total{environment}` counts workflows that failed after every retry; a failure there is a lost record. It counts only Workflows that ran: a Sensor that can't submit one is covered by the trigger's retry and the alert in section 9. This metric isn't in AMP yet (follow-up, see open questions).
 
 ### 5. `dora-app-<namespace>` ConfigMap (`cicd-pipeline` RGD)
 
@@ -199,18 +202,19 @@ data:
 
 | Resource | Notes |
 |---|---|
-| `IAMRoleSelector`s for `sqs`, `iam`, `eks` | Route the instance's ACK resources to `<prefix>-cluster-mgmt-*`. Scoped by `resourceLabelSelector: kro.run/instance-name`, so spokes never claim each other's resources. |
-| `Queue` `<prefix>-dora-<spoke>` | Standard queue in the spoke's region (`services.k8s.aws/region`). 4-day retention, SSE, a policy denying non-TLS requests, tagged `platform.gitops.io/prefix` and `platform.gitops.io/cluster`. |
-| `Policy` + `Role` `<prefix>-dora-<spoke>-consumer` | `ReceiveMessage`, `DeleteMessage`, `GetQueueUrl`, `GetQueueAttributes` on this queue only. Trusted for Pod Identity. |
-| `ServiceAccount` + `PodIdentityAssociation` `dora-deployments-<spoke>` | On the hub (`hubClusterName`). Argo Events v1.9.10 uses aws-sdk-go v1.47.11, the first v1 release with Pod Identity support, and the SQS source uses the default credential chain. |
-| `EventSource` `dora-deployments-<spoke>` | `sqs.rollout`: this queue, the spoke's region, `waitTimeSeconds: 20`, `jsonBody: true`, on `dora-deployment-events`. |
-| `Sensor` `dora-deployments-<spoke>` | Runs as `dora-deployment-sensor`; submits `dora-record-deployment` with `body` and this spoke's `environment`. |
+| `hubSettings` (`externalRef`, read only) | The devlake chart's `dora-deployment-tracking-hub` ConfigMap, in the same namespace on the hub: the hub's account. The instance is rendered from the spoke's cluster secret, which carries only the spoke's account. |
+| `IAMRoleSelector`s for `sqs`, `iam`, `eks` | Route the instance's ACK resources to `<prefix>-cluster-mgmt-*`: `sqs` in the **spoke's** account (the queue), `iam` and `eks` in the **hub's** account (the consumer). Scoped by `resourceLabelSelector: kro.run/instance-name`, so spokes never claim each other's resources. |
+| `Policy` + `Role` `<prefix>-dora-<spoke>-consumer` | In the hub's account. `ReceiveMessage`, `DeleteMessage`, `GetQueueUrl`, `GetQueueAttributes` on this queue only (the ARN is built, not read from the queue, so the graph has no cycle). Trusted for Pod Identity. |
+| `Queue` `<prefix>-dora-<spoke>` | Standard queue in the spoke's region (`services.k8s.aws/region`) and account. 4-day retention, SSE, tagged `platform.gitops.io/prefix` and `platform.gitops.io/cluster`. Its policy denies non-TLS requests and allows only the consumer role, by ARN, to read it, which is what lets a hub in another account read the queue. The queue is created after the role. |
+| `ServiceAccount` + `PodIdentityAssociation` `dora-deployments-<spoke>` | On the hub (`hubClusterName`), in the hub's account. Argo Events v1.9.10 uses aws-sdk-go v1.47.11, the first v1 release with Pod Identity support, and the SQS source uses the default credential chain. |
+| `EventSource` `dora-deployments-<spoke>` | `sqs.rollout`: this queue, the spoke's region, `queueAccountId` the spoke's account (otherwise the queue is looked up in the hub's), `waitTimeSeconds: 20`, `jsonBody: true`, on `dora-deployment-events`. |
+| `Sensor` `dora-deployments-<spoke>` | Runs as `dora-deployment-sensor`; submits `dora-record-deployment` with `body` and this spoke's `environment`. The trigger has `atLeastOnce: true` and a `retryStrategy` (6 steps from 5s, factor 2: about 2.5 minutes). In Argo Events v1.9.10 a trigger without `atLeastOnce` runs in the background, so its retry never sees an error. A retry after a submit that did succeed adds a second Workflow, which writes the same record id. The Sensor pods are annotated for AMP's `kubernetes-pods` scrape job. |
 
 Every ACK resource has `peeks/depends-on` on its selector. kro creates the selector first (the managed ACK capability caches "no role selected" and never re-checks) and deletes it last, so no Queue, Role or PodIdentityAssociation is left stuck.
 
 IAM role names are `<prefix>-dora-<spoke>-consumer`. With a 34-character spoke name (the `kro-clusters` limit), that fits IAM's 64 characters only with a prefix of 15 characters or fewer.
 
-**Chart** `gitops/addons/charts/devlake-spoke-queue`: renders one instance named after the spoke. `environmentMap` maps the cluster secret's `environment` label (`dev` → `DEVELOPMENT`, `prod` → `PRODUCTION`); any other label renders nothing. An empty value from the cluster secret fails the render.
+**Chart** `gitops/addons/charts/devlake-spoke-queue`: renders one instance named after the spoke. `environmentMap` maps the cluster secret's `environment` label (`dev` → `DEVELOPMENT`, `prod` → `PRODUCTION`); any other label renders nothing. An empty `resourcePrefix` defaults to `peeks`, like the spoke's grant and subscription (section 7) and the platform's other charts; any other empty value from the cluster secret fails the render.
 
 **Registry** (`registry/platform.yaml`):
 
@@ -226,8 +230,9 @@ IAM role names are `<prefix>-dora-<spoke>-consumer`. With a 34-character spoke n
 
 **Shared triggers and templates** (`configs/argo-rollouts/values.yaml`, a plain values file that the ApplicationSet doesn't template):
 
-- `trigger.on-dora-success` (`phase == 'Healthy'`) and `trigger.on-dora-failure` (`phase == 'Degraded' || abort == true`), both `oncePer` the revision annotation.
-- `template.dora-event-success` / `-failure`: the message is `dict … | toJson`, so names are escaped, not spliced into JSON. `finishedAt` comes from the `Healthy` or `Progressing` condition's `lastTransitionTime`, else the current UTC time.
+- `trigger.on-dora-success` (`phase == 'Healthy'`, `observedGeneration` equal to the Rollout's generation, and `currentPodHash == stableRS`) and `trigger.on-dora-failure` (the same `observedGeneration` guard, then `phase == 'Degraded' || abort == true`), both `oncePer` the revision annotation.
+  - The guards: the trigger is also evaluated right after a spec change, when the revision is already the new one but the status still describes the previous one. Without them, a revision with a bad image was sent as SUCCESS at the moment of the update (seen on a cluster).
+- `template.dora-event-success` / `-failure`: the message is `dict … | toJson`, so names are escaped, not spliced into JSON. `finishedAt` is the current UTC time (see the event schema).
 
 **Per cluster** (`registry/gitops.yaml`, `argo-rollouts.valuesObject.notifications.notifiers`):
 
@@ -237,7 +242,7 @@ service.awssqs: |
 subscriptions: |
   {{- if and (eq (index .metadata.labels "enable_devlake_spoke_queue") "true") (has (index .metadata.labels "environment") (list "dev" "prod")) }}
   - recipients:
-      - awssqs:{{.metadata.annotations.resource_prefix}}-dora-{{.metadata.annotations.aws_cluster_name}}
+      - awssqs:{{default "peeks" (index .metadata.annotations "resource_prefix")}}-dora-{{.metadata.annotations.aws_cluster_name}}
     triggers: [on-dora-success, on-dora-failure]
     selector: '!dora.platform/exclude'
   {{- end }}
@@ -245,9 +250,9 @@ subscriptions: |
 
 - A **default subscription**: every Rollout reports, so apps need no annotation and `appmod-service` doesn't change. Rollouts KubeVela creates are covered too. A Rollout labeled `dora.platform/exclude` is skipped.
 - Same gate and environment mapping as the hub-side addon, so a spoke never sends to a queue that doesn't exist.
-- **Differs from review:** the subscription is a string under `notifiers`, not the chart's `notifications.subscriptions` list. The appset chart passes `valuesObject` through `toYaml`, and the ApplicationSet controller only templates string values, so a list can't be made conditional per cluster. The chart writes the `notifiers` map into the ConfigMap as-is, so the result is the same `subscriptions` key.
+- **Differs from review:** the subscription is a string under `notifiers`, not the chart's `notifications.subscriptions` list. The appset chart passes `valuesObject` through `toYaml`, and the ApplicationSet controller only templates string values, so a list can't be made conditional per cluster. The chart writes the `notifiers` map into the ConfigMap as-is, so the result is the same `subscriptions` key. Verified on argo-rollouts chart 2.40.9 and 2.43.12 (the same template); re-check on a chart bump, since a chart that iterated notifier keys would drop `subscriptions` without any error.
 
-**IAM** (`ack-pod-identity` and `crossplane-pod-identity`, the `argo-rollouts` policy): a `DoraRolloutEvents` statement allows `sqs:SendMessage` and `sqs:GetQueueUrl` on exactly `arn:aws:sqs:<region>:<account>:<prefix>-dora-<cluster>`. Both charts gained `aws.resourcePrefix`, passed from `resource_prefix` in `registry/core.yaml`.
+**IAM** (`ack-pod-identity` and `crossplane-pod-identity`, the `argo-rollouts` policy): a `DoraRolloutEvents` statement allows `sqs:SendMessage` and `sqs:GetQueueUrl` on exactly `arn:aws:sqs:<region>:<account>:<prefix>-dora-<cluster>`. Both charts gained `aws.resourcePrefix`, passed from `resource_prefix` in `registry/core.yaml`; empty defaults to `peeks`, so the grant, the subscription and the hub's queue always name the same queue (an empty prefix would otherwise give `-dora-<cluster>`, a legal queue name that fails only at send time).
 
 ### 8. Remove the push-based path (`cicd-pipeline` RGD)
 
@@ -261,18 +266,22 @@ subscriptions: |
 
 Kept: CI (`gitlab-webhook`, `gitlab-workflow-trigger`), `doraincident`, `dorapullrequest`, the DORA setup, and `dora-app-<namespace>`. `prodClusterName` is unused now but kept, so existing CICDPipeline instances still validate.
 
+### 9. Lost-record alert (`observability-aws`)
+
+`amp-alerting-rules.yaml` gains a `peeks-dora-deployment-tracking` group with `DoraDeploymentNotRecorded`: `argo_events_action_retries_failed_total` increased in the last 15 minutes on a `dora-deployments-*` Sensor, so a rollout event was lost after the trigger's retries. `severity: info` on purpose: the AMP AlertManager routes only `warning|critical` to the AIOps agent, and a lost record is a data gap, not a workload it can fix through GitOps. It shows as a firing `ALERTS` series (Grafana, the AMP query API). Turned off with `amp.alerting.doraDeployment.enabled: false`.
+
 ## Behavior changes
 
 - **Deployment frequency goes up.** Every rollout gets recorded, including rollbacks, re-promotes, and Kargo promotions, not only pushes. That's more accurate, but trends will step up after the change.
 - **Only production moves the dashboards.** `DEVELOPMENT` records are kept, but DevLake's DORA calculations only use `PRODUCTION` deployments (see DevLake API support).
-- **Start time is the finish time.** Lead time is measured to `finishedDate`, so the impact is small.
+- **No deployment duration.** Created, started and finished are the same time (see the event schema). Lead time is measured to `finishedDate`, so the impact is small.
 - **One commit per deployment.** Only the image commit is recorded, not every commit in the push. In beta14, lead time matches a PR to its first production deployment through `commits_diffs` and the PR's `mergeCommitSha`, not through the list of commits on the deployment.
 - **No `refName`.** The push path sent `refs/heads/main`; a rollout event doesn't carry the branch.
 - **No timeout.** A rollout paused for manual promotion is recorded whenever it resolves.
-- **Same commit, several records.** Records are keyed by Rollout `uid` and revision, so redeploying a commit, or rolling back to it, adds a new record. A SUCCESS and a FAILURE at the same revision (an aborted canary that is then retried) are kept separate by the `result` suffix.
+- **Same commit, several records.** Records are keyed by Rollout `uid` and revision, so redeploying a commit, or rolling back to it, adds a new record. A rollback's record carries the older commit it brings back, so DevLake counts that commit as deployed again: in deployment frequency, and in lead time measured from that commit. A SUCCESS and a FAILURE at the same revision (an aborted canary that is then retried) are kept separate by the `result` suffix.
 - **A second abort of the same revision isn't recorded.** `oncePer` sends one FAILURE per revision.
-- **One consumer template for all apps.** If it's broken, no app records deployments; events wait in SQS for 4 days. Watch each queue's `ApproximateAgeOfOldestMessage` and the failure metric.
-- **Delivery.** Standard queue: at-least-once and unordered, which is harmless because ids are deterministic and each record carries its timestamps. A workflow failure after the EventSource has handed the message to the bus is not redelivered; the retry strategy and the failure metric cover it.
+- **One consumer template for all apps.** If it's broken, no app records deployments. Events wait in SQS (4 days) only while an EventSource is down; once it has read a message, a broken Sensor or template loses the record after the retries. Watch each queue's `ApproximateAgeOfOldestMessage`, the `DoraDeploymentNotRecorded` alert and the workflow failure metric.
+- **Delivery.** Standard queue: at-least-once and unordered, which is harmless because ids are deterministic and each record carries its timestamps. Nothing is redelivered after the EventSource hands a message to the bus: the trigger's retry covers a failed submit, the workflow's retry a failed record, and the alert reports what both couldn't save.
 - **Pipeline role privileges drop:** no cluster-admin on the dev spoke, no view on prod, no `eks:DescribeCluster`.
 
 ## Verification
@@ -284,19 +293,24 @@ Kept: CI (`gitlab-webhook`, `gitlab-workflow-trigger`), `doraincident`, `dorapul
 - `test_dora_rollout_notifications.py`: the gated subscription (and that it matches the hub-side selector), the recipient against the RGD's queue name, the spoke-region notifier, the triggers, the exact event JSON (and escaping), an end-to-end run of a rendered spoke event through the real script, and both charts' IAM grant.
 - The existing install, privileged-offload, teardown-sweep, app-residue and DORA setup tests, updated for the ninth `cluster-mgmt` service and the new sweep cases.
 
-**Not verified on a cluster** (the planned spike was skipped):
+**On a cluster** (instead of the planned spike): a full workshop install of the branch in a test account, **kind-kro-ack only**, same account, hub and spokes in us-west-2. The prod spoke had no nodes (the account's vCPU quota), so everything below ran on the dev spoke (`DEVELOPMENT` records); production records weren't exercised.
 
-1. The Rollouts `awssqs` notifier picks up the IRSA role through the default chain, on kro-ack and on Crossplane (after section 1).
-2. kro keeps the controller's `notified.notifications.argoproj.io` annotation on Rollouts it manages. If kro strips it, `oncePer` can't track what it sent and notifications repeat on every reconcile.
-3. kro creates `dora-app-<namespace>` in `devlake` from a CICDPipeline in another namespace, and deletes it with the instance.
-4. ACK creates the queue through `<prefix>-cluster-mgmt-sqs` and the IAM resources through the per-instance selectors; deleting an instance leaves no stuck CRs.
-5. `phase == 'Degraded'` and `abort == true` produce exactly one FAILURE for an aborted canary, and the `Healthy` / `Progressing` conditions carry the expected `lastTransitionTime` on argo-rollouts v1.8.
-6. A rollback (A, B, back to A) produces three SUCCESS events with three revisions.
-7. Lead time in webhook-only mode: beta14 computes it through `commits_diffs` and PR `project_mapping`, so a webhook-only project may show no lead time whatever this design does. Check what the old setup produced before comparing.
+| Check | Result |
+|---|---|
+| 1. The `awssqs` notifier assumes its IRSA role (`ack-pod-identity`) | **Verified on kro-ack.** Crossplane (`crossplane-pod-identity`, the new `skipPIA` trust branch) **not run**. |
+| 2. The `notified` annotation survives what reconciles the Rollout | **Verified** for a Rollout no controller manages (one send per revision over 7 revisions). The workshop's kro-managed `rust-microservice-*` Rollouts were recorded, but duplicates weren't checked. |
+| 3. kro creates `dora-app-<namespace>` in `devlake` and deletes it | **Creation verified** (the Rust app's deployments were recorded). Deletion with the instance **not run**. |
+| 4. ACK creates the queue and IAM resources through the per-instance selectors | **Creation verified** (both spokes' queues, consumers and pod identity associations). Deletion **not run**. |
+| 5. An aborted or degraded rollout gives exactly one FAILURE | **Verified:** a bad image tag gave one FAILURE at the progress deadline; the Rust app's failing analysis gave FAILURE records. |
+| 6. A rollback gives a new record | **Verified:** a rollback to an earlier image (revision 6) was recorded as a new SUCCESS. |
+| 7. Lead time in webhook-only mode | **Not checked.** beta14 computes it through `commits_diffs` and PR `project_mapping`, so a webhook-only project may show no lead time whatever this design does. |
+| Cross-account spokes | **Not run** (hermetic tests only). |
+
+The run found three bugs, all fixed on the branch: the Sensor's missing RBAC (`get` on the template, `list` on Workflows), `finishedAt` taking the previous revision's condition time, and a bad-image revision sent as SUCCESS on a stale status (the trigger guards in section 7).
 
 ## Workshop content
 
-The workshop content describes the old flow, a workflow in the team namespace that checks the Rollout right after the push. Update it with this change:
+Follow-ups, not in #1338. The workshop module is updated in the workshop repository (platform-engineering-on-eks MR !1128, merged together with #1338); the validation doc is still open. The changes:
 
 - **`70_MeasuringPlatformSuccess/72_DeploymentFrequency`, practice and failure-demo steps:** the record appears as a `dora-record-deployment` workflow in `devlake`, after Argo CD syncs and the canary completes or aborts, not as a workflow started by the push.
 - **Onboarding overview:** the Rollouts controller reports each rollout's outcome through the spoke's queue, and the hub records it.
@@ -307,10 +321,10 @@ The workshop content describes the old flow, a workflow in the team namespace th
 ## Open questions
 
 - **Queues outside the spoke's region:** not supported. If someone needs it, add a `dora_queue_region` cluster-secret annotation (both providers) read by the notifier, the addon values and the IAM grant.
-- **Cross-account spokes:** the design assumes hub and spokes share an account. Cross-account also needs an SQS queue policy that allows the spoke roles, plus `account` in `service.awssqs`.
+- **Cross-account `cluster-mgmt` roles are broad:** `create-cross-account-roles.sh` grants `IAMFullAccess` and `iam:*` (and other wildcards) on the spoke account's roles, more than the same-account install does. A separate PR aligns and tightens them.
 - **Other `environment` labels** (for example `staging`): map them to DevLake's `STAGING`/`TESTING`, or leave them unrecorded? They're unrecorded until added to `environmentMap`, the registry selector and the spoke subscription condition.
 - **`hub_cluster_name` from the prefix:** on kro-ack it is still `<prefix>-hub` (`rg-eks.yaml`), while cluster names are customer-supplied. `destinationHub` and the consumer's pod identity association depend on it. Tracked separately.
-- **Alert rule:** the failure metric exists; the Prometheus rule for it belongs with the platform's AMP rules.
+- **Workflow failure metric in AMP:** `dora_record_deployment_failed_total` is emitted by the Workflows controller, whose metrics are served over TLS with a self-signed certificate (`metricsConfig.secure` defaults to true in v3.6), so AMP's annotation-based job can't scrape it. Add a dedicated scrape job, then an alert next to `DoraDeploymentNotRecorded`.
 - **Two pipelines in one namespace:** today each pipeline deploys to its own namespace. If that ever changes, key the ConfigMap on namespace and rollout name.
 - **Fleet scale:** two small pods per spoke on the hub. A hub-side controller keeping one shared EventSource and Sensor up to date is the alternative if that becomes a problem.
 
