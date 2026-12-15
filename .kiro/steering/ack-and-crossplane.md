@@ -5,8 +5,8 @@ inclusion: auto
 # ACK and Crossplane: who serves what, and the IAM model
 
 Which controller actually reconciles a managed AWS resource, and how it gets its
-IAM identity. Every statement below carries the file it was read from, because an
-earlier draft of this file stated four of them wrongly. Read it before adding a
+IAM identity. Every statement below carries the file it was read from, because
+summaries of this model have repeatedly been wrong. Read it before adding a
 managed AWS resource to a chart or an RGD, and re-read the cited file rather than
 trusting a summary.
 
@@ -22,8 +22,8 @@ run in the EKS-managed control plane.
 The load-bearing evidence is the combination: **every `ack_*` flag is `false`** in
 `gitops/overlays/environments/control-plane/enabled-addons.yaml` (`ack_iam`,
 `ack_eks`, `ack_ec2`, `ack_ecr`, `ack_s3`, `ack_dynamodb`, `ack_efs`) **while the
-spokes are nonetheless provisioned by ACK**, and `rg-eks.yaml` is built entirely
-from `eks.`, `iam.` and `secretsmanager.services.k8s.aws` kinds. With no
+spokes are nonetheless provisioned by ACK**, and the ACK kinds in `rg-eks.yaml`
+are all from `eks.`, `iam.` and `secretsmanager.services.k8s.aws`. With no
 open-source controller enabled, only the capability can be reconciling them.
 
 - **Do not enable `ack_<service>` to obtain a CRD.** The capability already serves
@@ -44,9 +44,9 @@ open-source controller enabled, only the capability can be reconciling them.
 `gitops/addons/registry/platform.yaml` (`crossplane-base`) enables **family, iam,
 ec2, eks, rds, dynamodb, amp, grafana, kubernetes**. It does not enable s3.
 `gitops/addons/charts/crossplane-base/values.yaml` says "All providers disabled by
-default", and `platform.yaml` simply never sets `providers.s3` — that absence, not
-the empty default, is what decides it. The template guard is
-`crossplane-base/templates/providers.yaml` (`if .Values.providers.s3.version`).
+default". `platform.yaml` never sets `providers.s3.version`, so the chart default
+`""` applies and the guard in `crossplane-base/templates/providers.yaml`
+(`if .Values.providers.s3.version`) renders nothing.
 
 A `s3.aws.upbound.io` Bucket therefore has no CRD, and that is not a soft
 failure. Argo CD dry-runs every manifest before applying any wave, so a missing
@@ -56,11 +56,17 @@ resource sits in. The exception is a resource annotated
 enabled provider list before reaching for a Crossplane kind, and prefer ACK for a
 service the capability already serves.
 
+The repo still contains `s3.aws.upbound.io` consumers
+(`gitops/abstractions/crossplane/aws-resources/templates/compositions.yaml` and
+`gitops/addons/charts/kubevela/templates/components/s3-bucket.yaml`). Finding them
+does not mean s3 is supported: with the provider list above they have no CRD to
+render against.
+
 ### 3. The capability role is scoped, not empty — fix gaps with an IAMRoleSelector
 
-Two corrections to what this file used to claim. The role is named
-`<cluster-name>-ack-capability-role` (`rg-eks.yaml`, the `ackCapabilityRole`
-node), from `${schema.spec.name}` — the **cluster** name, not the resource prefix.
+The role is named `<cluster-name>-ack-capability-role` (`rg-eks.yaml`, the
+`ackCapabilityRole` node), from `${schema.spec.name}` — the **cluster** name, not
+the resource prefix.
 And it is **not** empty. On a control-plane fleet member it carries three inline
 policies:
 
@@ -70,13 +76,16 @@ policies:
   `iam:AttachRolePolicy`, `iam:UpdateAssumeRolePolicy` and more) scoped to
   `role/<cluster-name>-*`, plus a `DenyAttachAwsManagedPolicyOutsideAllowlist`
   statement. Note the allowlist is broad and includes `AmazonS3FullAccess`.
-- `SelfManageHub` — `eks:DescribeCluster`, `eks:UpdateClusterConfig` and Pod
-  Identity management on the cluster's own ARN.
+- `SelfManageHub` — `eks:DescribeCluster`, `eks:UpdateClusterConfig` and related
+  actions on its own cluster ARN, plus Describe/Update/Delete on its own Pod
+  Identity associations (`podidentityassociation/<cluster-name>/*`). Spokes do not
+  get this policy; it is gated on `fleetMember == "control-plane"`.
 
-So "the capability role can do nothing" is false. What remains true, and is the
-rule to follow, is that it carries **no per-service data-plane permissions**: an
-`IAMRoleSelector` maps a namespace to the `cluster-mgmt-*` role ACK assumes for
-resources in it, and **those** roles carry the service permissions.
+So the common reading "the capability role can do nothing" is false. What remains
+true, and is the rule to follow, is that it carries **no per-service data-plane
+permissions**: an `IAMRoleSelector` maps a namespace to the `cluster-mgmt-*` role
+ACK assumes for resources in it, and **those** roles carry the service
+permissions.
 
 A selector matches a namespace **and an API group**, not a namespace alone — see
 `gitops/addons/charts/devlake/templates/iam-role-selectors.yaml` for the hub
@@ -110,8 +119,9 @@ authoritative check.
 
 `s3.services.k8s.aws/v1alpha1`, kind `Bucket`, `spec` requires only `name`.
 
-- **Region comes from the `services.k8s.aws/region` annotation**, which every ACK
-  resource in this repo sets (`rg-eks.yaml` carries it on each node). There is no
+- **Region comes from the `services.k8s.aws/region` annotation**, which ACK
+  resources in this repo set (`rg-eks.yaml` carries it on nearly every node; the
+  Argo CD Capability node, which needs no region, does not). There is no
   `region` field in the spec. `createBucketConfiguration.locationConstraint` only
   has to agree with that annotation, and **must be omitted for us-east-1**, which
   S3 rejects as `InvalidLocationConstraint`. Setting locationConstraint and
@@ -157,13 +167,17 @@ exists" until `services.k8s.aws/adoption-policy: adopt-or-create` was set.
 `gitops/addons/registry/_defaults.yaml` sets `selfHeal: true`, and Deployments
 render `replicas` from values, so Argo CD sees `replicas: 0` as drift and restores
 it within seconds. Any runbook step that says "scale the Deployment to 0 first" is
-wrong here. The exception is the addons that pin `selfHeal: false` in their own
-registry entry — external-secrets, kubevela and kyverno, per the comment in that
-same file.
+wrong here. The one exception is kyverno, which pins `selfHeal: false` in its own
+entry (`gitops/addons/registry/security.yaml`). external-secrets
+(`gitops/addons/registry/core.yaml`) and kubevela
+(`gitops/addons/registry/platform.yaml`) set `selfHeal: true` explicitly. Do not
+trust the example list in the `_defaults.yaml` comment, which is out of date on
+those two.
 
-That file also sets **`prune: false`** and `preserveResourcesOnDeletion: true`.
-So removing the Application or its enable label does **not** delete the
-Deployments, and `.kiro/steering/cluster-lifecycle.md` states the rule plainly:
+That file also sets `syncPolicyAppSet.preserveResourcesOnDeletion: true`, so
+removing the Application or its enable label does **not** delete the
+Deployments. It also sets **`prune: false`**, so a normal sync will not delete
+them either, and `.kiro/steering/cluster-lifecycle.md` states the rule plainly:
 never flip `prune: true` on the cluster appsets to make a delete work. Use a
 one-off `argocd app sync <app> --prune`, which prunes for that operation only
 without changing the policy.
