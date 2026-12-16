@@ -1,0 +1,124 @@
+# S3BucketApp: an application-data S3 bucket on ACK, for callers that need to
+# control data retention, adoption and public access.
+#
+# WHY A SEPARATE RGD FROM rg-s3-bucket.yaml (s3bucket.kro.run / kind S3Bucket).
+# That RGD has one consumer (the Backstage s3-bucket-ack-kro template) and
+# hard-codes adoption-policy adopt-or-create, never sets deletion-policy and has
+# no publicAccessBlock. Changing its defaults would change what that template
+# produces, so this RGD sits beside it with a distinct group and kind
+# (s3bucketapp.kro.run / S3BucketApp). The two share no CRD, and the selector
+# below has a different name suffix and label, so instances of both kinds can
+# coexist in one namespace, even with the same instance name.
+#
+# DEFAULTS PROTECT DATA.
+#   deletionPolicy  default "retain". ACK's DeleteBucket is not recursive and
+#                   fails while any object remains, so "delete" leaves the CR
+#                   stuck in Deleting unless an operator empties the bucket.
+#   adoptionPolicy  default "create-only": no adoption annotation is rendered.
+#                   "adopt" / "adopt-or-create" are opt-in. Adopting runs
+#                   ReadOne then update, and the S3 controller deletes the
+#                   lifecycle, policy, tagging, CORS and encryption configuration
+#                   for every setting left nil, so adopting an existing bucket
+#                   strips it (steering ack-and-crossplane section 5).
+#   Forced retain   whenever adoptionPolicy is not "create-only", the rendered
+#                   deletion-policy is "retain" whatever deletionPolicy says: an
+#                   adopted bucket was not created by this instance, so removing
+#                   the instance must never delete it.
+#   publicAccessBlock  all four flags default true. Setting a flag false writes
+#                   false; it does not "leave it unset". An all-false block
+#                   protects nothing.
+#
+# NOT VERIFIED ON A CLUSTER. Rendered with helm/yq and the CEL expressions below
+# were evaluated offline with cel-python only; no kro/ACK cluster was available.
+# Before relying on it, apply one instance and check
+# `kubectl -n <ns> get bucket.s3.services.k8s.aws -o yaml`.
+apiVersion: kro.run/v1alpha1
+kind: ResourceGraphDefinition
+metadata:
+  name: s3bucketapp.kro.run
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  schema:
+    apiVersion: v1alpha1
+    kind: S3BucketApp
+    spec:
+      name: string
+      region: string
+      accountId: string
+      resourcePrefix: string | default="peeks"
+      # retain | delete. Forced to retain when adoptionPolicy is not create-only.
+      deletionPolicy: string | default="retain" enum="retain,delete"
+      # create-only (no annotation) | adopt | adopt-or-create.
+      adoptionPolicy: string | default="create-only" enum="create-only,adopt,adopt-or-create"
+      # ACK spelling (blockPublicACLs / ignorePublicACLs), all true by default.
+      publicAccessBlock:
+        blockPublicACLs: boolean | default=true
+        blockPublicPolicy: boolean | default=true
+        ignorePublicACLs: boolean | default=true
+        restrictPublicBuckets: boolean | default=true
+      # Optional extra AWS tags (cost allocation, compliance). Omitting leaves the bucket untagged.
+      awsTags: "map[string]string"
+    status:
+      bucketStatus: ${s3bucket.status.conditions}
+  resources:
+  - id: iamroleselector
+    template:
+      apiVersion: services.k8s.aws/v1alpha1
+      kind: IAMRoleSelector
+      metadata:
+        # Cluster-scoped: the namespace is in the name so two namespaces can use
+        # the same instance name. The -s3app suffix keeps it apart from the
+        # -s3 selector of s3bucket.kro.run.
+        name: ${schema.metadata.namespace}-${schema.metadata.name}-s3app
+      spec:
+        arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-s3
+        namespaceSelector:
+          names:
+            - ${schema.metadata.namespace}
+        resourceTypeSelector:
+          - group: s3.services.k8s.aws
+            kind: Bucket
+            version: v1alpha1
+        # Only the Bucket of this instance (appmod #813: a namespace-wide
+        # selector makes ACK loop on a second instance). The label is set on the
+        # Bucket below and is specific to this kind.
+        resourceLabelSelector:
+          matchLabels:
+            s3bucketapp.kro.run/instance: ${schema.metadata.name}
+  - id: s3bucket
+    readyWhen:
+      - ${s3bucket.status.conditions[0].status == "True"}
+    template:
+      apiVersion: s3.services.k8s.aws/v1alpha1
+      kind: Bucket
+      metadata:
+        name: ${schema.spec.name}
+        labels:
+          s3bucketapp.kro.run/instance: ${schema.metadata.name}
+        ownerReferences:
+          - apiVersion: kro.run/v1alpha1
+            kind: ${schema.kind}
+            name: ${schema.metadata.name}
+            uid: ${schema.metadata.uid}
+            blockOwnerDeletion: true
+            controller: false
+        # Two literal maps chosen by a ternary (CEL has no map '+'), so the
+        # adoption-policy key is absent for create-only and deletion-policy is
+        # forced to retain otherwise.
+        # peeks/depends-on references the selector: kro deletes by dependency
+        # order, so the selector (ACK's role for this Bucket) outlives the Bucket.
+        annotations: '${schema.spec.adoptionPolicy == "create-only" ? {"argocd.argoproj.io/tracking-id": schema.metadata.?annotations["argocd.argoproj.io/tracking-id"].orValue(""), "argocd.argoproj.io/sync-options": "Ignore=true,SkipDryRunOnMissingResource=true", "services.k8s.aws/region": schema.spec.region, "peeks/depends-on": iamroleselector.metadata.name, "services.k8s.aws/deletion-policy": schema.spec.deletionPolicy} : {"argocd.argoproj.io/tracking-id": schema.metadata.?annotations["argocd.argoproj.io/tracking-id"].orValue(""), "argocd.argoproj.io/sync-options": "Ignore=true,SkipDryRunOnMissingResource=true", "services.k8s.aws/region": schema.spec.region, "peeks/depends-on": iamroleselector.metadata.name, "services.k8s.aws/deletion-policy": "retain", "services.k8s.aws/adoption-policy": schema.spec.adoptionPolicy}}'
+      spec:
+        name: ${schema.spec.name}
+        # Placement comes from the region annotation. The constraint must agree
+        # with it and must be omitted for us-east-1 (InvalidLocationConstraint).
+        createBucketConfiguration: '${schema.spec.region != "us-east-1" ? {"locationConstraint": schema.spec.region} : {}}'
+        publicAccessBlock:
+          blockPublicACLs: ${schema.spec.publicAccessBlock.blockPublicACLs}
+          blockPublicPolicy: ${schema.spec.publicAccessBlock.blockPublicPolicy}
+          ignorePublicACLs: ${schema.spec.publicAccessBlock.ignorePublicACLs}
+          restrictPublicBuckets: ${schema.spec.publicAccessBlock.restrictPublicBuckets}
+        # awsTags as an S3 tagSet ({key,value}), keys sorted for reconcile stability.
+        tagging:
+          tagSet: '${schema.spec.?awsTags.orValue({}).map(k, k).sort().map(k, {"key": k, "value": schema.spec.awsTags[k]})}'
