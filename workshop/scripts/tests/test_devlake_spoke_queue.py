@@ -242,6 +242,39 @@ def test_lost_record_alert_matches_the_sensors_and_is_not_routed_to_the_agent(re
     assert not re.fullmatch(route, rule["labels"]["severity"])
 
 
+needs_promtool = pytest.mark.skipif(not shutil.which("promtool"), reason="promtool is required")
+
+
+@needs_helm
+@needs_promtool
+@pytest.mark.parametrize("name,values,eval_time,fires", [
+    # Argo Events creates the series at 1 on the first exhausted retry: increase() alone
+    # has no earlier sample and missed it (found in promtool by review).
+    ("first loss: series created at 1", "_x20 1x20", "22m", True),
+    ("later loss: 1 to 2", "1x30 2x20", "32m", True),
+    ("no new loss within the window", "1x30 2x20", "20m", False),
+    ("quiet after the window", "_x5 1x60", "40m", False),
+])
+def test_lost_record_alert_fires_on_each_loss_in_promtool(tmp_path, name, values, eval_time, fires):
+    (rule,) = _dora_alert()
+    (tmp_path / "rules.yaml").write_text(yaml.safe_dump({"groups": [{"name": "dora", "rules": [rule]}]}))
+    labels = {"cluster": "hub", "sensor_name": "dora-deployments-peeks-spoke-dev"}
+    exp = []
+    if fires:
+        lab = dict(labels, **rule["labels"])
+        exp = [{"exp_labels": lab, "exp_annotations": {
+            k: v.replace("{{ $labels.sensor_name }}", labels["sensor_name"]).replace("{{ $labels.cluster }}", labels["cluster"])
+            for k, v in rule["annotations"].items()}}]
+    series = ('argo_events_action_retries_failed_total{cluster="hub",'
+              'sensor_name="dora-deployments-peeks-spoke-dev",trigger_name="record-deployment"}')
+    (tmp_path / "test.yaml").write_text(yaml.safe_dump({
+        "rule_files": ["rules.yaml"], "evaluation_interval": "1m",
+        "tests": [{"name": name, "interval": "1m", "input_series": [{"series": series, "values": values}],
+                   "alert_rule_test": [{"eval_time": eval_time, "alertname": rule["alert"], "exp_alerts": exp}]}]}))
+    r = subprocess.run(["promtool", "test", "rules", "test.yaml"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 @needs_helm
 def test_lost_record_alert_can_be_turned_off():
     assert _dora_alert("amp.alerting.doraDeployment.enabled=false") == []

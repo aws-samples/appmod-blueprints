@@ -119,13 +119,28 @@ spec:
         # Workflow, even after its retries: the SQS message is already deleted, so that
         # deployment is missing from DevLake. severity=info on purpose: not routed to the
         # AIOps agent (the AlertManager routes warning|critical), shown as ALERTS in Grafana.
+        # Two cases: the counter grew (a later loss), or the series is new and already
+        # positive. Argo Events creates the series at 1 on the first exhausted retry, and
+        # increase() needs an earlier sample, so the first case alone misses the first loss.
         - name: peeks-dora-deployment-tracking
           rules:
             - alert: DoraDeploymentNotRecorded
               expr: |
-                sum by (cluster, sensor_name) (
-                  increase(argo_events_action_retries_failed_total{sensor_name=~"dora-deployments-.+"}[15m])
-                ) > 0
+                (
+                  sum by (cluster, sensor_name) (
+                    increase(argo_events_action_retries_failed_total{sensor_name=~"dora-deployments-.+"}[15m])
+                  ) > 0
+                )
+                or
+                (
+                  sum by (cluster, sensor_name) (
+                    argo_events_action_retries_failed_total{sensor_name=~"dora-deployments-.+"}
+                  ) > 0
+                  unless
+                  sum by (cluster, sensor_name) (
+                    argo_events_action_retries_failed_total{sensor_name=~"dora-deployments-.+"} offset 15m
+                  )
+                )
               labels:
                 severity: info
                 signal: dora-record-lost
