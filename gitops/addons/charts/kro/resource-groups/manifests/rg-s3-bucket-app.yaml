@@ -7,8 +7,12 @@
 # no publicAccessBlock. Changing its defaults would change what that template
 # produces, so this RGD sits beside it with a distinct group and kind
 # (s3bucketapp.kro.run / S3BucketApp). The two share no CRD, and the selector
-# below has a different name suffix and label, so instances of both kinds can
-# coexist in one namespace, even with the same instance name.
+# below has a different name suffix and its own label, so the two kinds share no
+# CRD. Distinct instance names are required within a namespace: kro sets
+# kro.run/instance-name on the children of every RGD, so an S3Bucket and an
+# S3BucketApp with the SAME name in the SAME namespace would both match the
+# -s3 selector. The own label s3bucketapp.kro.run/instance bounds the selector
+# of this kind.
 #
 # DEFAULTS PROTECT DATA.
 #   deletionPolicy  default "retain". ACK's DeleteBucket is not recursive and
@@ -24,9 +28,19 @@
 #                   deletion-policy is "retain" whatever deletionPolicy says: an
 #                   adopted bucket was not created by this instance, so removing
 #                   the instance must never delete it.
-#   publicAccessBlock  all four flags default true. Setting a flag false writes
-#                   false; it does not "leave it unset". An all-false block
-#                   protects nothing.
+#   publicAccessBlock  all four flags default true, and the Bucket reads them
+#                   with optional access (.?x.orValue(true)), so an instance that
+#                   omits the whole block still renders four true flags. Setting
+#                   a flag false writes false; it does not "leave it unset".
+#                   An all-false block protects nothing.
+#   Region          no createBucketConfiguration: placement comes from the
+#                   services.k8s.aws/region annotation, as in rg-s3-bucket.yaml.
+#   Enums           deletionPolicy / adoptionPolicy are plain strings: enum= is
+#                   used by no other RGD in this repo and could not be proven on
+#                   kro v0.9.2. Use exactly retain | delete and create-only |
+#                   adopt | adopt-or-create. Any adoptionPolicy other than
+#                   create-only renders that value as the adoption-policy
+#                   annotation (ACK rejects an unknown one) with forced retain.
 #
 # NOT VERIFIED ON A CLUSTER. Rendered with helm/yq and the CEL expressions below
 # were evaluated offline with cel-python only; no kro/ACK cluster was available.
@@ -48,9 +62,9 @@ spec:
       accountId: string
       resourcePrefix: string | default="peeks"
       # retain | delete. Forced to retain when adoptionPolicy is not create-only.
-      deletionPolicy: string | default="retain" enum="retain,delete"
+      deletionPolicy: string | default="retain"
       # create-only (no annotation) | adopt | adopt-or-create.
-      adoptionPolicy: string | default="create-only" enum="create-only,adopt,adopt-or-create"
+      adoptionPolicy: string | default="create-only"
       # ACK spelling (blockPublicACLs / ignorePublicACLs), all true by default.
       publicAccessBlock:
         blockPublicACLs: boolean | default=true
@@ -111,14 +125,11 @@ spec:
         annotations: '${schema.spec.adoptionPolicy == "create-only" ? {"argocd.argoproj.io/tracking-id": schema.metadata.?annotations["argocd.argoproj.io/tracking-id"].orValue(""), "argocd.argoproj.io/sync-options": "Ignore=true,SkipDryRunOnMissingResource=true", "services.k8s.aws/region": schema.spec.region, "peeks/depends-on": iamroleselector.metadata.name, "services.k8s.aws/deletion-policy": schema.spec.deletionPolicy} : {"argocd.argoproj.io/tracking-id": schema.metadata.?annotations["argocd.argoproj.io/tracking-id"].orValue(""), "argocd.argoproj.io/sync-options": "Ignore=true,SkipDryRunOnMissingResource=true", "services.k8s.aws/region": schema.spec.region, "peeks/depends-on": iamroleselector.metadata.name, "services.k8s.aws/deletion-policy": "retain", "services.k8s.aws/adoption-policy": schema.spec.adoptionPolicy}}'
       spec:
         name: ${schema.spec.name}
-        # Placement comes from the region annotation. The constraint must agree
-        # with it and must be omitted for us-east-1 (InvalidLocationConstraint).
-        createBucketConfiguration: '${schema.spec.region != "us-east-1" ? {"locationConstraint": schema.spec.region} : {}}'
         publicAccessBlock:
-          blockPublicACLs: ${schema.spec.publicAccessBlock.blockPublicACLs}
-          blockPublicPolicy: ${schema.spec.publicAccessBlock.blockPublicPolicy}
-          ignorePublicACLs: ${schema.spec.publicAccessBlock.ignorePublicACLs}
-          restrictPublicBuckets: ${schema.spec.publicAccessBlock.restrictPublicBuckets}
+          blockPublicACLs: ${schema.spec.?publicAccessBlock.?blockPublicACLs.orValue(true)}
+          blockPublicPolicy: ${schema.spec.?publicAccessBlock.?blockPublicPolicy.orValue(true)}
+          ignorePublicACLs: ${schema.spec.?publicAccessBlock.?ignorePublicACLs.orValue(true)}
+          restrictPublicBuckets: ${schema.spec.?publicAccessBlock.?restrictPublicBuckets.orValue(true)}
         # awsTags as an S3 tagSet ({key,value}), keys sorted for reconcile stability.
         tagging:
           tagSet: '${schema.spec.?awsTags.orValue({}).map(k, k).sort().map(k, {"key": k, "value": schema.spec.awsTags[k]})}'
