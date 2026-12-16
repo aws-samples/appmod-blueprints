@@ -149,7 +149,12 @@ authoritative check.
 RGD (`s3bucket.kro.run`, kind `S3Bucket`) is the established pattern: it creates
 its own `IAMRoleSelector` for `group: s3.services.k8s.aws` pointing at
 `<resourcePrefix>-cluster-mgmt-s3`, then the `Bucket` with the region annotation.
-Reuse it rather than hand-rolling a Bucket plus selector.
+Reuse it rather than hand-rolling a Bucket plus selector, **but only for a bucket
+you know is new**. Its schema (`rg-s3-bucket.yaml` lines 11-18) takes only
+`name`, `region`, `accountId`, `resourcePrefix` and `awsTags`: it exposes neither
+a retention setting (the `deletion-policy: retain` annotation is commented out,
+lines 51-55) nor `publicAccessBlock`. So it cannot apply the guards of §5 to an
+existing bucket; for that case, write a Bucket that sets them.
 
 ### 5. The S3 controller adopts an existing bucket, then strips it
 
@@ -167,12 +172,16 @@ intelligent-tiering, logging, request-payment, accelerate and versioning config
 are reset to their defaults the same way. The list is not exhaustive: treat any
 Bucket spec field you leave unset as "make it empty on the live bucket".
 
-Pointing a chart at an existing bucket therefore **removes that bucket's policy,
-lifecycle, tags, CORS, encryption, public access block, ownership controls,
-replication and website config, among others**, and a re-install that derives
-the same name silently adopts the previous environment's bucket and its data.
-Set the fields you care about, and force `deletion-policy: retain` when a name is
-supplied explicitly.
+Adoption itself is explicit in this repo: `rg-s3-bucket.yaml` sets
+`services.k8s.aws/adoption-policy: adopt-or-create` on its Bucket (line 64),
+so a re-install that derives the same name takes over the previous environment's
+bucket and its data. Treat the field reset as a **risk** until the managed
+controller version is checked: if that version behaves like upstream `main`,
+pointing a chart at an existing bucket removes its policy, lifecycle, tags, CORS,
+encryption, public access block, ownership controls, replication and website
+config, among others. Do not count on those fields being preserved. Set the fields
+you care about, and force `deletion-policy: retain` when a name is supplied
+explicitly.
 
 **Set `publicAccessBlock` explicitly on any adopted bucket, with the flags you
 want `true`.** A `publicAccessBlock` with all four flags `false` protects
