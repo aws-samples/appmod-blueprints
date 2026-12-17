@@ -1,6 +1,6 @@
 # Design: Record DORA deployments from Argo Rollouts via SQS
 
-Status: Implemented in #1338 (open), branch `feat/dora-rollout-sqs`. This doc matches that branch at `aab4969f`; where it differs from earlier review rounds, the change is noted.
+Status: Implemented in #1338 (open), branch `feat/dora-rollout-sqs`. This doc matches that branch at `e9cffd3c`; where it differs from earlier review rounds, the change is noted.
 Scope: `argo-rollouts` addon, `ack-pod-identity` and `crossplane-pod-identity` (argo-rollouts identity), a new hub-side `devlake-spoke-queue` addon and `DevlakeSpokeQueue` RGD, `devlake` chart (shared consumer), `cicd-pipeline` RGD (one ConfigMap added, the push-based DORA path removed), both cluster providers, `kind-kro-ack` and `kind-crossplane` (a new `<prefix>-cluster-mgmt-sqs` role), `scripts/create-cross-account-roles.sh`, both teardown sweeps, and an AMP alert in `observability-aws`.
 
 ## Problem
@@ -67,7 +67,12 @@ Principles:
 
 There is no schedule. The EventSource long-polls its queue (each receive waits up to 20 seconds). When the Rollouts controller sends a message (the `awssqs` notifier sends with `DelaySeconds: 10`), the EventSource receives it within about 10–30 seconds, publishes it on `dora-deployment-events`, and the spoke's Sensor creates a `dora-record-deployment` Workflow.
 
-The EventSource deletes the message from SQS once the bus has it, and in Argo Events v1.9.10 the JetStream Sensor acks every event after its trigger runs, whether the trigger succeeded or not. So nothing is redelivered after that point: retries live in the Sensor's trigger (a failed submit) and in the workflow (a failed record), and a record lost after both is alerted on (sections 4, 6 and 9).
+The EventSource deletes the message from SQS once the bus has it, and in Argo Events v1.9.10 the JetStream Sensor acks every event after its trigger runs, whether the trigger succeeded or not. So nothing is redelivered after that point, and a record can be lost in two places, reported differently:
+
+| Where the record is lost | Retried by | Reported |
+|---|---|---|
+| The Sensor can't submit the Workflow | The trigger's `retryStrategy` (section 6) | **Alerted:** `DoraDeploymentNotRecorded` in AMP (section 9) |
+| A submitted Workflow exhausts its retries | The template's `retryStrategy` (section 4) | **Not alerted yet:** the Workflows controller counts it in `dora_record_deployment_failed_total`, which AMP doesn't scrape (open questions) |
 
 ### DevLake API support (checked against the source)
 
@@ -214,7 +219,7 @@ Every ACK resource has `peeks/depends-on` on its selector. kro creates the selec
 
 IAM role names are `<prefix>-dora-<spoke>-consumer`. With a 34-character spoke name (the `kro-clusters` limit), that fits IAM's 64 characters only with a prefix of 15 characters or fewer.
 
-**Chart** `gitops/addons/charts/devlake-spoke-queue`: renders one instance named after the spoke. `environmentMap` maps the cluster secret's `environment` label (`dev` → `DEVELOPMENT`, `prod` → `PRODUCTION`); any other label renders nothing. An empty `resourcePrefix` defaults to `peeks`, like the spoke's grant and subscription (section 7) and the platform's other charts; any other empty value from the cluster secret fails the render.
+**Chart** `gitops/addons/charts/devlake-spoke-queue`: renders one instance named after the spoke. `environmentMap` maps the cluster secret's `environment` label (`dev` → `DEVELOPMENT`, `prod` → `PRODUCTION`); any other label renders nothing. Every value from the cluster secret is required, `resourcePrefix` included: an empty one fails the render. **DORA-enabled spokes require the install's prefix.** **Differs from an earlier revision:** a blank prefix used to default to `peeks`, which on a custom-prefix install would select another install's `peeks-cluster-mgmt-sqs` role and queue.
 
 **Registry** (`registry/platform.yaml`):
 
@@ -242,7 +247,7 @@ service.awssqs: |
 subscriptions: |
   {{- if and (eq (index .metadata.labels "enable_devlake_spoke_queue") "true") (has (index .metadata.labels "environment") (list "dev" "prod")) }}
   - recipients:
-      - awssqs:{{default "peeks" (index .metadata.annotations "resource_prefix")}}-dora-{{.metadata.annotations.aws_cluster_name}}
+      - awssqs:{{.metadata.annotations.resource_prefix}}-dora-{{.metadata.annotations.aws_cluster_name}}
     triggers: [on-dora-success, on-dora-failure]
     selector: '!dora.platform/exclude'
   {{- end }}
@@ -252,7 +257,7 @@ subscriptions: |
 - Same gate and environment mapping as the hub-side addon, so a spoke never sends to a queue that doesn't exist.
 - **Differs from review:** the subscription is a string under `notifiers`, not the chart's `notifications.subscriptions` list. The appset chart passes `valuesObject` through `toYaml`, and the ApplicationSet controller only templates string values, so a list can't be made conditional per cluster. The chart writes the `notifiers` map into the ConfigMap as-is, so the result is the same `subscriptions` key. Verified on argo-rollouts chart 2.40.9 and 2.43.12 (the same template); re-check on a chart bump, since a chart that iterated notifier keys would drop `subscriptions` without any error.
 
-**IAM** (`ack-pod-identity` and `crossplane-pod-identity`, the `argo-rollouts` policy): a `DoraRolloutEvents` statement allows `sqs:SendMessage` and `sqs:GetQueueUrl` on exactly `arn:aws:sqs:<region>:<account>:<prefix>-dora-<cluster>`. Both charts gained `aws.resourcePrefix`, passed from `resource_prefix` in `registry/core.yaml`; empty defaults to `peeks`, so the grant, the subscription and the hub's queue always name the same queue (an empty prefix would otherwise give `-dora-<cluster>`, a legal queue name that fails only at send time).
+**IAM** (`ack-pod-identity` and `crossplane-pod-identity`, the `argo-rollouts` policy): a `DoraRolloutEvents` statement allows `sqs:SendMessage` and `sqs:GetQueueUrl` on exactly `arn:aws:sqs:<region>:<account>:<prefix>-dora-<cluster>`. Both charts gained `aws.resourcePrefix`, passed from `resource_prefix` in `registry/core.yaml`. It's required (`required` in the grant), so an empty prefix fails the pod-identity app's render instead of granting `-dora-<cluster>`, a legal queue name that would fail only at send time. The subscription can't fail (ApplicationSet templates have no `fail`), so the pod-identity app and the hub's `devlake-spoke-queue` app are the visible signal.
 
 ### 8. Remove the push-based path (`cicd-pipeline` RGD)
 
@@ -268,7 +273,7 @@ Kept: CI (`gitlab-webhook`, `gitlab-workflow-trigger`), `doraincident`, `dorapul
 
 ### 9. Lost-record alert (`observability-aws`)
 
-`amp-alerting-rules.yaml` gains a `peeks-dora-deployment-tracking` group with `DoraDeploymentNotRecorded`: `argo_events_action_retries_failed_total` increased in the last 15 minutes on a `dora-deployments-*` Sensor, so a rollout event was lost after the trigger's retries. `severity: info` on purpose: the AMP AlertManager routes only `warning|critical` to the AIOps agent, and a lost record is a data gap, not a workload it can fix through GitOps. It shows as a firing `ALERTS` series (Grafana, the AMP query API). Turned off with `amp.alerting.doraDeployment.enabled: false`.
+`amp-alerting-rules.yaml` gains a `peeks-dora-deployment-tracking` group with `DoraDeploymentNotRecorded`: `argo_events_action_retries_failed_total` on a `dora-deployments-*` Sensor increased in the last 15 minutes, or is positive and was absent 15 minutes earlier, so a rollout event was lost after the trigger's retries. The second case catches the first loss: Argo Events creates the series at 1 when retries run out, and `increase()` alone needs an earlier sample. A `promtool` test covers the first loss, a later loss and the quiet cases. It covers Sensor submits only; a Workflow that exhausts its own retries isn't alerted (see the table under How it's triggered). `severity: info` on purpose: the AMP AlertManager routes only `warning|critical` to the AIOps agent, and a lost record is a data gap, not a workload it can fix through GitOps. It shows as a firing `ALERTS` series (Grafana, the AMP query API). Turned off with `amp.alerting.doraDeployment.enabled: false`.
 
 ## Behavior changes
 
@@ -280,8 +285,8 @@ Kept: CI (`gitlab-webhook`, `gitlab-workflow-trigger`), `doraincident`, `dorapul
 - **No timeout.** A rollout paused for manual promotion is recorded whenever it resolves.
 - **Same commit, several records.** Records are keyed by Rollout `uid` and revision, so redeploying a commit, or rolling back to it, adds a new record. A rollback's record carries the older commit it brings back, so it counts as another deployment in deployment frequency; DORA's definitions treat it as an unplanned deployment (deployment rework rate). It doesn't start a new lead time: DevLake measures lead time to a change's first production deployment, which that commit already has. A SUCCESS and a FAILURE at the same revision (an aborted canary that is then retried) are kept separate by the `result` suffix.
 - **A second abort of the same revision isn't recorded.** `oncePer` sends one FAILURE per revision.
-- **One consumer template for all apps.** If it's broken, no app records deployments. Events wait in SQS (4 days) only while an EventSource is down; once it has read a message, a broken Sensor or template loses the record after the retries. Watch each queue's `ApproximateAgeOfOldestMessage`, the `DoraDeploymentNotRecorded` alert and the workflow failure metric.
-- **Delivery.** Standard queue: at-least-once and unordered, which is harmless because ids are deterministic and each record carries its timestamps. Nothing is redelivered after the EventSource hands a message to the bus: the trigger's retry covers a failed submit, the workflow's retry a failed record, and the alert reports what both couldn't save.
+- **One consumer template for all apps.** If it's broken, no app records deployments. Events wait in SQS (4 days) only while an EventSource is down; once it has read a message, a broken Sensor or template loses the record after the retries. Watch each queue's `ApproximateAgeOfOldestMessage`, the `DoraDeploymentNotRecorded` alert (Sensor submits) and the failed `dora-record-deployment` Workflows in `devlake` (not alerted yet).
+- **Delivery.** Standard queue: at-least-once and unordered, which is harmless because ids are deterministic and each record carries its timestamps. Nothing is redelivered after the EventSource hands a message to the bus: the trigger's retry covers a failed submit and the workflow's retry a failed record. The alert reports a submit that failed after its retries; a Workflow that failed after its retries is visible only as a failed Workflow until the controller's metrics are scraped.
 - **Pipeline role privileges drop:** no cluster-admin on the dev spoke, no view on prod, no `eks:DescribeCluster`.
 
 ## Verification
