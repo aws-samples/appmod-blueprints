@@ -157,11 +157,11 @@ lines 51-55) nor `publicAccessBlock`. So it cannot apply the guards of section 5
 to an existing bucket; for that case, write a Bucket, with its own
 IAMRoleSelector (section 3), that sets them.
 
-### 5. The S3 controller adopts an existing bucket, and may strip it
+### 5. Adopting an existing bucket may strip it
 
 Scoped to S3, and read from the upstream s3-controller `main` branch, not from
-the controller version the capability runs. The ACK runtime calls ReadOne and
-moves to update when the resource already exists. The S3 controller's
+the controller version the capability runs. Once a bucket is adopted, the ACK
+runtime calls ReadOne and moves to update. The S3 controller's
 `pkg/resource/bucket/hook.go` then resets, for every setting the chart leaves
 nil, the bucket's live config to the empty default (`customPreCompare`) and
 applies that. Among the calls it makes are `DeleteBucketLifecycle`,
@@ -174,26 +174,30 @@ are reset to their defaults the same way. The list is not exhaustive: until the
 managed version is checked, treat any Bucket spec field you leave unset as "may
 be emptied on the live bucket".
 
-Adoption does not need an annotation for S3: the controller finds a bucket by
-name, so any Bucket whose name already exists is taken over. `rg-s3-bucket.yaml`
-also sets `services.k8s.aws/adoption-policy: adopt-or-create` on its Bucket
-(line 64), so a re-install that derives the same name takes over the previous
-environment's bucket and its data. Treat the field reset as a **risk** until the managed
-controller version is checked: if that version behaves like upstream `main`,
-pointing a chart at an existing bucket removes its policy, lifecycle, tags, CORS,
-encryption, public access block, ownership controls, replication and website
-config, among others. Do not count on those fields being preserved. Set the fields
-you care about, and force `deletion-policy: retain` when a name is supplied
-explicitly.
+Adoption by name is conditional. The controller finds an existing bucket by its
+name, but it takes it over only when the Bucket carries
+`services.k8s.aws/adoption-policy: adopt-or-create` explicitly and the
+controller version supports that policy. Without it, the ACK runtime's
+ownership check marks the resource `NotManaged` and does nothing: the bucket is
+neither adopted nor overwritten. `rg-s3-bucket.yaml` does set that policy on its
+Bucket (line 64), so a re-install through it that derives the same name takes
+over the previous environment's bucket and its data. Treat the field reset as a
+**risk** until the managed controller version is checked: if that version
+behaves like upstream `main`, an existing bucket adopted this way loses its
+policy, lifecycle, tags, CORS, encryption, public access block, ownership
+controls, replication and website config, among others. Do not count on those
+fields being preserved. Set the fields you care about, and force
+`deletion-policy: retain` when a name is supplied explicitly.
 
 **Set `publicAccessBlock` explicitly on any adopted bucket, with the flags you
 want `true`.** A `publicAccessBlock` with all four flags `false` protects
 nothing: the controller writes an all-false block, which leaves the bucket as
 open as having no block.
 
-Do not generalize "S3 adopts without an annotation" to every ACK kind:
-`rg-eks.yaml` records a Capability that went Terminal with "Resource already
-exists" until `services.k8s.aws/adoption-policy: adopt-or-create` was set.
+The same opt-in applies beyond S3: `rg-eks.yaml` records a Capability that went
+Terminal with "Resource already exists" until
+`services.k8s.aws/adoption-policy: adopt-or-create` was set. Never assume an ACK
+resource takes over an existing AWS resource by name alone.
 
 ### 6. `kubectl scale` on an addon does not hold, and prune will not clean up after you
 
