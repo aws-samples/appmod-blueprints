@@ -174,12 +174,15 @@ are reset to their defaults the same way. The list is not exhaustive: until the
 managed version is checked, treat any Bucket spec field you leave unset as "may
 be emptied on the live bucket".
 
-Adoption by name is conditional. The controller finds an existing bucket by its
-name, but it takes it over only when the Bucket carries
+Adoption by name is conditional. The controller looks an existing bucket up by
+its name, but takes it over only when the Bucket carries
 `services.k8s.aws/adoption-policy: adopt-or-create` explicitly and the
-controller version supports that policy. Without it, the ACK runtime's
-ownership check marks the resource `NotManaged` and does nothing: the bucket is
-neither adopted nor overwritten. `rg-s3-bucket.yaml` does set that policy on its
+controller runs with the `ResourceAdoption` feature gate on (on by default
+upstream; not visible for the managed capability). Without it, the ACK
+runtime's ownership check (the CR holds no ACK finalizer) sets `ACK.Terminal`
+with the message "Resource already exists" (reason: not managed by ACK) and
+skips the update: the bucket is neither adopted nor overwritten.
+`rg-s3-bucket.yaml` does set that policy on its
 Bucket (line 64), so a re-install through it that derives the same name takes
 over the previous environment's bucket and its data. Treat the field reset as a
 **risk** until the managed controller version is checked: if that version
@@ -195,7 +198,7 @@ nothing: the controller writes an all-false block, which leaves the bucket as
 open as having no block.
 
 The same opt-in applies beyond S3: `rg-eks.yaml` records a Capability that went
-Terminal with "Resource already exists" until
+Terminal with the same "Resource already exists" until
 `services.k8s.aws/adoption-policy: adopt-or-create` was set. Never assume an ACK
 resource takes over an existing AWS resource by name alone.
 
