@@ -177,7 +177,8 @@ be emptied on the live bucket".
 Adoption is opt-in. The ACK runtime takes over an existing bucket only when the
 Bucket carries a `services.k8s.aws/adoption-policy` annotation and the
 controller runs with the `ResourceAdoption` feature gate on (on by default
-upstream; not visible for the managed capability). Without the annotation, the
+upstream; not visible for the managed capability). Without the annotation (or
+with the gate off), the
 runtime's ownership check (the CR holds no ACK finalizer) sets `ACK.Terminal`
 with the message "Resource already exists" (reason: not managed by ACK) and
 skips the update: the bucket is neither adopted nor overwritten. Upstream ACK
