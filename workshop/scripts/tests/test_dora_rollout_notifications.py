@@ -223,20 +223,23 @@ def _rollouts_policy(chart, prefix):
 
 
 @pytest.mark.parametrize("chart", ["ack-pod-identity", "crossplane-pod-identity"])
-def test_without_a_prefix_grant_subscription_and_queue_all_default_to_peeks(chart, tmp_path):
-    # Not "-dora-<cluster>" (a legal queue name that would fail only at send time): the
-    # repo-wide default prefix, on the spoke's grant and subscription and the hub's queue.
-    (grant,) = [st for st in _rollouts_policy(chart, "")["Statement"] if st.get("Sid") == "DoraRolloutEvents"]
-    assert grant["Resource"] == "arn:aws:sqs:eu-west-1:111122223333:peeks-dora-acme-eu-dev"
-    (sub,) = yaml.safe_load(tpl(registry_notifiers()["subscriptions"], spoke(prefix=""), tmp_path))
-    assert sub["recipients"] == ["awssqs:peeks-dora-acme-eu-dev"]
-    out = subprocess.run(
+def test_send_grant_fails_without_a_prefix(chart):
+    # A default would name another install's queue on a custom-prefix install (review).
+    r = subprocess.run(
+        ["helm", "template", "t", os.path.join(CHARTS, chart), "--show-only", "templates/policy.yaml", "--set",
+         "aws.clusterName=acme-eu-dev,aws.accountId=111122223333,aws.region=eu-west-1,"
+         "aws.resourcePrefix=,identities.argo-rollouts.enabled=true"],
+        capture_output=True, text=True)
+    assert r.returncode != 0 and "aws.resourcePrefix is empty" in r.stderr
+
+
+def test_spoke_queue_fails_without_a_prefix():
+    r = subprocess.run(
         ["helm", "template", "t", os.path.join(CHARTS, "devlake-spoke-queue"), "--set",
          "environment=dev,clusterName=acme-eu-dev,accountId=111122223333,region=eu-west-1,"
-         "hubClusterName=peeks-hub,resourcePrefix="],
-        capture_output=True, text=True, check=True).stdout
-    (inst,) = [d for d in yaml.safe_load_all(out) if d]
-    assert inst["spec"]["resourcePrefix"] == "peeks"
+         "hubClusterName=acme-hub,resourcePrefix="],
+        capture_output=True, text=True)
+    assert r.returncode != 0 and "resourcePrefix is empty" in r.stderr
 
 
 @pytest.mark.parametrize("chart", ["ack-pod-identity", "crossplane-pod-identity"])

@@ -1,6 +1,6 @@
 {{- $environment := get .Values.environmentMap .Values.environment }}
 {{- if $environment }}
-{{- range $key := list "clusterName" "accountId" "region" "hubClusterName" }}
+{{- range $key := list "clusterName" "resourcePrefix" "accountId" "region" "hubClusterName" }}
 {{-   if not (get $.Values $key) }}
 {{-     fail (printf "devlake-spoke-queue: %s is empty (set from the spoke cluster secret by the devlake_spoke_queue registry entry)" $key) }}
 {{-   end }}
@@ -16,7 +16,7 @@ metadata:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   clusterName: {{ .Values.clusterName | quote }}
-  resourcePrefix: {{ .Values.resourcePrefix | default "peeks" | quote }}
+  resourcePrefix: {{ .Values.resourcePrefix | quote }}
   accountId: {{ .Values.accountId | quote }}
   region: {{ .Values.region | quote }}
   hubClusterName: {{ .Values.hubClusterName | quote }}

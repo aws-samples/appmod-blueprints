@@ -1,7 +1,6 @@
 # Set per spoke by the devlake_spoke_queue registry entry, from the spoke's cluster secret.
 clusterName: ""
-# Empty: the platform default "peeks" (the spoke's Rollouts grant and subscription default
-# the same way, so all three name the same <prefix>-dora-<cluster> queue).
+# Required, like every value here: a default would name another install's roles and queue.
 resourcePrefix: ""
 accountId: ""
 # The spoke's region: its queue is created there.

@@ -10,8 +10,9 @@
 # cni-metrics-helper / kyverno-policy-reporter are deliberately absent: they have no
 # consumer on any cluster (see docs/platform/ack-pod-identity-design.md).
 aws:
-  # Scopes the argo-rollouts DORA queue grant (<prefix>-dora-<cluster>). Empty: the platform
-  # default "peeks", like the devlake-spoke-queue addon that creates the queue.
+  # Scopes the argo-rollouts DORA queue grant (<prefix>-dora-<cluster>). Required when the
+  # argo-rollouts identity is enabled: an empty prefix fails the render, because a default
+  # would name another install's queue on a custom-prefix install.
   resourcePrefix: ''
   region: ''
   clusterName: ''
@@ -546,7 +547,7 @@ identities:
                 "sqs:SendMessage",
                 "sqs:GetQueueUrl"
               ],
-              "Resource": "arn:aws:sqs:{{ .Values.aws.region }}:{{ .Values.aws.accountId }}:{{ .Values.aws.resourcePrefix | default "peeks" }}-dora-{{ .Values.aws.clusterName }}"
+              "Resource": "arn:aws:sqs:{{ .Values.aws.region }}:{{ .Values.aws.accountId }}:{{ required "aws.resourcePrefix is empty (set from the cluster secret's resource_prefix by registry/core.yaml); the argo-rollouts DORA grant needs the install's prefix" .Values.aws.resourcePrefix }}-dora-{{ .Values.aws.clusterName }}"
             }
           ]
         }
