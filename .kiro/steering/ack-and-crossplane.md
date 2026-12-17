@@ -174,23 +174,35 @@ are reset to their defaults the same way. The list is not exhaustive: until the
 managed version is checked, treat any Bucket spec field you leave unset as "may
 be emptied on the live bucket".
 
-Adoption by name is conditional. The controller looks an existing bucket up by
-its name, but takes it over only when the Bucket carries
-`services.k8s.aws/adoption-policy: adopt-or-create` explicitly and the
+Adoption is opt-in. The ACK runtime takes over an existing bucket only when the
+Bucket carries a `services.k8s.aws/adoption-policy` annotation and the
 controller runs with the `ResourceAdoption` feature gate on (on by default
-upstream; not visible for the managed capability). Without it, the ACK
+upstream; not visible for the managed capability). Without the annotation, the
 runtime's ownership check (the CR holds no ACK finalizer) sets `ACK.Terminal`
 with the message "Resource already exists" (reason: not managed by ACK) and
-skips the update: the bucket is neither adopted nor overwritten.
-`rg-s3-bucket.yaml` does set that policy on its
-Bucket (line 64), so a re-install through it that derives the same name takes
-over the previous environment's bucket and its data. Treat the field reset as a
-**risk** until the managed controller version is checked: if that version
-behaves like upstream `main`, an existing bucket adopted this way loses its
-policy, lifecycle, tags, CORS, encryption, public access block, ownership
-controls, replication and website config, among others. Do not count on those
-fields being preserved. Set the fields you care about, and force
-`deletion-policy: retain` when a name is supplied explicitly.
+skips the update: the bucket is neither adopted nor overwritten. Upstream ACK
+offers two policies, and they behave differently for a runbook that means to
+reuse a bucket:
+
+- `adopt` requires the bucket name in `services.k8s.aws/adoption-fields`
+  (for example `{"name": "<bucket>"}`; without it the CR goes `ACK.Terminal`).
+  If the bucket does not exist yet, the controller does not create it: the CR
+  stays Recoverable (`AdoptedResourceNotFound`) and waits. Once found, the
+  controller writes the observed bucket into the CR spec instead of applying
+  the declared one.
+- `adopt-or-create` creates the bucket when it is absent. When it exists, the
+  controller marks it managed and then reconciles the declared spec against
+  it, which is the reset described above.
+
+`rg-s3-bucket.yaml` hard-codes `adopt-or-create` on its Bucket (line 64), so
+for that legacy RGD adoption happens only that way: a re-install through it
+that derives the same name takes over the previous environment's bucket and its
+data. Treat the field reset as a **risk** until the managed controller version
+is checked: if that version behaves like upstream `main`, an existing bucket
+adopted this way loses its policy, lifecycle, tags, CORS, encryption, public
+access block, ownership controls, replication and website config, among
+others. Do not count on those fields being preserved. Set the fields you care
+about, and force `deletion-policy: retain` when a name is supplied explicitly.
 
 **Set `publicAccessBlock` explicitly on any adopted bucket, with the flags you
 want `true`.** A `publicAccessBlock` with all four flags `false` protects
