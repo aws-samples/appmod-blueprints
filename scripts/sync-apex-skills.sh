@@ -71,6 +71,11 @@ err() { printf '\033[0;31m✗ %s\033[0m\n' "$*" >&2; }
 # Preconditions.
 # ---------------------------------------------------------------------------
 command -v git >/dev/null 2>&1 || { err "git is required but not found in PATH"; exit 1; }
+# ps backs the staging sweep's liveness check. If it were missing or unusable,
+# `! ps -p <pid>` would succeed for a LIVE process and the sweep would delete a
+# concurrent invocation's staging directory, so fail loudly rather than degrade.
+command -v ps >/dev/null 2>&1 || { err "ps is required but not found in PATH"; exit 1; }
+ps -p $$ >/dev/null 2>&1 || { err "ps -p does not work here; refusing to run, as the staging sweep depends on it"; exit 1; }
 [ -d "$SKILLS_DIR" ] || { err "skills dir not found: $SKILLS_DIR — run this from the PEEKS repo"; exit 1; }
 
 # Collision guard: an APEX skill must never share a name with a PEEKS skill.
@@ -151,13 +156,13 @@ done
 # assertion that protects a FUTURE edit of either array.
 # ---------------------------------------------------------------------------
 STAGE="$(dirname "${SKILLS_DIR:?}")/.apex-staging-$$"
-# Sweep any staging dir an earlier run could not remove, so leftovers do not
-# accumulate. Tolerant: an undeletable leftover must not block this run, which
-# does not depend on it.
+
 # Our OWN staging path carries a live PID — ours — so no concurrent run can own
 # it. Anything sitting there is from a crashed run whose PID has since been
 # recycled to us, and it must go: `cp -R src dst` with an existing dst nests the
-# copy inside it instead of replacing it.
+# copy inside it instead of replacing it. SKILLS_DIR is assigned from the repo
+# root above and $$ is always digits, so this path is always
+# <repo>/.kiro/.apex-staging-<digits> — never /, .kiro or .kiro/skills.
 rm -rf "$STAGE" 2>/dev/null || true
 
 # Sweep OLDER leftovers, but only ones provably ours and provably abandoned.

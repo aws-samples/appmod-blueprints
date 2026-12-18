@@ -127,7 +127,9 @@ def test_staging_sweep_skips_live_and_foreign_invocations():
     not attempted here.
     """
     script = open(SYNC_SCRIPT, encoding="utf-8").read()
-    sweep = script[script.index("# Sweep OLDER leftovers"):
+    # Start at the STAGE assignment so the slice also covers the unconditional
+    # `rm -rf "$STAGE"` and the loop's own -e / $STAGE guards, all load-bearing.
+    sweep = script[script.index('STAGE="$(dirname'):
                    script.index('mkdir -p "$STAGE"')]
     # The comments explain these primitives; assert on the CODE only, otherwise
     # the test passes on its own prose while the guard is gone.
@@ -141,6 +143,27 @@ def test_staging_sweep_skips_live_and_foreign_invocations():
     assert "-O " in code, (
         "the staging sweep does not check directory ownership, so it can delete "
         "another user's staging directory")
+    assert 'rm -rf "$STAGE"' in code, (
+        "the script no longer clears its own staging path before mkdir; a "
+        "recycled-PID leftover would then make cp -R nest inside it")
+    assert '[ "$stale" = "$STAGE" ]' in code, (
+        "the sweep no longer skips our own staging path explicitly")
+
+
+def test_ps_is_a_checked_precondition():
+    """An unusable `ps` must abort, not silently weaken the sweep.
+
+    `! ps -p <pid>` succeeds when ps itself is broken, which would make the
+    sweep delete a live invocation's staging directory — failing open on the
+    one check that prevents skill loss.
+    """
+    script = open(SYNC_SCRIPT, encoding="utf-8").read()
+    pre = script[script.index("# Preconditions"):script.index("# Collision guard")]
+    code = "\n".join(l for l in pre.splitlines()
+                     if l.strip() and not l.lstrip().startswith("#"))
+    assert "command -v ps" in code, "ps is not checked as a precondition"
+    assert "ps -p $$" in code, (
+        "the presence of ps is checked but not that `ps -p` actually works")
 
 
 def test_apex_ref_matches_recorded_pin():
