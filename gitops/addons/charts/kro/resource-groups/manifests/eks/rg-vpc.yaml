@@ -372,10 +372,10 @@ spec:
   # account and region.
   #
   # Limitations:
-  # - The association targets cluster "<resourcePrefix>-hub", the same convention
-  #   rg-eks.yaml already uses for hub_cluster_name. A hub named otherwise needs a
-  #   hubClusterName field (not added: one knob only). Upgrade when hub names become
-  #   arbitrary for this path.
+  # - The association targets cluster "<resourcePrefix>-hub", the fallback
+  #   rg-eks.yaml uses for hub_cluster_name when hubClusterName is empty. rg-eks.yaml
+  #   now takes the real hub name via hubClusterName; this Vpc RGD has no such field
+  #   (not added: one knob only), so a hub named otherwise is not covered here.
   # - Same account as the hub only: the ACK Role and association are reconciled with
   #   the namespace's IAMRoleSelector, which points a cross-account spoke at the spoke
   #   account, where "<resourcePrefix>-hub" does not exist. kro-clusters refuses the
