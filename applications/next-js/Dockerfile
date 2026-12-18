@@ -81,6 +81,13 @@ ENV NODE_ENV=production
 # Uncomment the following line in case you want to disable telemetry during runtime.
 ENV NEXT_TELEMETRY_DISABLED=1
 
+# Patch CVEs in the base image's Debian packages: the digest pin freezes them at
+# the date it was built, and Renovate only moves the pin when upstream rebuilds
+# the tag. Only this published stage needs it; the build stages are discarded.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 
