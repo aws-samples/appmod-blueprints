@@ -2902,6 +2902,14 @@ spec:
              app.kubernetes.io/component: cicd-pipeline
              app.kubernetes.io/managed-by: kro
        spec:
+          # Requests only for the EventSource pod (Argo Events sets none, so it is
+          # BestEffort). Observed ~1m CPU / ~19Mi on an idle pipeline.
+          template:
+             container:
+                resources:
+                   requests:
+                      cpu: 10m
+                      memory: 32Mi
           # No spec.service: Argo Events would copy this EventSource's labels, including kro's
           # applyset part-of label, onto the Service it generates, and kro would prune that
           # Service on every reconcile ("cluster mutated"). The kro-owned webhookservice below
@@ -2912,14 +2920,6 @@ spec:
           # Argo Events v1.9 only loads secretToken when accessToken and webhook.url are set,
           # so accessToken points at the same secret: it is never sent anywhere, and the GitLab
           # API token stays out of this internet-facing pod.
-          # Requests only for the EventSource pod (Argo Events sets none, so it is
-          # BestEffort). Observed ~1m CPU / ~19Mi on an idle pipeline.
-          template:
-             container:
-                resources:
-                   requests:
-                      cpu: 10m
-                      memory: 32Mi
           gitlab:
              gitlab-webhook:
                webhook:
