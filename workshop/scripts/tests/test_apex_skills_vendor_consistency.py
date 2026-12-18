@@ -6,8 +6,9 @@ aws-samples/sample-apex-skills into `.kiro/skills/` and records the pin in
 nothing used to check any of them:
 
 - the path the script writes to, versus the path every doc tells a maintainer to
-  look at (`hack/.kiro/` was folded into the root `.kiro/` by c66358ef6, which
-  left the script and the docs pointing at a directory that no longer exists);
+  look at (the retired hack-side Kiro directory was folded into the root
+  `.kiro/` by c66358ef6, which left the script and the docs pointing at a
+  directory that no longer exists);
 - the pin in the script versus the pin recorded in APEX_VERSION, and the set of
   directories actually on disk;
 - the skill descriptions baked by hand into the agent's system prompt
@@ -40,6 +41,10 @@ needs_helm = pytest.mark.skipif(HELM is None, reason="helm not on PATH")
 # Kiro refuses a SKILL.md whose front-matter description exceeds this.
 KIRO_DESCRIPTION_LIMIT = 1024
 
+# The retired hack-side Kiro directory, folded into the root .kiro/ by c66358ef6.
+# Assembled at runtime so this file does not match its own search below.
+RETIRED_KIRO_DIR = "hack/" + ".kiro"
+
 
 def apex_version():
     """Parse APEX_VERSION into a dict (it is `key=value` lines plus comments)."""
@@ -65,17 +70,17 @@ def skill_description(name):
 
 
 def test_no_stale_hack_kiro_references():
-    """No tracked file may point at `hack/.kiro`, which does not exist."""
-    r = subprocess.run(["git", "grep", "-l", "hack/.kiro"],
+    """No tracked file may point at the retired hack-side Kiro directory."""
+    r = subprocess.run(["git", "grep", "-l", RETIRED_KIRO_DIR],
                        cwd=REPO, capture_output=True, text=True, timeout=60)
     # rc 1 = no match (what we want); rc 0 = matches found; rc >1 = git error.
     assert r.returncode in (0, 1), r.stderr
     offenders = [p for p in r.stdout.split() if p]
     assert not offenders, (
-        "these files reference hack/.kiro, which was folded into the root .kiro "
-        f"by c66358ef6 and no longer exists: {offenders}")
-    assert not os.path.isdir(os.path.join(REPO, "hack", ".kiro")), (
-        "hack/.kiro exists again — this test and the docs need revisiting")
+        f"these files reference {RETIRED_KIRO_DIR}, which was folded into the "
+        f"root .kiro by c66358ef6 and no longer exists: {offenders}")
+    assert not os.path.isdir(os.path.join(REPO, *RETIRED_KIRO_DIR.split("/"))), (
+        f"{RETIRED_KIRO_DIR} exists again — this test and the docs need revisiting")
 
 
 def test_sync_script_writes_to_the_real_skills_dir():
@@ -164,6 +169,14 @@ def test_chart_skills_index_matches_skill_descriptions(tmp_path):
     index = system_message[system_message.index("# Skills index"):]
     entries = dict(re.findall(r"^- \*\*([a-z0-9-]+)\*\* — (.*)$", index, re.M))
     assert entries, "Skills index has no entries"
+
+    # A deleted or renamed entry is drift too: every vendored skill must appear.
+    vendored = {e for e in os.listdir(SKILLS_DIR)
+                if os.path.isfile(os.path.join(SKILLS_DIR, e, "SKILL.md"))}
+    missing = sorted(vendored - set(entries))
+    assert not missing, (
+        "these vendored skills have no Skills index entry, so the agent is never "
+        f"told they exist (add them to chart/files/aiops-agent-app.yaml): {missing}")
 
     stale = {}
     for name, baked in entries.items():

@@ -21,8 +21,10 @@
 #     collision guard below is a STATIC assertion over the two arrays: it cannot
 #     fire at runtime, it exists to stop a future edit introducing an overlap.
 #   - Fails cleanly with a clear message if the network or tag is unavailable,
-#     leaving the vendored skills untouched (every requested skill is verified
-#     present upstream, and all six are staged, BEFORE anything is replaced).
+#     leaving the vendored skills untouched: every requested skill is verified
+#     present upstream, and all of them are staged, BEFORE anything in place is
+#     replaced. The swap itself uses renames only, never a recursive delete, so
+#     no failure can leave a half-removed skill directory behind.
 #   - No hardcoded account IDs, regions, or other environment-specific values.
 #
 # NOT guaranteed: removing a skill from APEX_SKILLS does not prune its already
@@ -138,14 +140,22 @@ for s in "${APEX_SKILLS[@]}"; do
 done
 ok "staged ${#APEX_SKILLS[@]} skills"
 
-# Swap into place. Local renames only — every source is already materialised.
+# Swap into place with renames only, never a recursive delete.
+#
+# `rm -rf` walks the tree and can abort PART WAY on an undeletable child (a
+# read-only subdirectory, an immutable file), leaving a half-removed skill. A
+# rename cannot: it either happens or it does not, so a failure here leaves
+# either the old skill or the new one in place, never a mangled one. The
+# displaced original stays inside the staging directory and the EXIT trap
+# removes it; no `rmdir` here, because a non-empty staging dir would then abort
+# an otherwise COMPLETED vendor under `set -e`, before APEX_VERSION is written.
 for s in "${APEX_SKILLS[@]}"; do
-  rm -rf "${SKILLS_DIR:?}/$s"
+  if [ -e "${SKILLS_DIR:?}/$s" ]; then
+    mv "$SKILLS_DIR/$s" "$STAGE/.replaced-$s"
+  fi
   mv "$STAGE/$s" "$SKILLS_DIR/$s"
   ok "vendored $s"
 done
-
-rmdir "$STAGE"
 
 # ---------------------------------------------------------------------------
 # Record pinned provenance (tag + commit SHA) for auditability.
