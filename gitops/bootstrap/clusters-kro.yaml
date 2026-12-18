@@ -124,12 +124,13 @@ spec:
                 fleetRepoUrl: '{{ .metadata.annotations.fleetRepoURL }}'
                 # Inherit the resource prefix from the control-plane so spoke
                 # EksclusterWithVpc instances (and the EksCluster they nest) build
-                # their cluster-secret annotations (resource_prefix, hub_cluster_name
-                # = <prefix>-hub) with the deployment's real prefix. Without this the
-                # spoke falls back to the RGD default "peeks" -> hub_cluster_name
-                # "peeks-hub", which is not a registered cluster under a custom
-                # prefix (e.g. peeks-031) -> destinationHub addon apps (ack_pod_identities)
-                # fail ApplicationValidationError -> cluster-addons Degraded.
+                # their cluster-secret annotations (resource_prefix, and hub_cluster_name
+                # when hubClusterName is not passed) with the deployment's real prefix.
+                # Without this the spoke falls back to the RGD default "peeks" ->
+                # hub_cluster_name "peeks-hub", which is not a registered cluster under a
+                # custom prefix (e.g. peeks-031) -> destinationHub addon apps
+                # (ack_pod_identities) fail ApplicationValidationError -> cluster-addons
+                # Degraded. hubClusterName (above) overrides the <prefix>-hub fallback.
                 # It is also stamped as platform.gitops.io/prefix on the cluster and
                 # VPC, which is how teardown discovers spoke resources (names are
                 # arbitrary, so the tag is the only reliable handle).
