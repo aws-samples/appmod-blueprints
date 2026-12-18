@@ -275,3 +275,149 @@ def _walk_for_key(obj, key):
     elif isinstance(obj, list):
         for v in obj:
             yield from _walk_for_key(v, key)
+
+
+# ---------------------------------------------------------------------------
+# Behavioural tests of the swap path, run offline against a throwaway checkout.
+#
+# The script is copied into tmp_path/scripts with a .kiro/skills tree holding an
+# "old" copy of every APEX skill. A fake `git` on PATH serves the clone from a
+# local fixture, so no network is touched, and an optional fake `mv` fails one
+# chosen rename to simulate the replacement rename failing after the original
+# was displaced.
+# ---------------------------------------------------------------------------
+def _apex_skill_names():
+    script = open(SYNC_SCRIPT, encoding="utf-8").read()
+    block = re.search(r"^APEX_SKILLS=\((.*?)^\)", script, re.M | re.S)
+    assert block, "APEX_SKILLS array not found in sync-apex-skills.sh"
+    return block.group(1).split()
+
+
+def _make_checkout(tmp_path, fail_mv_into=None):
+    names = _apex_skill_names()
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy(SYNC_SCRIPT, repo / "scripts" / "sync-apex-skills.sh")
+    skills = repo / ".kiro" / "skills"
+    for n in names:
+        (skills / n).mkdir(parents=True)
+        (skills / n / "SKILL.md").write_text(f"OLD {n}\n")
+
+    upstream = tmp_path / "upstream" / "skills"
+    for n in names:
+        (upstream / n).mkdir(parents=True)
+        (upstream / n / "SKILL.md").write_text(f"NEW {n}\n")
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    git = bindir / "git"
+    # clone: copy the fixture to the last argument; -C <d> rev-parse HEAD: a SHA.
+    git.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = clone ]; then dest="${!#}"; mkdir -p "$dest";'
+        f' cp -R "{upstream}" "$dest/skills"; exit 0; fi\n'
+        'if [ "$1" = -C ] && [ "$3" = rev-parse ]; then'
+        " echo 0000000000000000000000000000000000000000; exit 0; fi\n"
+        "exit 1\n")
+    git.chmod(0o755)
+    if fail_mv_into:
+        real_mv = shutil.which("mv")
+        mv = bindir / "mv"
+        # Fail only the rename of the STAGED copy into the live path, i.e. after
+        # the original has already been displaced.
+        target = str(skills / fail_mv_into)
+        mv.write_text(
+            "#!/usr/bin/env bash\n"
+            f'if [ "${{!#}}" = "{target}" ] && [[ "$1" != */.replaced-* ]]; then'
+            ' echo "mv: simulated failure" >&2; exit 1; fi\n'
+            f'exec "{real_mv}" "$@"\n')
+        mv.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    return repo, skills, names, env
+
+
+def _run(repo, env):
+    return subprocess.run(["bash", str(repo / "scripts" / "sync-apex-skills.sh")],
+                          env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_offline_refresh_swaps_every_skill_and_cleans_up(tmp_path):
+    """Control case for the harness: a clean run replaces every skill."""
+    repo, skills, names, env = _make_checkout(tmp_path)
+    r = _run(repo, env)
+    assert r.returncode == 0, r.stderr
+    for n in names:
+        assert (skills / n / "SKILL.md").read_text() == f"NEW {n}\n"
+        assert not (skills / n / n).exists(), f"{n} was nested inside itself"
+    leftovers = [p.name for p in (repo / ".kiro").iterdir() if p.name != "skills"]
+    assert not leftovers, f"staging or lock left behind: {leftovers}"
+
+
+def test_failed_replacement_rename_restores_the_original(tmp_path):
+    """If the rename of the new copy fails, the displaced original comes back.
+
+    Before the fix the EXIT trap deleted the staging dir, which then held the
+    only copy of the original, so the skill vanished from .kiro/skills.
+    """
+    victim = "eks-security"
+    repo, skills, names, env = _make_checkout(tmp_path, fail_mv_into=victim)
+    assert victim in names
+    r = _run(repo, env)
+    assert r.returncode != 0, "a failed rename must fail the run"
+    assert (skills / victim / "SKILL.md").read_text() == f"OLD {victim}\n", (
+        f"{victim} was lost after its replacement rename failed:\n{r.stderr}")
+    assert not (skills / "APEX_VERSION").exists(), (
+        "APEX_VERSION was written although the swap failed")
+    assert not (repo / ".kiro" / ".apex-sync.lock").exists(), "lock not released"
+
+
+def test_second_refresh_refuses_while_the_lock_is_held(tmp_path):
+    """A concurrent refresh of the same checkout must refuse, not interleave.
+
+    Two runs swapping the same names can make `mv stage/X skills/X` land INSIDE
+    a directory the other run just put back.
+    """
+    repo, skills, names, env = _make_checkout(tmp_path)
+    lock = repo / ".kiro" / ".apex-sync.lock"
+    lock.mkdir()
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        (lock / "pid").write_text(f"{holder.pid}\n")
+        r = _run(repo, env)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert r.returncode != 0, "a second refresh ran while the lock was held"
+    assert "another refresh" in r.stderr
+    for n in names:
+        assert (skills / n / "SKILL.md").read_text() == f"OLD {n}\n"
+    assert lock.is_dir(), "the refusing run removed a lock it did not own"
+
+
+def test_stale_lock_from_a_dead_run_is_reclaimed(tmp_path):
+    """A lock whose recorded PID is gone must not block refreshes forever."""
+    repo, skills, names, env = _make_checkout(tmp_path)
+    lock = repo / ".kiro" / ".apex-sync.lock"
+    lock.mkdir()
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    (lock / "pid").write_text(f"{dead.pid}\n")
+    r = _run(repo, env)
+    assert r.returncode == 0, r.stderr
+    assert (skills / names[0] / "SKILL.md").read_text() == f"NEW {names[0]}\n"
+    assert not lock.exists(), "reclaimed lock was not released"
+
+
+def test_sweep_keeps_a_stale_stage_holding_the_only_copy(tmp_path):
+    """A staging dir kept after a failed restore must survive the next sweep."""
+    repo, skills, names, env = _make_checkout(tmp_path)
+    victim = names[0]
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    stale = repo / ".kiro" / f".apex-staging-{dead.pid}"
+    (stale / f".replaced-{victim}").mkdir(parents=True)
+    (stale / f".replaced-{victim}" / "SKILL.md").write_text("ONLY COPY\n")
+    shutil.rmtree(skills / victim)
+    _run(repo, env)
+    assert (stale / f".replaced-{victim}" / "SKILL.md").read_text() == "ONLY COPY\n", (
+        "the sweep deleted the only remaining copy of a displaced skill")

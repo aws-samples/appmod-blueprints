@@ -25,6 +25,8 @@
 #     present upstream, and all of them are staged, BEFORE anything in place is
 #     replaced. The swap itself uses renames only, never a recursive delete, so
 #     no failure can leave a half-removed skill directory behind.
+#   - One refresh at a time per checkout (a mkdir lock beside .kiro/skills),
+#     and a displaced original is moved back if its replacement rename fails.
 #   - No hardcoded account IDs, regions, or other environment-specific values.
 #
 # NOT guaranteed: removing a skill from APEX_SKILLS does not prune its already
@@ -99,18 +101,47 @@ TMP="$(mktemp -d)"
 # file). A bare `rm -rf` there would fail and turn a completed vendor into a
 # non-zero exit. So every removal is tolerant, a leftover is reported loudly
 # with the exact path, and the original status is restored on the way out.
-# STAGE is assigned later; ${STAGE:-} keeps this safe under `set -u` if the
-# script aborts before that point.
+# STAGE and LOCK are assigned later; ${VAR:-} keeps this safe under `set -u` if
+# the script aborts before that point.
+#
+# Before the staging dir goes, any displaced original whose live path is now
+# empty is moved back. That is the case where the swap loop displaced a skill
+# and the rename of its replacement then failed: deleting STAGE there would
+# delete the only remaining copy. If a restore itself fails, STAGE is kept so
+# the original is still on disk, and the run exits non-zero.
 cleanup() {
   local rc=$?
+  local orig name restore_failed=0
   rm -rf "$TMP" 2>/dev/null || true
   if [ -n "${STAGE:-}" ] && [ -e "${STAGE:-}" ]; then
-    rm -rf "$STAGE" 2>/dev/null || true
-    # `|| true` because err writes to stderr: a closed or full stderr must not
-    # be what turns a completed vendor into a non-zero exit.
-    if [ -e "$STAGE" ]; then
-      err "staging dir left behind: $STAGE — remove it by hand" || true
+    for orig in "$STAGE"/.replaced-*; do
+      # The glob is literal when nothing matches, hence the -e test.
+      [ -e "$orig" ] || continue
+      name="${orig##*/.replaced-}"
+      if [ ! -e "$SKILLS_DIR/$name" ] && [ ! -L "$SKILLS_DIR/$name" ]; then
+        if mv "$orig" "$SKILLS_DIR/$name" 2>/dev/null; then
+          err "swap of $name failed; restored the original" || true
+        else
+          restore_failed=1
+          err "swap of $name failed and the original could not be restored; it is at $orig" || true
+        fi
+      fi
+    done
+    if [ "$restore_failed" -eq 1 ]; then
+      err "staging dir kept so no original is lost: $STAGE" || true
+      [ "$rc" -ne 0 ] || rc=1
+    else
+      rm -rf "$STAGE" 2>/dev/null || true
+      # `|| true` because err writes to stderr: a closed or full stderr must not
+      # be what turns a completed vendor into a non-zero exit.
+      if [ -e "$STAGE" ]; then
+        err "staging dir left behind: $STAGE — remove it by hand" || true
+      fi
     fi
+  fi
+  # Release the refresh lock last, and only if this run took it.
+  if [ "${LOCK_HELD:-0}" -eq 1 ]; then
+    rm -rf "$LOCK" 2>/dev/null || true
   fi
   return "$rc"
 }
@@ -155,6 +186,39 @@ done
 # removed or written, and no PEEKS name appears there. The guard is a static
 # assertion that protects a FUTURE edit of either array.
 # ---------------------------------------------------------------------------
+# Serialize refreshes of the same checkout. The lock is held from here until
+# exit, so it covers the sweep, the swap and the APEX_VERSION write. Without it
+# a second run can put a skill back into SKILLS_DIR between this run's two
+# renames, and `mv "$STAGE/$s" "$SKILLS_DIR/$s"` then moves the staged skill
+# INSIDE that directory instead of replacing it. `mkdir` is atomic, and works on
+# Linux and macOS where flock(1) may be missing. A lock left by a crashed run is
+# reclaimed only when it is ours and its recorded PID is gone; an empty or
+# unreadable PID (a peer between mkdir and the PID write) counts as held.
+LOCK="$(dirname "${SKILLS_DIR:?}")/.apex-sync.lock"
+LOCK_HELD=0
+acquire_lock() {
+  if mkdir "$LOCK" 2>/dev/null; then
+    LOCK_HELD=1
+    printf '%s\n' "$$" > "$LOCK/pid"
+    return 0
+  fi
+  return 1
+}
+if ! acquire_lock; then
+  holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
+  case "$holder" in
+    ''|*[!0-9]*) holder_dead=0 ;;
+    *) if ps -p "$holder" >/dev/null 2>&1; then holder_dead=0; else holder_dead=1; fi ;;
+  esac
+  if [ "$holder_dead" -eq 1 ] && [ -O "$LOCK" ]; then
+    rm -rf "$LOCK" 2>/dev/null || true
+    acquire_lock || { err "another refresh took the lock at $LOCK — retry once it finishes"; exit 1; }
+  else
+    err "another refresh of this checkout is running (lock $LOCK, pid ${holder:-unknown}) — retry once it finishes"
+    exit 1
+  fi
+fi
+
 STAGE="$(dirname "${SKILLS_DIR:?}")/.apex-staging-$$"
 
 # Our OWN staging path carries a live PID — ours — so no concurrent run can own
@@ -183,6 +247,17 @@ for stale in "$(dirname "$SKILLS_DIR")"/.apex-staging-*; do
   #          a live process we do not own -- indistinguishable from "no such
   #          process", so it reports a live foreign peer as gone.
   if [ -O "$stale" ] && ! ps -p "$stale_pid" >/dev/null 2>&1; then
+    # A staging dir kept by cleanup because a restore failed holds the ONLY
+    # copy of a displaced original. Leave it, and say where it is.
+    orphan=""
+    for orig in "$stale"/.replaced-*; do
+      [ -e "$orig" ] || continue
+      if [ ! -e "$SKILLS_DIR/${orig##*/.replaced-}" ]; then orphan="$orig"; break; fi
+    done
+    if [ -n "$orphan" ]; then
+      err "keeping $stale: it holds the only copy of a skill ($orphan) — restore it by hand"
+      continue
+    fi
     rm -rf "$stale" 2>/dev/null || true
   fi
 done
