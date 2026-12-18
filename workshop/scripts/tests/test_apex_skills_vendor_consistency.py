@@ -293,7 +293,7 @@ def _apex_skill_names():
     return block.group(1).split()
 
 
-def _make_checkout(tmp_path, fail_mv_into=None):
+def _make_checkout(tmp_path, fail_mv_into=None, fail_restore=False):
     names = _apex_skill_names()
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
@@ -324,11 +324,13 @@ def _make_checkout(tmp_path, fail_mv_into=None):
         real_mv = shutil.which("mv")
         mv = bindir / "mv"
         # Fail only the rename of the STAGED copy into the live path, i.e. after
-        # the original has already been displaced.
+        # the original has already been displaced. With fail_restore, the trap's
+        # move of the displaced original back into the live path fails too.
         target = str(skills / fail_mv_into)
+        guard = "" if fail_restore else ' && [[ "$1" != */.replaced-* ]]'
         mv.write_text(
             "#!/usr/bin/env bash\n"
-            f'if [ "${{!#}}" = "{target}" ] && [[ "$1" != */.replaced-* ]]; then'
+            f'if [ "${{!#}}" = "{target}" ]{guard}; then'
             ' echo "mv: simulated failure" >&2; exit 1; fi\n'
             f'exec "{real_mv}" "$@"\n')
         mv.chmod(0o755)
@@ -366,6 +368,29 @@ def test_failed_replacement_rename_restores_the_original(tmp_path):
     assert r.returncode != 0, "a failed rename must fail the run"
     assert (skills / victim / "SKILL.md").read_text() == f"OLD {victim}\n", (
         f"{victim} was lost after its replacement rename failed:\n{r.stderr}")
+    assert not (skills / "APEX_VERSION").exists(), (
+        "APEX_VERSION was written although the swap failed")
+    assert not (repo / ".kiro" / ".apex-sync.lock").exists(), "lock not released"
+
+
+def test_failed_restore_keeps_the_stage_and_fails_the_run(tmp_path):
+    """If moving the displaced original back also fails, keep the staging dir.
+
+    The staging dir then holds the only copy of the original, so deleting it
+    would lose the skill. The run must exit non-zero and say where the copy is.
+    """
+    victim = "eks-security"
+    repo, skills, names, env = _make_checkout(
+        tmp_path, fail_mv_into=victim, fail_restore=True)
+    assert victim in names
+    r = _run(repo, env)
+    assert r.returncode != 0, "a failed restore must fail the run"
+    kept = [d for d in (repo / ".kiro").glob(".apex-staging-*")
+            if (d / f".replaced-{victim}").is_dir()]
+    assert len(kept) == 1, (
+        f"the staging dir holding the only copy of {victim} was removed:\n{r.stderr}")
+    assert (kept[0] / f".replaced-{victim}" / "SKILL.md").read_text() == f"OLD {victim}\n"
+    assert "staging dir kept" in r.stderr
     assert not (skills / "APEX_VERSION").exists(), (
         "APEX_VERSION was written although the swap failed")
     assert not (repo / ".kiro" / ".apex-sync.lock").exists(), "lock not released"

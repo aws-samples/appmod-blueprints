@@ -173,7 +173,9 @@ done
 
 # ---------------------------------------------------------------------------
 # Vendor the skills, staged then swapped, so a copy that fails part-way cannot
-# leave the tree half-applied (one skill deleted, the rest at the old pin).
+# leave a skill deleted or half-copied. A failure in the swap loop itself can
+# still leave mixed pins (earlier skills new, later ones old, APEX_VERSION old);
+# re-running the script converges.
 #
 # Stage first: every skill is copied out of the clone into a staging directory
 # beside SKILLS_DIR, so a failure here has not yet touched the vendored tree.
@@ -214,7 +216,7 @@ if ! acquire_lock; then
     rm -rf "$LOCK" 2>/dev/null || true
     acquire_lock || { err "another refresh took the lock at $LOCK — retry once it finishes"; exit 1; }
   else
-    err "another refresh of this checkout is running (lock $LOCK, pid ${holder:-unknown}) — retry once it finishes"
+    err "another refresh of this checkout is running (lock $LOCK, pid ${holder:-unknown}) — retry once it finishes, or remove $LOCK by hand if no refresh is running"
     exit 1
   fi
 fi

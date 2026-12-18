@@ -289,9 +289,14 @@ The script is safe to re-run:
   replaced. The swap then uses renames only, never a recursive delete, so a
   skill directory is never left **partially** deleted — not even one that cannot
   be deleted at all (read-only child, immutable file), which a recursive delete
-  would mangle part-way through. The swap is two renames, so a failure between
-  them can leave a skill *absent* from `.kiro/skills/`; re-running the script
-  restores it, and `git status` shows it immediately.
+  would mangle part-way through. The swap is two renames; if the second one
+  fails, the displaced original is moved back before the run exits non-zero.
+  If even that move fails, the staging directory holding the original is kept
+  and its path is printed, so no skill is lost. A failure part-way through the
+  six swaps can still leave mixed pins; re-running the script converges.
+- **One refresh at a time** — a lock directory (`.kiro/.apex-sync.lock`) is held
+  for the whole run. A second refresh of the same checkout refuses; a lock left
+  by a crashed run is reclaimed once its PID is gone.
 - **Does not prune** — dropping a skill from `APEX_SKILLS` leaves its already
   vendored directory on disk. Delete it by hand in the same commit, otherwise
   `APEX_VERSION`'s `skills=` line stops listing a directory that is still there.
