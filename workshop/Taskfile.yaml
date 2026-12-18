@@ -3591,8 +3591,15 @@ tasks:
         # `credential.helper` (from /etc/gitconfig or a base image) is consulted first
         # otherwise: it would answer with its own stale credential, and `approve` below
         # would hand this one to it as well, writing it outside CRED_FILE.
-        git config --global --replace-all "credential.https://{{.GIT_DOMAIN}}.helper" ""
-        git config --global --add "credential.https://{{.GIT_DOMAIN}}.helper" "store --file=$CRED_FILE"
+        # Both writes are required before seeding. errexit is off in this block, so test
+        # them explicitly: if the reset fails the generic helper may still be first in the
+        # list, and approving would give it the credential; if the add fails there is no
+        # helper to store into. Either way, do not seed.
+        if ! git config --global --replace-all "credential.https://{{.GIT_DOMAIN}}.helper" "" \
+           || ! git config --global --add "credential.https://{{.GIT_DOMAIN}}.helper" "store --file=$CRED_FILE"; then
+          printf '{{.C_ERR}}  ⚠ could not configure the git credential helper for this host — not seeding the credential; clones and pulls will not authenticate; re-run: task workshop:gitlab:credential-helper (non-fatal).{{.C_RESET}}\n'
+          exit 0
+        fi
         git config --global --replace-all "credential.https://{{.GIT_DOMAIN}}.username" "{{.GIT_USERNAME}}"
         # Fields go in on stdin, never on a command line (so never in `ps`), and
         # git-credential-store creates the file 0600 itself. `git credential approve`
@@ -3635,6 +3642,11 @@ tasks:
         sh: yq '.hub.gitlabRootPassword // ""' {{.CONFIG_FILE}} | grep -v '^$' || aws secretsmanager get-secret-value --secret-id {{.HUB_CLUSTER_NAME}}/secrets --region {{.AWS_REGION}} --query 'SecretString' --output text 2>/dev/null | jq -r '.git_token // empty' | grep -v '^$' || aws secretsmanager get-secret-value --secret-id {{.HUB_CLUSTER_NAME}}/keycloak --region {{.AWS_REGION}} --query 'SecretString' --output text 2>/dev/null | jq -r '.user_password // empty'
       REPOS:
         sh: echo "fleet-config java rust golang dotnet next-js"
+    env:
+      # The guard below only tests whether a credential was resolved; pass it through the
+      # environment, as gitlab:credential-helper does, so it is never expanded into the
+      # shell source of the block.
+      GIT_PASSWORD: "{{.GIT_PASSWORD}}"
     cmds:
       - printf '{{.C_STEP}}▸ Cloning GitLab repos to ~/environment...{{.C_RESET}}\n'
       # Clone from a credential-free URL (see gitlab:credential-helper) and let the
@@ -3646,12 +3658,13 @@ tasks:
         # gitlab:init-ec2 calls this task last and install:ide treats a non-zero code
         # as "the PAT never came" and stops waiting.
         set +e
-        # Same guard as prewarm-pathA-rust-kro. Both halves protect the remote-rewrite
-        # below, which must not run against an environment this task cannot finish
-        # wiring: with no domain it would point a working clone at
-        # https:///<user>/<repo>.git, and with no credential it would strip a working
-        # credential from a pre-fix clone and leave a URL the helper cannot answer for.
-        if [ -z "{{.GIT_DOMAIN}}" ] || [ -z "{{.GIT_PASSWORD}}" ]; then
+        # Both halves protect the remote-rewrite below, which must not run against an
+        # environment this task cannot finish wiring: with no domain it would point a
+        # working clone at https:///<user>/<repo>.git, and with no credential it would
+        # strip a working credential from a pre-fix clone and leave a URL the helper
+        # cannot answer for. The credential arrives through env: (see the env block) so
+        # it is never expanded into this block's source; only its presence is tested.
+        if [ -z "{{.GIT_DOMAIN}}" ] || [ -z "$GIT_PASSWORD" ]; then
           printf '{{.C_ERR}}⚠ GitLab domain or credential not resolved yet — skipping clone-repos (non-fatal).{{.C_RESET}}\n'
           printf '{{.C_INFO}}  Re-run later: task workshop:gitlab:clone-repos{{.C_RESET}}\n'
           exit 0
@@ -3684,12 +3697,23 @@ tasks:
             # provisioned) still has the credential in remote.origin.url. Repoint it at
             # the credential-free URL so routine git commands stop echoing it; the helper
             # seeded above keeps fetch and push working.
-            case "$(git -C "$DEST" config --get remote.origin.url 2>/dev/null || true)" in
-              https://*@*)
+            # Only rewrite a remote that IS this workshop repo: strip the credential and
+            # require the result to equal the URL we would clone. A participant who
+            # repointed origin at their own fork keeps it, since rewriting would replace
+            # its host and path, not just drop the credential. Strip greedily to the last
+            # `@`, as the teardown redaction does: the authority component cannot contain
+            # one, while a password produced by the old string interpolation can contain
+            # `@`, `/` or a space.
+            CUR_URL=$(git -C "$DEST" config --get remote.origin.url 2>/dev/null || true)
+            BARE_URL=$(printf '%s' "$CUR_URL" | sed -E 's#^(https://).*@#\1#')
+            if [ "$CUR_URL" != "$BARE_URL" ]; then
+              if [ "$BARE_URL" = "$REPO_URL" ]; then
                 git -C "$DEST" remote set-url origin "$REPO_URL" \
                   && echo "  $REPO: removed the credential from remote.origin.url"
-                ;;
-            esac
+              else
+                echo "  $REPO: origin is not this workshop's remote — left as it is, including its credential"
+              fi
+            fi
             # Already cloned. The gitlab-init Job creates each repo with only a
             # README first, then pushes the real source/overlay content later in
             # the same Job. An earlier clone-repos run (or this one racing ahead)
