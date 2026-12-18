@@ -2912,6 +2912,14 @@ spec:
           # Argo Events v1.9 only loads secretToken when accessToken and webhook.url are set,
           # so accessToken points at the same secret: it is never sent anywhere, and the GitLab
           # API token stays out of this internet-facing pod.
+          # Requests only for the EventSource pod (Argo Events sets none, so it is
+          # BestEffort). Observed ~1m CPU / ~19Mi on an idle pipeline.
+          template:
+             container:
+                resources:
+                   requests:
+                      cpu: 10m
+                      memory: 32Mi
           gitlab:
              gitlab-webhook:
                webhook:
@@ -2956,6 +2964,13 @@ spec:
        spec:
           template:
              serviceAccountName: ${serviceaccount.metadata.name}
+             # Requests only for the Sensor pod (Argo Events sets none, so it is
+             # BestEffort). Observed ~6m CPU / ~24Mi on an idle pipeline.
+             container:
+                resources:
+                   requests:
+                      cpu: 10m
+                      memory: 48Mi
           dependencies:
              - name: incident-webhook
                eventSourceName: ${eventsource.metadata.name}

@@ -24,10 +24,22 @@ jupyterhub:
     pdb:
       enabled: true
       minAvailable: 1
+    # # Requests only, sized from observed use on a hub at rest (~4m CPU, ~164Mi). The
+    # upstream chart sets none, which leaves the hub BestEffort.
+    resources:
+      requests:
+        cpu: 25m
+        memory: 256Mi
 
   proxy:
     service:
       type: ClusterIP
+    chp:
+      # Requests only, observed ~1m CPU / ~33Mi at rest.
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
 
   # The platform ships its own Ingress for JupyterHub (templates/ingress.yaml:
   # ALB, ingressClassName: platform, named "jupyterhub"). Leaving the upstream
