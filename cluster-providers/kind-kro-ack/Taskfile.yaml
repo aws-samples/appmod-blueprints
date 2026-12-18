@@ -1207,6 +1207,10 @@ tasks:
           # Use placeholder when empty (CloudFront mode) — hub:seed overwrites via cluster secret.
           domainName: '{{if .DOMAIN}}{{.DOMAIN}}{{else}}cluster.local{{end}}'
           resourcePrefix: {{.RESOURCE_PREFIX}}
+          # The hub's real name for its own hub_cluster_name annotation and its
+          # <hub>/secrets ExternalSecret key (after hub:pivot); empty would fall back to
+          # <resourcePrefix>-hub, which is wrong for a hub not named that way.
+          hubClusterName: {{.HUB_CLUSTER_NAME}}
           enableGeneralPurposeNodePool: "$HUB_ENABLE_GP_NODEPOOL"
           argocdCapability:
             enabled: "true"
