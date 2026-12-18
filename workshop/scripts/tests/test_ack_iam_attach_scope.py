@@ -398,7 +398,7 @@ def test_cross_account_iam_role_gets_the_same_deny(tmp_path):
     """The iam role created in a cross-account target account gets Allow iam:* plus the exact
     Deny statement of cluster-mgmt-iam-policy.json; the other roles keep their own documents."""
     rc, docs, _ = _run_cross_account_script(tmp_path)
-    assert rc == 0, "script must complete (the rds role has no policy to put)"
+    assert rc == 0, "script must complete for every role"
     iam = json.loads(docs["iam-permissions"])
     assert iam["Statement"][0] == {"Effect": "Allow", "Action": ["iam:*"], "Resource": "*"}
     shared = json.load(open(os.path.join(REPO, "cluster-providers", "common", "iam",

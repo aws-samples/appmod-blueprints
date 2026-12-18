@@ -45,6 +45,7 @@ enabledAddons:
   backstage: true
   kubevela: true
   devlake: true
+  devlake_spoke_queue: false  # spokes only: DORA rollout-event queue, rendered on this hub per spoke
   gitlab: false  # GitLab runs on EC2 (docker-compose), not EKS
   # ACK controllers
   ack_iam: false

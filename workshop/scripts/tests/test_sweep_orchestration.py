@@ -367,6 +367,46 @@ class FinalNetReaperTest(unittest.TestCase):
         self.assertNotIn(("ec2", "delete_vpc"), methods)
         self.assertIn("unhandled tagged resource", out)
 
+    def test_deletes_a_tagged_sqs_queue_by_url(self):
+        # The DORA rollout-event queues carry platform.gitops.io/prefix (DevlakeSpokeQueue RGD).
+        mappings = [
+            {"ResourceARN": "arn:aws:sqs:us-west-2:111122223333:peeks-dora-spoke-dev",
+             "Tags": [{"Key": "platform.gitops.io/prefix", "Value": "peeks"}]},
+        ]
+        ctx, calls = self._ctx(mappings)
+        summary, out = self._run(ctx)
+        self.assertEqual(summary["deleted"], 1, msg=out)
+        self.assertEqual(summary["unhandled"], 0, msg=out)
+        sqs_calls = [(m, k) for s, m, k in calls if s == "sqs"]
+        self.assertIn(("get_queue_url", {"QueueName": "peeks-dora-spoke-dev"}), sqs_calls)
+        self.assertIn("delete_queue", [m for m, _k in sqs_calls])
+
+    def test_already_gone_sqs_queue_is_not_a_failure(self):
+        from sweep.reapers import finalnet
+
+        class _Gone(Exception):
+            response = {"Error": {"Code": "AWS.SimpleQueueService.NonExistentQueue",
+                                  "Message": "The specified queue does not exist."}}
+
+        class _Sqs:
+            def get_queue_url(self, QueueName):
+                raise _Gone()
+
+            def delete_queue(self, QueueUrl):
+                raise AssertionError("must not delete a queue whose URL lookup said it is gone")
+
+        mappings = [
+            {"ResourceARN": "arn:aws:sqs:us-west-2:111122223333:peeks-dora-spoke-dev",
+             "Tags": [{"Key": "platform.gitops.io/prefix", "Value": "peeks"}]},
+        ]
+        ctx, _calls = self._ctx(mappings)
+        ctx.sqs = _Sqs()
+        summary, out = self._run(ctx)
+        self.assertEqual(summary["deleted"], 1, msg=out)   # idempotent: gone counts as done
+        self.assertEqual(summary["failed"], 0, msg=out)
+        self.assertIn("already gone", out)
+        self.assertTrue(finalnet._HANDLERS[("sqs", "*")])
+
     def test_access_denied_surfaced_not_counted_deleted(self):
         mappings = [
             {"ResourceARN": "arn:aws:ecr:us-west-2:111122223333:repository/peeks-ray-vllm-custom",
