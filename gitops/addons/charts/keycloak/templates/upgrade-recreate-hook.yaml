@@ -12,9 +12,10 @@
 # pods to be gone. The Sync phase then applies replicas: 2 with the new image, and
 # OrderedReady starts keycloak-0 (which runs the DB migration) before keycloak-1.
 # Same image (every routine sync, config-only change) or no StatefulSet yet (first install):
-# no-op. Any other API error fails the Job (and so the sync, which Argo CD retries) rather
-# than being read as "no StatefulSet". The cost of an upgrade is a short Keycloak outage,
-# never a mixed-version cluster.
+# no-op. Only an empty `get statefulset --ignore-not-found` means "no StatefulSet". Any API
+# error on any kubectl call, the poll that waits for the old pods included, fails the Job (and
+# so the sync, which Argo CD retries) rather than being read as "no StatefulSet" or "no pods
+# left". The cost of an upgrade is a short Keycloak outage, never a mixed-version cluster.
 #
 # shortcut: any image change recreates, patch bumps included (Keycloak allows rolling patch
 # updates within one minor). Upgrade to a `kc.sh update-compatibility check` gate if the
@@ -128,7 +129,11 @@ spec:
               echo "Two Keycloak versions cannot share one cluster: scaling to 0 before the new pods start."
               kubectl -n "$NAMESPACE" scale statefulset keycloak --replicas=0
               deadline=$(( $(date +%s) + TIMEOUT ))
-              while [ -n "$(kubectl -n "$NAMESPACE" get pods -l app=keycloak -o name)" ]; do
+              # The poll stays out of the loop condition: set -e does not apply to a command in a
+              # `while` condition, so an API error there would read as "no pods left".
+              while :; do
+                pods=$(kubectl -n "$NAMESPACE" get pods -l app=keycloak -o name)
+                if [ -z "$pods" ]; then break; fi
                 if [ "$(date +%s)" -ge "$deadline" ]; then
                   echo "ERROR: keycloak pods still present after ${TIMEOUT}s"
                   exit 1

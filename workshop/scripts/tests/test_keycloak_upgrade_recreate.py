@@ -85,7 +85,8 @@ def test_gate_is_a_presync_hook_with_scoped_rbac(docs):
 FAKE_KUBECTL = textwrap.dedent("""\
     #!/bin/sh
     # Replays a cluster: $STATE/sts (declared image, absent = no StatefulSet), $STATE/pods
-    # (one image per line), $STATE/sts_error (present = `get sts` fails with Forbidden).
+    # (one image per line), $STATE/sts_error (present = `get sts` fails with Forbidden),
+    # $STATE/poll_error (present = the post-scale `get pods -o name` poll fails with its text).
     # `scale --replicas=0` is logged; the pods then drain after $DRAIN name polls
     # (DRAIN=never: they never go away). Every call is logged to $STATE/calls.
     echo "$*" >> "$STATE/calls"
@@ -99,6 +100,10 @@ FAKE_KUBECTL = textwrap.dedent("""\
       *"get statefulset keycloak -o jsonpath"*) cat "$STATE/sts" ;;
       *"get pods -l app=keycloak -o jsonpath"*) cat "$STATE/pods" ;;
       *"get pods -l app=keycloak -o name")
+        if [ -f "$STATE/scaled" ] && [ -f "$STATE/poll_error" ]; then
+          cat "$STATE/poll_error" >&2
+          exit 1
+        fi
         if [ -f "$STATE/scaled" ] && [ "$DRAIN" != never ]; then
           polls=$(( $(cat "$STATE/polls") + 1 )); echo "$polls" > "$STATE/polls"
           if [ "$polls" -gt "$DRAIN" ]; then : > "$STATE/pods"; fi
@@ -114,7 +119,7 @@ FAKE_PAUSE = '#!/bin/sh\necho "pause $*" >> "$STATE/calls"\n'
 
 
 def run_gate(docs, tmp_path, sts_image, pod_images, drain="0", timeout=None,
-             sts_error=False):
+             sts_error=False, poll_error=None):
     job = find(docs, "Job", "keycloak-upgrade-recreate")
     c = job["spec"]["template"]["spec"]["containers"][0]
     bindir = tmp_path / "bin"
@@ -127,6 +132,8 @@ def run_gate(docs, tmp_path, sts_image, pod_images, drain="0", timeout=None,
         (tmp_path / "sts").write_text(sts_image)
     if sts_error:
         (tmp_path / "sts_error").write_text("")
+    if poll_error is not None:
+        (tmp_path / "poll_error").write_text(poll_error + "\n")
     (tmp_path / "pods").write_text("".join(i + "\n" for i in pod_images))
     (tmp_path / "calls").write_text("")
     (tmp_path / "polls").write_text("0")
@@ -182,4 +189,17 @@ def test_gate_fails_when_pods_never_go_away(docs, tmp_path):
     assert scaled
     assert p.returncode != 0, p.stdout
     assert "still present after 1s" in p.stdout
+    assert "Old Keycloak pods are gone" not in p.stdout
+
+
+@pytest.mark.parametrize("err", [
+    'Error from server (Forbidden): pods is forbidden',
+    'Unable to connect to the server: i/o timeout',
+])
+def test_api_error_while_waiting_fails_the_hook(docs, tmp_path, err):
+    # A failed poll is not "no pods left": concluding the drain on an API error would let the
+    # Sync phase start a new-version pod next to an old one that is still running.
+    p, scaled, _ = run_gate(docs, tmp_path, OLD, [OLD, OLD], drain="never", poll_error=err)
+    assert scaled
+    assert p.returncode != 0, p.stdout
     assert "Old Keycloak pods are gone" not in p.stdout
