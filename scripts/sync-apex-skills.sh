@@ -87,9 +87,24 @@ done
 # Clone the pinned tag into a temp dir (cleaned up on exit).
 # ---------------------------------------------------------------------------
 TMP="$(mktemp -d)"
-# STAGE is created later; ${STAGE:-} keeps the trap safe under `set -u` if the
+
+# Cleanup must never change the exit status: it also runs after a SUCCESSFUL
+# vendor, and the staging dir then holds the displaced originals, which can
+# contain a child this user cannot delete (read-only subdirectory, immutable
+# file). A bare `rm -rf` there would fail and turn a completed vendor into a
+# non-zero exit. So every removal is tolerant, a leftover is reported loudly
+# with the exact path, and the original status is restored on the way out.
+# STAGE is assigned later; ${STAGE:-} keeps this safe under `set -u` if the
 # script aborts before that point.
-cleanup() { rm -rf "$TMP" "${STAGE:-/nonexistent}"; }
+cleanup() {
+  local rc=$?
+  rm -rf "$TMP" 2>/dev/null || true
+  if [ -n "${STAGE:-}" ] && [ -e "${STAGE:-}" ]; then
+    rm -rf "$STAGE" 2>/dev/null || true
+    [ -e "$STAGE" ] && err "staging dir left behind: $STAGE — remove it by hand"
+  fi
+  return "$rc"
+}
 trap cleanup EXIT
 
 log "Cloning ${APEX_REPO} @ ${APEX_REF} ..."
@@ -132,7 +147,15 @@ done
 # assertion that protects a FUTURE edit of either array.
 # ---------------------------------------------------------------------------
 STAGE="$(dirname "${SKILLS_DIR:?}")/.apex-staging-$$"
-rm -rf "$STAGE"
+# Sweep any staging dir an earlier run could not remove, so leftovers do not
+# accumulate. Tolerant: an undeletable leftover must not block this run, which
+# does not depend on it.
+for stale in "$(dirname "$SKILLS_DIR")"/.apex-staging-*; do
+  # The glob is literal when nothing matches, hence the -e test.
+  if [ -e "$stale" ]; then
+    rm -rf "$stale" 2>/dev/null || true
+  fi
+done
 mkdir -p "$STAGE"
 
 for s in "${APEX_SKILLS[@]}"; do
