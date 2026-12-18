@@ -1,0 +1,9 @@
+# kube-state-metrics (upstream chart prometheus-community/kube-state-metrics).
+# The chart sets no resources, so the pod is BestEffort: counted as zero by the
+# scheduler and first evicted under node memory pressure. Requests only, sized from
+# observed use on a hub at rest (~5m CPU, ~35Mi). Its memory grows with the number of
+# objects in the cluster, so no limit is set without a measurement under load.
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi

@@ -31,6 +31,13 @@ functions:
   celFilter:
     version: ""
 
+# Requests for the function pods (shared function-drc DeploymentRuntimeConfig). Observed
+# use on a hub at rest is 0-1m CPU and 6-23Mi memory per function. No limit: there is no
+# peak measurement under composition load to size one from.
+functionResources:
+  cpuRequest: 10m
+  memoryRequest: 32Mi
+
 # All providers disabled by default. Set version to enable.
 # Each enabled provider (except family) gets its own SA, DRC, IAM role, and pod identity.
 # Set createIdentity: false to skip IAM role + pod identity creation (for bootstrap-managed providers).

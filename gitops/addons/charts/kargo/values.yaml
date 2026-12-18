@@ -14,3 +14,29 @@ kargo:
   api:
     ingress:
       enabled: false
+    # Requests only for every Kargo component (the upstream chart sets none, so the pods
+    # are BestEffort). Sized from observed use on a hub at rest: ~1m CPU and 18-28Mi each.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+  controller:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+  externalWebhooksServer:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+  managementController:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+  webhooksServer:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
