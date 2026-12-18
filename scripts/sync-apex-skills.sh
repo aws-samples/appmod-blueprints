@@ -15,10 +15,19 @@
 # GUARANTEES:
 #   - Pinned tag + recorded commit SHA (never a floating branch like `main`).
 #   - Idempotent: re-running with the same APEX_REF produces identical output.
-#   - Never touches the PEEKS-owned skills (troubleshoot-kro, troubleshoot-platform,
-#     manage-addons); aborts on any name collision.
-#   - Fails cleanly with a clear message if the network or tag is unavailable.
+#   - Only the fixed names in APEX_SKILLS are ever removed or written, so the
+#     PEEKS-owned skills (troubleshoot-kro, troubleshoot-platform, manage-addons)
+#     and the flat add-ack-controller-multi-account.md are untouched. The
+#     collision guard below is a STATIC assertion over the two arrays: it cannot
+#     fire at runtime, it exists to stop a future edit introducing an overlap.
+#   - Fails cleanly with a clear message if the network or tag is unavailable,
+#     leaving the vendored skills untouched (every requested skill is verified
+#     present upstream, and all six are staged, BEFORE anything is replaced).
 #   - No hardcoded account IDs, regions, or other environment-specific values.
+#
+# NOT guaranteed: removing a skill from APEX_SKILLS does not prune its already
+# vendored directory. Delete it by hand in the same commit, or APEX_VERSION's
+# `skills=` line will stop listing a directory that is still on disk.
 
 set -euo pipefail
 
@@ -76,12 +85,17 @@ done
 # Clone the pinned tag into a temp dir (cleaned up on exit).
 # ---------------------------------------------------------------------------
 TMP="$(mktemp -d)"
-cleanup() { rm -rf "$TMP"; }
+# STAGE is created later; ${STAGE:-} keeps the trap safe under `set -u` if the
+# script aborts before that point.
+cleanup() { rm -rf "$TMP" "${STAGE:-/nonexistent}"; }
 trap cleanup EXIT
 
 log "Cloning ${APEX_REPO} @ ${APEX_REF} ..."
-if ! git clone --quiet --depth 1 --branch "$APEX_REF" "$APEX_REPO" "$TMP/apex" 2>/dev/null; then
+# Keep git's own stderr: a 403, a proxy failure and a renamed tag are different
+# problems and must not all surface as the same guess.
+if ! clone_err="$(git clone --quiet --depth 1 --branch "$APEX_REF" "$APEX_REPO" "$TMP/apex" 2>&1)"; then
   err "failed to clone ${APEX_REPO} at tag ${APEX_REF} (no network, or tag does not exist)"
+  [ -n "$clone_err" ] && err "git said: ${clone_err}"
   exit 1
 fi
 
@@ -101,14 +115,37 @@ for s in "${APEX_SKILLS[@]}"; do
 done
 
 # ---------------------------------------------------------------------------
-# Vendor the skills. Idempotent: drop any prior vendored copy, then copy fresh.
-# PEEKS skills are never in APEX_SKILLS, so they are untouched.
+# Vendor the skills, staged then swapped, so a copy that fails part-way cannot
+# leave the tree half-applied (one skill deleted, the rest at the old pin).
+#
+# Stage first: every skill is copied out of the clone into a staging directory
+# beside SKILLS_DIR, so a failure here has not yet touched the vendored tree.
+# The staging directory is a sibling of SKILLS_DIR rather than a child, so the
+# agent's `file://.kiro/skills` + `**/SKILL.md` resource never sees a partial
+# copy, and it is on the same filesystem, so the swap below is a rename.
+#
+# The PEEKS-owned skills are untouched for a structural reason, not because of
+# the collision guard above: only the fixed names in APEX_SKILLS are ever
+# removed or written, and no PEEKS name appears there. The guard is a static
+# assertion that protects a FUTURE edit of either array.
 # ---------------------------------------------------------------------------
+STAGE="$(dirname "${SKILLS_DIR:?}")/.apex-staging-$$"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+
+for s in "${APEX_SKILLS[@]}"; do
+  cp -R "$SRC/$s" "$STAGE/$s"
+done
+ok "staged ${#APEX_SKILLS[@]} skills"
+
+# Swap into place. Local renames only — every source is already materialised.
 for s in "${APEX_SKILLS[@]}"; do
   rm -rf "${SKILLS_DIR:?}/$s"
-  cp -R "$SRC/$s" "$SKILLS_DIR/$s"
+  mv "$STAGE/$s" "$SKILLS_DIR/$s"
   ok "vendored $s"
 done
+
+rmdir "$STAGE"
 
 # ---------------------------------------------------------------------------
 # Record pinned provenance (tag + commit SHA) for auditability.
