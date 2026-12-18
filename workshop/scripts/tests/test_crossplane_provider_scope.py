@@ -321,8 +321,10 @@ def test_registry_render_has_no_admin_and_one_scoped_policy_per_provider(tmp_pat
         assert f"policy/{name}" not in r.stdout
     roles = {d["metadata"]["name"] for d in docs_of(r.stdout, "Role") if d["apiVersion"].startswith("iam.aws.")}
     atts = docs_of(r.stdout, "RolePolicyAttachment")
-    # The registry enables these five with createIdentity: true (iam/eks are false).
-    assert roles == {f"{p}-provider-role" for p in ("ec2", "rds", "dynamodb", "amp", "grafana")}
+    # The registry gives these three an identity on the hub (createIdentity: true, iam/eks are
+    # false). rds and dynamodb also have createIdentity: true but are switched off (enabled:
+    # false, see test_crossplane_minimal_footprint.py), so they get no role.
+    assert roles == {f"{p}-provider-role" for p in ("ec2", "amp", "grafana")}
     allow = {a.replace("arn:*:", "arn:aws:") for a in allowlist(load_doc())}
     by_role = {}
     for a in atts:
