@@ -101,7 +101,11 @@ cleanup() {
   rm -rf "$TMP" 2>/dev/null || true
   if [ -n "${STAGE:-}" ] && [ -e "${STAGE:-}" ]; then
     rm -rf "$STAGE" 2>/dev/null || true
-    [ -e "$STAGE" ] && err "staging dir left behind: $STAGE — remove it by hand"
+    # `|| true` because err writes to stderr: a closed or full stderr must not
+    # be what turns a completed vendor into a non-zero exit.
+    if [ -e "$STAGE" ]; then
+      err "staging dir left behind: $STAGE — remove it by hand" || true
+    fi
   fi
   return "$rc"
 }
@@ -152,7 +156,19 @@ STAGE="$(dirname "${SKILLS_DIR:?}")/.apex-staging-$$"
 # does not depend on it.
 for stale in "$(dirname "$SKILLS_DIR")"/.apex-staging-*; do
   # The glob is literal when nothing matches, hence the -e test.
-  if [ -e "$stale" ]; then
+  if [ ! -e "$stale" ]; then continue; fi
+  stale_pid="${stale##*/.apex-staging-}"
+  # Only sweep a directory we can prove nobody owns. A staging dir whose PID is
+  # still alive belongs to a CONCURRENT invocation that is between its two
+  # renames; deleting it destroys both the displaced original and its
+  # replacement, which leaves that run's skill missing outright. kill -0 tests
+  # liveness without sending a signal. A suffix equal to our own PID is a
+  # recycled-PID leftover, not a live peer, so that one is ours to remove. A
+  # non-numeric suffix is not ours at all: leave it alone.
+  case "$stale_pid" in
+    ''|*[!0-9]*) continue ;;
+  esac
+  if [ "$stale_pid" = "$$" ] || ! kill -0 "$stale_pid" 2>/dev/null; then
     rm -rf "$stale" 2>/dev/null || true
   fi
 done

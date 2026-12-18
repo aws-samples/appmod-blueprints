@@ -286,9 +286,12 @@ The script is safe to re-run:
   unavailable, or any copy fails, it exits with a clear error and leaves the
   vendored skills unchanged: every requested skill is verified present upstream,
   and all six are staged beside `.kiro/skills/`, *before* anything in place is
-  replaced. The swap then uses renames only, never a recursive delete, so even a
-  skill directory that cannot be deleted (read-only child, immutable file) ends
-  up either fully old or fully new — never half-removed.
+  replaced. The swap then uses renames only, never a recursive delete, so a
+  skill directory is never left **partially** deleted — not even one that cannot
+  be deleted at all (read-only child, immutable file), which a recursive delete
+  would mangle part-way through. The swap is two renames, so a failure between
+  them can leave a skill *absent* from `.kiro/skills/`; re-running the script
+  restores it, and `git status` shows it immediately.
 - **Does not prune** — dropping a skill from `APEX_SKILLS` leaves its already
   vendored directory on disk. Delete it by hand in the same commit, otherwise
   `APEX_VERSION`'s `skills=` line stops listing a directory that is still there.

@@ -93,6 +93,38 @@ def test_sync_script_writes_to_the_real_skills_dir():
         "skills-overlay Dockerfile both use $REPO_ROOT/.kiro/skills")
 
 
+def test_swap_loop_uses_renames_not_recursive_delete():
+    """The in-place swap must never recursively delete a skill directory.
+
+    `rm -rf` walks the tree and can abort part-way on an undeletable child,
+    leaving a mangled skill. Renames cannot be partial.
+    """
+    script = open(SYNC_SCRIPT, encoding="utf-8").read()
+    swap = script[script.index("# Swap into place"):script.index("# Record pinned")]
+    # Comments in this block discuss rm -rf on purpose; judge the code only.
+    code = "\n".join(l for l in swap.splitlines()
+                     if l.strip() and not l.lstrip().startswith("#"))
+    assert "rm -rf" not in code, (
+        "the swap loop recursively deletes a skill directory; use renames so a "
+        "failure cannot leave it half-removed")
+    assert code.count("mv ") >= 2, (
+        "the swap loop should displace the original and rename the new one in")
+
+
+def test_staging_sweep_skips_live_invocations():
+    """The start-of-run sweep must not delete a concurrent run's staging dir.
+
+    A staging dir whose PID is alive belongs to an invocation that is between
+    its two renames; removing it destroys both the displaced original and its
+    replacement, so that run's skill goes missing outright.
+    """
+    script = open(SYNC_SCRIPT, encoding="utf-8").read()
+    sweep = script[script.index("for stale in"):script.index("mkdir -p \"$STAGE\"")]
+    assert "kill -0" in sweep, (
+        "the staging sweep has no PID liveness check, so it can delete a "
+        "concurrently running invocation's staging directory")
+
+
 def test_apex_ref_matches_recorded_pin():
     """The script's pin and the recorded pin must not drift apart."""
     script = open(SYNC_SCRIPT, encoding="utf-8").read()
