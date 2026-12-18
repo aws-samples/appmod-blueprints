@@ -3,7 +3,7 @@
 # sync-apex-skills.sh — Vendor a pinned subset of APEX EKS skills into PEEKS.
 #
 # WHAT: Clones the APEX skills repo (aws-samples/sample-apex-skills) at a PINNED
-#       tag and copies a fixed set of EKS skills into hack/.kiro/skills/ so they
+#       tag and copies a fixed set of EKS skills into .kiro/skills/ so they
 #       ship by default in every participant's Kiro `peeks` agent — no manual
 #       step, no network dependency at workshop boot.
 #
@@ -26,7 +26,7 @@ set -euo pipefail
 # Pinned APEX release — DO NOT use a floating branch (security/reproducibility).
 # ---------------------------------------------------------------------------
 APEX_REPO="https://github.com/aws-samples/sample-apex-skills"
-APEX_REF="v1.2.0"   # pinned tag; bump to refresh
+APEX_REF="v1.3.0"   # pinned tag; bump to refresh
 
 # EKS skills to vendor (subset of the APEX skills/ directory).
 APEX_SKILLS=(
@@ -50,7 +50,7 @@ PEEKS_SKILLS=(
 # ---------------------------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SKILLS_DIR="$REPO_ROOT/hack/.kiro/skills"
+SKILLS_DIR="$REPO_ROOT/.kiro/skills"
 
 log() { printf '\033[0;36m▸ %s\033[0m\n' "$*"; }
 ok()  { printf '\033[0;32m✓ %s\033[0m\n' "$*"; }
@@ -123,4 +123,4 @@ skills=${APEX_SKILLS[*]}
 EOF
 ok "wrote $SKILLS_DIR/APEX_VERSION"
 
-log "Done — vendored ${#APEX_SKILLS[@]} APEX skills at ${APEX_REF} into hack/.kiro/skills/"
+log "Done — vendored ${#APEX_SKILLS[@]} APEX skills at ${APEX_REF} into .kiro/skills/"
