@@ -41,7 +41,7 @@ esac
 PROVIDERS = ["kind-kro-ack", "kind-crossplane"]
 
 
-def _run(tmp_path, provider, amg, task_name=None, prepare=None):
+def _run(tmp_path, provider, amg, task_name=None, prepare=None, prepare_bin=None, exe=None, path=None):
     r = tmp_path / "repo"
     r.mkdir()
     shutil.copy(os.path.join(REPO, "Taskfile.yaml"), r / "Taskfile.yaml")
@@ -60,17 +60,19 @@ def _run(tmp_path, provider, amg, task_name=None, prepare=None):
     bindir.mkdir()
     (bindir / "aws").write_text(FAKE_AWS)
     (bindir / "aws").chmod(0o755)
+    if prepare_bin:
+        prepare_bin(bindir)
     log = tmp_path / "calls.log"
     log.write_text("")
-    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
+    env = dict(os.environ, PATH=f"{bindir}:{path or os.environ['PATH']}", FAKE_AWS_LOG=str(log),
                FAKE_AMG=amg, FAKE_PWN=str(tmp_path / "pwned"), HOME=str(tmp_path), TMPDIR=str(tmp_path))
     for k in ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_DEFAULT_PROFILE", "KUBECONFIG"):
         env.pop(k, None)
     # The root test runs with -v so stderr logs `task: "<name>" started`. -v also echoes every
     # command (both if/else branches) to stderr, so verbose output must not be asserted on as a whole.
     verbose = ["-v"] if task_name else []
-    res = subprocess.run([TASK, *verbose, "-d", str(r), task_name or f"{provider}:urls"], env=env,
-                         capture_output=True, text=True, timeout=120)
+    res = subprocess.run([exe or TASK, *verbose, "-d", str(r), task_name or f"{provider}:urls"], env=env,
+                         capture_output=True, text=True, timeout=120, cwd=str(tmp_path))
     return res, res.stdout + res.stderr
 
 
@@ -154,3 +156,52 @@ def test_root_urls_picks_up_a_provider_that_adds_a_urls_task(tmp_path):
 def _add_byoc_urls(repo):
     tf = repo / "cluster-providers" / "byoc" / "Taskfile.yaml"
     subprocess.run(["yq", "-i", '.tasks.urls = {"cmds": ["echo BYOC-URLS-OK"]}', str(tf)], check=True)
+
+
+# A tooling failure must not read as "this provider has no urls task": go-task hides the
+# precondition's stderr, so the message is all the user sees. kind-kro-ack does have urls.
+TOOLING = "tooling problem, not a missing task"
+
+
+def _assert_tooling_refusal(res, out):
+    assert res.returncode == 201, out
+    assert TOOLING in out, out
+    assert "has no urls task" not in out, out
+    assert 'task: "kind-kro-ack:urls" started' not in res.stderr, out
+
+
+def _failing_jq(bindir):
+    (bindir / "jq").write_text("#!/usr/bin/env bash\nexit 127\n")
+    (bindir / "jq").chmod(0o755)
+
+
+def test_root_urls_reports_a_failing_jq_not_a_missing_task(tmp_path):
+    res, out = _run(tmp_path, "kind-kro-ack", "ok", task_name="urls", prepare_bin=_failing_jq)
+    _assert_tooling_refusal(res, out)
+    assert "could not read the task list" in out, out
+
+
+def test_root_urls_reports_a_missing_jq_not_a_missing_task(tmp_path):
+    # PATH = every command on the current PATH except jq (first match wins, as in a shell).
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for d in os.environ["PATH"].split(os.pathsep):
+        if not os.path.isdir(d):
+            continue
+        for name in os.listdir(d):
+            src = os.path.join(d, name)
+            if name != "jq" and not (tools / name).exists() and os.access(src, os.X_OK) \
+                    and os.path.isfile(src):
+                (tools / name).symlink_to(src)
+    res, out = _run(tmp_path, "kind-kro-ack", "ok", task_name="urls", path=str(tools))
+    _assert_tooling_refusal(res, out)
+    assert "task urls needs jq on PATH" in out, out
+
+
+def test_root_urls_works_when_task_is_invoked_by_a_relative_path(tmp_path):
+    # TASK_EXE is argv[0] as typed ("./reltask"); the precondition runs from the repo root,
+    # so it must resolve the path against the directory the user ran it from.
+    (tmp_path / "reltask").symlink_to(TASK)
+    res, out = _run(tmp_path, "kind-kro-ack", "none", task_name="urls", exe="./reltask")
+    assert res.returncode == 0, out
+    assert 'task: "kind-kro-ack:urls" started' in res.stderr, out
