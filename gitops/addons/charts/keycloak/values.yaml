@@ -18,4 +18,10 @@ clientProvisioner:
   # Default crossplane (kind-crossplane, byoc); the registry sets ack on provider=kro-ack.
   identityBackend: crossplane
 keycloak:
+  # One image for both the `kc.sh build` initContainer and the `start` container, so the
+  # two can never drift apart. Changing it triggers the PreSync recreate gate in
+  # templates/upgrade-recreate-hook.yaml: Keycloak cannot run two versions in one cluster
+  # (26.3 -> 26.8: Infinispan 15.0 -> 16.0, JGroups 5.3 -> 5.5), so the old pods are
+  # scaled to 0 before the new ones start.
+  image: quay.io/keycloak/keycloak:26.8.2
   resources: {}
