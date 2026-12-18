@@ -111,18 +111,36 @@ def test_swap_loop_uses_renames_not_recursive_delete():
         "the swap loop should displace the original and rename the new one in")
 
 
-def test_staging_sweep_skips_live_invocations():
-    """The start-of-run sweep must not delete a concurrent run's staging dir.
+def test_staging_sweep_skips_live_and_foreign_invocations():
+    """The start-of-run sweep must not delete another invocation's staging dir.
 
-    A staging dir whose PID is alive belongs to an invocation that is between
+    A staging dir whose PID is alive belongs to an invocation sitting between
     its two renames; removing it destroys both the displaced original and its
-    replacement, so that run's skill goes missing outright.
+    staged replacement, so that run's skill goes missing outright.
+
+    Scope, stated plainly: this is a TEXT guard over the sweep's code lines, not
+    a behavioural test. It catches the guard being deleted or weakened back to
+    an unconditional delete, and it pins the two primitives that make the guard
+    correct. It does NOT prove the sweep behaves correctly at runtime — that was
+    verified by hand with a live foreign-owned staging dir and a dead-PID one.
+    A behavioural test would have to clone the pinned tag, so it is deliberately
+    not attempted here.
     """
     script = open(SYNC_SCRIPT, encoding="utf-8").read()
-    sweep = script[script.index("for stale in"):script.index("mkdir -p \"$STAGE\"")]
-    assert "kill -0" in sweep, (
-        "the staging sweep has no PID liveness check, so it can delete a "
-        "concurrently running invocation's staging directory")
+    sweep = script[script.index("# Sweep OLDER leftovers"):
+                   script.index('mkdir -p "$STAGE"')]
+    # The comments explain these primitives; assert on the CODE only, otherwise
+    # the test passes on its own prose while the guard is gone.
+    code = "\n".join(l for l in sweep.splitlines()
+                     if l.strip() and not l.lstrip().startswith("#"))
+    assert "ps -p" in code, (
+        "the staging sweep has no ownership-independent liveness check, so it "
+        "can delete a running invocation's staging directory. kill -0 is NOT a "
+        "substitute: it returns EPERM for a live process owned by another user, "
+        "which is indistinguishable from 'no such process'")
+    assert "-O " in code, (
+        "the staging sweep does not check directory ownership, so it can delete "
+        "another user's staging directory")
 
 
 def test_apex_ref_matches_recorded_pin():

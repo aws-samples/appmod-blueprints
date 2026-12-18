@@ -154,21 +154,30 @@ STAGE="$(dirname "${SKILLS_DIR:?}")/.apex-staging-$$"
 # Sweep any staging dir an earlier run could not remove, so leftovers do not
 # accumulate. Tolerant: an undeletable leftover must not block this run, which
 # does not depend on it.
+# Our OWN staging path carries a live PID — ours — so no concurrent run can own
+# it. Anything sitting there is from a crashed run whose PID has since been
+# recycled to us, and it must go: `cp -R src dst` with an existing dst nests the
+# copy inside it instead of replacing it.
+rm -rf "$STAGE" 2>/dev/null || true
+
+# Sweep OLDER leftovers, but only ones provably ours and provably abandoned.
 for stale in "$(dirname "$SKILLS_DIR")"/.apex-staging-*; do
   # The glob is literal when nothing matches, hence the -e test.
   if [ ! -e "$stale" ]; then continue; fi
+  if [ "$stale" = "$STAGE" ]; then continue; fi
   stale_pid="${stale##*/.apex-staging-}"
-  # Only sweep a directory we can prove nobody owns. A staging dir whose PID is
-  # still alive belongs to a CONCURRENT invocation that is between its two
-  # renames; deleting it destroys both the displaced original and its
-  # replacement, which leaves that run's skill missing outright. kill -0 tests
-  # liveness without sending a signal. A suffix equal to our own PID is a
-  # recycled-PID leftover, not a live peer, so that one is ours to remove. A
-  # non-numeric suffix is not ours at all: leave it alone.
+  # A non-numeric suffix is not something this script created: leave it alone.
   case "$stale_pid" in
     ''|*[!0-9]*) continue ;;
   esac
-  if [ "$stale_pid" = "$$" ] || ! kill -0 "$stale_pid" 2>/dev/null; then
+  # Two independent conditions, because deleting a LIVE invocation's staging dir
+  # destroys both its displaced original and its staged replacement, leaving
+  # that run's skill missing outright:
+  #   -O     never touch a directory belonging to another user.
+  #   ps -p  existence regardless of owner. NOT kill -0, which returns EPERM for
+  #          a live process we do not own -- indistinguishable from "no such
+  #          process", so it reports a live foreign peer as gone.
+  if [ -O "$stale" ] && ! ps -p "$stale_pid" >/dev/null 2>&1; then
     rm -rf "$stale" 2>/dev/null || true
   fi
 done
