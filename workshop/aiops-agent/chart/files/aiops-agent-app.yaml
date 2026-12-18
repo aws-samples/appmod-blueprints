@@ -157,16 +157,16 @@ REPLACE_ARGOCD_STATUS_MCP_SERVERS
         \ eks-read call runs in its own short-lived server process, so issue at most 4 eks-read calls in\
         \ parallel in one turn; more at once can exhaust its memory and fail every call in the batch.REPLACE_FORGE_PROMPT_TOOL_NOTESREPLACE_ARGOCD_STATUS_PROMPT_TOOL_NOTES\n\n\n\
         # Skills index (pull the full method with skills.get_skill(<name>))\n- **eks-best-practices**\
-        \ — Advisory guidance for Amazon EKS architecture and configuration decisions — compute strategy,\
-        \ networking, security, reliability, cost, autoscaling, observability, multi-tenancy, and upgrade\
-        \ planning. \n- **eks-cost-intelligence** — Run a live EKS cluster cost efficiency assessment\
+        \ — Advisory guidance for Amazon EKS architecture and configuration — compute strategy, networking,\
+        \ security, reliability, cost, autoscaling, observability, multi-tenancy, upgrade planning,\
+        \ on-prem/hybrid\n- **eks-cost-intelligence** — Run a live EKS cluster cost efficiency assessment\
         \ — analyze spending across 6 dimensions (compute efficiency, Spot/Graviton adoption, networking,\
         \ storage, observability, idle resources), calculate a w\n- **eks-platform-engineering** — Use\
         \ whenever someone is designing or building an Internal Developer Platform (IDP) or doing platform\
         \ engineering on Amazon EKS — phrased as \"build a developer platform\", \"self-service for developers\"\
-        ,\n- **eks-recon** — EKS cluster reconnaissance and environment discovery. Detects compute strategy\
-        \ (Karpenter, MNG, Auto Mode, Fargate), IaC tooling (Terraform, CloudFormation, CDK, eksctl),\
-        \ CI/CD pipelines (GitHub Actio\n- **eks-security** — Use whenever someone needs security or compliance\
+        ,\n- **eks-recon** — EKS cluster reconnaissance and environment discovery — reports the raw FACTS\
+        \ of a cluster and its environment. Detects compute (Karpenter, MNG, Auto Mode, Fargate, nodes/AMI),\
+        \ networking (VPC/CNI, sub\n- **eks-security** — Use whenever someone needs security or compliance\
         \ guidance for Amazon EKS — phrased as \"CIS Benchmark for EKS\", \"HIPAA / PCI-DSS / FedRAMP\
         \ / SOC 2 / GDPR on EKS\", \"harden my EKS cluster\", \"Bottlerocke\n- **eks-upgrade-check** —\
         \ Assess EKS cluster upgrade readiness — run automated checks across 8 areas (version, breaking\

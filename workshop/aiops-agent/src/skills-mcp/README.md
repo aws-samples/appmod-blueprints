@@ -43,15 +43,20 @@ The corpus the deployed agent receives is at the **repo root**, in
 
 They reach the agent through
 [`../../skills-overlay/Dockerfile`](../../skills-overlay/Dockerfile), which builds
-**on top of this image** and copies both directories into `/payload`:
-
-```dockerfile
-FROM ${SKILLS_MCP_IMAGE}
-COPY .kiro/skills    /payload/skills
-COPY .kiro/steering  /payload/steering
-```
+**on top of this image** and copies those directories into `/payload`. Read that
+Dockerfile for the authoritative list of what it layers in — it is not reproduced
+here, so the two cannot drift.
 
 That overlay build must run with the **repo root** as its Docker context, which is
 why the `aiops-agent` buildspecs build from the root rather than from this
 directory. The agent then calls `list_skills` / `get_skill` (and
 `list_steering` / `get_steering`) through the gateway and gets that corpus.
+
+> **The corpus is baked, not mounted.** Editing `.kiro/skills` changes nothing on
+> a running cluster by itself. The overlay image has to be rebuilt and published
+> under the tag the chart consumes — `images.skillsMcp.tag` in
+> [`../../chart/values.yaml`](../../chart/values.yaml), kept in lockstep with
+> `SKILLS_MCP_TAG` in
+> [`../../buildspec-public-ecr.yaml`](../../buildspec-public-ecr.yaml). Those tags
+> are coarse (`v4`) and mutable by design, so a corpus refresh that does not bump
+> them is published by overwriting the existing tag in place.
