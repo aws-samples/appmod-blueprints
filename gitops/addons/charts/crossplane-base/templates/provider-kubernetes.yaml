@@ -1,4 +1,4 @@
-{{- if .Values.providers.kubernetes.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.kubernetes)) }}
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:

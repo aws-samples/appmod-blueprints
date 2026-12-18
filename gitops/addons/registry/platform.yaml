@@ -58,13 +58,39 @@ crossplane-base:
       region: '{{.metadata.annotations.aws_region}}'
       clusterName: '{{.metadata.annotations.aws_cluster_name}}'
       accountId: '{{.metadata.annotations.aws_account_id}}'
+    # "hub" for the control-plane cluster, "spoke" for the others (fleet_member label); read by
+    # the spokeEnabled flags below.
+    clusterRole: '{{ if eq (index .metadata.labels "fleet_member") "control-plane" }}hub{{ else }}spoke{{ end }}'
+    # Minimal footprint. Crossplane is on its way to kro/ACK, so a provider runs only where a
+    # managed resource needs it. Evidence (2026-12, one hub and its two spokes, read from the
+    # clusters): the hub has 0 managed resources and 0 composite resources for dynamodb, rds
+    # and kubernetes; the spokes have none for amp, ec2, grafana, dynamodb, rds, kubernetes
+    # and the functions, only iam and eks.
+    #   enabled: false       off on the hub and the spokes
+    #   spokeEnabled: false  off on the spokes only
+    # To bring one back, remove its flag or set it to true in an overrides.yaml
+    # (overlays/environments/<env>/ or overlays/clusters/<cluster>/) under
+    # crossplane-base.valuesObject. What stops working while a flag is off:
+    #   dynamodb         KubeVela component dynamodb-table (ddbtable-component), composition
+    #                    dynamodb-table-composition
+    #   rds              KubeVela components rds-cluster and rds-cluster-mysql, the Backstage
+    #                    rds-cluster template, composition rds-aurora-mysql
+    #   kubernetes       composition xplatformclusters (platform-cluster), provider-kubernetes
+    #                    ProviderConfig and its RBAC
+    #   celFilter        composition xplatformclusters (platform-cluster)
+    #   environmentConfigs  compositions rds-aurora-mysql and xpodidentities (pod-identity)
+    #   spokes: amp, ec2, grafana (any managed resource of those groups on a spoke), and
+    #                    patchAndTransform (every composition that uses it)
     functions:
       patchAndTransform:
         version: "v0.10.0"
+        spokeEnabled: false
       environmentConfigs:
         version: "v0.3.0"
+        enabled: false
       celFilter:
         version: "v0.2.0"
+        enabled: false
     providers:
       family:
         version: "v2.7.0"
@@ -74,23 +100,29 @@ crossplane-base:
       ec2:
         version: "v2.7.0"
         createIdentity: true
+        spokeEnabled: false
       eks:
         version: "v2.7.0"
         createIdentity: false
       rds:
         version: "v2.7.0"
         createIdentity: true
+        enabled: false
       dynamodb:
         version: "v2.7.0"
         createIdentity: true
+        enabled: false
       amp:
         version: "v2.7.0"
         createIdentity: true
+        spokeEnabled: false
       grafana:
         version: "v2.7.0"
         createIdentity: true
+        spokeEnabled: false
       kubernetes:
         version: "v1.2.1"
+        enabled: false
   ignoreDifferences:
     - group: pkg.crossplane.io
       kind: Provider
