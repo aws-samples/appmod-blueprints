@@ -1,0 +1,130 @@
+# PreSync recreate gate for Keycloak image upgrades.
+#
+# Why: the keycloak StatefulSet runs 2 replicas in one Infinispan/JGroups cluster. With the
+# default RollingUpdate, an image bump starts a new-version pod next to an old-version pod.
+# Keycloak does not support that across minors: `kc.sh update-compatibility check` on 26.8.2
+# against 26.3.3 metadata exits 3, "Rolling Update is not available" (Infinispan 15.0 -> 16.0,
+# JGroups 5.3 -> 5.5).
+#
+# What: before the Sync phase applies the new StatefulSet, this Job compares the image the
+# live StatefulSet declares, and the image of every running keycloak pod, with
+# .Values.keycloak.image. If any differs, it scales the StatefulSet to 0 and waits for the
+# pods to be gone. The Sync phase then applies replicas: 2 with the new image, and
+# OrderedReady starts keycloak-0 (which runs the DB migration) before keycloak-1.
+# Same image (every routine sync, config-only change) or no StatefulSet yet (first install):
+# no-op. The cost of an upgrade is a short Keycloak outage, never a mixed-version cluster.
+#
+# shortcut: any image change recreates, patch bumps included (Keycloak allows rolling patch
+# updates within one minor). Upgrade to a `kc.sh update-compatibility check` gate if the
+# outage on patch bumps becomes a problem.
+{{- $ns := "keycloak" }}
+{{- $name := "keycloak-upgrade-recreate" }}
+{{- $hook := dict "argocd.argoproj.io/hook" "PreSync" "argocd.argoproj.io/hook-delete-policy" "HookSucceeded,BeforeHookCreation" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+{{ toYaml $hook | indent 4 }}
+    argocd.argoproj.io/sync-wave: "-2"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+{{ toYaml $hook | indent 4 }}
+    argocd.argoproj.io/sync-wave: "-2"
+rules:
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["keycloak"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    resourceNames: ["keycloak"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+{{ toYaml $hook | indent 4 }}
+    argocd.argoproj.io/sync-wave: "-2"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+{{ toYaml $hook | indent 4 }}
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 420
+  # No ttlSecondsAfterFinished: the TTL controller would race Argo CD's hook-delete-policy
+  # and could delete the Job before Argo CD records its result (same as ack-pod-identity).
+  template:
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      containers:
+        - name: gate
+          image: public.ecr.aws/chainguard/kubectl:latest-dev@sha256:974ad6ac68188e44a059a7cea44408adb33f7f28e1763972915fc5c30e1e1729
+          env:
+            - name: TARGET_IMAGE
+              value: {{ .Values.keycloak.image | quote }}
+            - name: NAMESPACE
+              value: {{ $ns }}
+            - name: TIMEOUT
+              value: "300"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              if ! kubectl -n "$NAMESPACE" get statefulset keycloak >/dev/null 2>&1; then
+                echo "No keycloak StatefulSet yet (first install): nothing to recreate."
+                exit 0
+              fi
+              declared=$(kubectl -n "$NAMESPACE" get statefulset keycloak \
+                -o jsonpath='{.spec.template.spec.containers[?(@.name=="keycloak")].image}')
+              running=$(kubectl -n "$NAMESPACE" get pods -l app=keycloak \
+                -o jsonpath='{range .items[*]}{.spec.containers[?(@.name=="keycloak")].image}{"\n"}{end}')
+              stale=""
+              [ "$declared" = "$TARGET_IMAGE" ] || stale="StatefulSet declares $declared"
+              for img in $running; do
+                [ "$img" = "$TARGET_IMAGE" ] || stale="${stale:+$stale; }a pod runs $img"
+              done
+              if [ -z "$stale" ]; then
+                echo "Keycloak already on $TARGET_IMAGE: rolling update is safe, nothing to do."
+                exit 0
+              fi
+              echo "Keycloak image change to $TARGET_IMAGE ($stale)."
+              echo "Two Keycloak versions cannot share one cluster: scaling to 0 before the new pods start."
+              kubectl -n "$NAMESPACE" scale statefulset keycloak --replicas=0
+              deadline=$(( $(date +%s) + TIMEOUT ))
+              while [ -n "$(kubectl -n "$NAMESPACE" get pods -l app=keycloak -o name)" ]; do
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "ERROR: keycloak pods still present after ${TIMEOUT}s"
+                  exit 1
+                fi
+                sleep 5
+              done
+              echo "Old Keycloak pods are gone; the Sync phase now starts $TARGET_IMAGE."

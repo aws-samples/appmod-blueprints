@@ -51,6 +51,13 @@ metadata:
 spec:
   serviceName: keycloak
   podManagementPolicy: OrderedReady
+  # RollingUpdate stays for same-version changes (keycloak.conf checksum, resources), which
+  # Keycloak can roll one pod at a time. A Keycloak IMAGE change must not roll: the new pod
+  # would join a cluster with the old one. The PreSync hook in upgrade-recreate-hook.yaml
+  # scales this StatefulSet to 0 first whenever the image changes, so an upgrade is a
+  # recreate (short Keycloak outage) and never a mixed-version cluster.
+  updateStrategy:
+    type: RollingUpdate
   replicas: 2
   selector:
     matchLabels:
@@ -101,7 +108,7 @@ spec:
             app: keycloak
       initContainers:
         - name: keycloak-db-migration
-          image: quay.io/keycloak/keycloak:26.8.2
+          image: {{ .Values.keycloak.image }}
           command: ["/opt/keycloak/bin/kc.sh"]
           args: ["build", "--db=postgres"]
           env:
@@ -146,7 +153,7 @@ spec:
           envFrom:
             - secretRef:
                 name: keycloak-config
-          image: quay.io/keycloak/keycloak:26.8.2
+          image: {{ .Values.keycloak.image }}
           name: keycloak
           ports:
             - containerPort: 8080
