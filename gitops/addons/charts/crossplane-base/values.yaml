@@ -260,10 +260,10 @@ providerDefaults:
 #
 # Requests, from a 25 min sample (n=50) of a hub at rest, working set (kubectl top):
 #   memoryRequest 384Mi  p95 of the AWS providers is 304-367Mi (max 368, grafana); 384Mi is above
-#                    all of them. Measured. Was 320Mi, which grafana, iam, family and amp
-#                    exceeded. The 25 min window does not contain the install-time peak.
+#                    all of them. Measured. Was 320Mi, which grafana, iam, family, dynamodb
+#                    and rds exceeded. The 25 min window does not contain the install-time peak.
 #   cpuRequest 100m  p95 is 8-21m and the highest sample 37m (rds); 100m is about 5x the
-#                    p95 and 2.5x the max. Inferred, not 25m: nothing was measured during the
+#                    p95 and 2.7x the max. Inferred, not 25m: nothing was measured during the
 #                    first sync, when many managed resources are created at once, and CPU
 #                    weight under contention follows the request. Was 250m.
 # The limits and GOMEMLIMIT are unchanged: no provider restarted and none passed 368Mi
