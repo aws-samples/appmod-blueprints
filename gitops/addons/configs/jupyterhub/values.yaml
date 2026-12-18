@@ -24,7 +24,7 @@ jupyterhub:
     pdb:
       enabled: true
       minAvailable: 1
-    # # Requests only, sized from observed use on a hub at rest (~4m CPU, ~164Mi). The
+    # Requests only, sized from observed use on a hub at rest (~4m CPU, ~164Mi). The
     # upstream chart sets none, which leaves the hub BestEffort.
     resources:
       requests:

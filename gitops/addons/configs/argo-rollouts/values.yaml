@@ -23,7 +23,7 @@ dashboard:
   # verbs from its ClusterRole as well, so the port-forward path is read-only.
   address: "127.0.0.1"
   readonly: true
-  # # Requests only, sized from observed use on a hub at rest (0m CPU, ~17Mi). Without
+  # Requests only, sized from observed use on a hub at rest (0m CPU, ~17Mi). Without
   # requests the pod is BestEffort: counted as zero by the scheduler, first evicted.
   resources:
     requests:

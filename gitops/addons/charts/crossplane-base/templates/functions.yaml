@@ -62,6 +62,7 @@ spec:
           - name: package-runtime
             resources:
               requests:
-                cpu: {{ .Values.functionResources.cpuRequest }}
-                memory: {{ .Values.functionResources.memoryRequest }}
+                {{- $fr := .Values.functionResources | default dict }}
+                cpu: {{ $fr.cpuRequest | default "10m" }}
+                memory: {{ $fr.memoryRequest | default "32Mi" }}
 {{- end }}
