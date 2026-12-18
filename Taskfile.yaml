@@ -157,16 +157,17 @@ tasks:
 
   urls:
     desc: Print platform URLs for the configured provider
-    # Only the two kind providers implement urls. Without this, `task urls` on byoc or
-    # terraform ends in go-task's bare "task does not exist" (rc 200), which reads as a
-    # broken repo rather than an unsupported provider — and the no-AMG fallback printed by
-    # the kind providers tells the user to re-run `task urls` unqualified.
-    preconditions:
-      - sh: 'case "$(yq ''.clusterProvider // "kind-kro-ack"'' {{.CONFIG_FILE}})" in kind-kro-ack|kind-crossplane) exit 0 ;; esac; exit 1'
-        msg: "task urls is implemented by the kind-kro-ack and kind-crossplane providers only; byoc and terraform have no urls task (clusterProvider in {{.CONFIG_FILE}})."
+    # Not every provider implements urls (byoc and terraform do not). Without this check,
+    # `task urls` there ends in go-task's bare "task does not exist" (rc 200), which reads
+    # as a broken repo — and the kind providers' no-AMG fallback tells the user to re-run
+    # `task urls` unqualified. Ask go-task whether <provider>:urls exists instead of
+    # listing provider names here, so a provider that adds urls is picked up as is.
     vars:
       PROVIDER:
         sh: yq '.clusterProvider // "kind-kro-ack"' {{.CONFIG_FILE}}
+    preconditions:
+      - sh: '"{{.TASK_EXE}}" --taskfile "{{.ROOT_TASKFILE}}" --list-all --json | jq -e --arg t "{{.PROVIDER}}:urls" ''any(.tasks[].name; . == $t)'' >/dev/null'
+        msg: "provider {{.PROVIDER}} has no urls task ({{.PROVIDER}}:urls not found; clusterProvider in {{.CONFIG_FILE}})."
     cmds:
       - task: "{{.PROVIDER}}:urls"
 

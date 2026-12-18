@@ -13,8 +13,8 @@ import subprocess
 import pytest
 
 TASK = shutil.which("task")
-if not TASK or not shutil.which("yq"):
-    pytest.skip("go-task and yq are needed", allow_module_level=True)
+if not TASK or not shutil.which("yq") or not shutil.which("jq"):
+    pytest.skip("go-task, yq and jq are needed", allow_module_level=True)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
@@ -41,7 +41,7 @@ esac
 PROVIDERS = ["kind-kro-ack", "kind-crossplane"]
 
 
-def _run(tmp_path, provider, amg, task_name=None):
+def _run(tmp_path, provider, amg, task_name=None, prepare=None):
     r = tmp_path / "repo"
     r.mkdir()
     shutil.copy(os.path.join(REPO, "Taskfile.yaml"), r / "Taskfile.yaml")
@@ -54,6 +54,8 @@ def _run(tmp_path, provider, amg, task_name=None):
     (r / "config.local.yaml").write_text(
         f"clusterProvider: {provider}\nresourcePrefix: acme\ndomain: dxyz.cloudfront.example\n"
         "aws: {region: us-west-2}\nhub: {clusterName: acme-hub}\n")
+    if prepare:
+        prepare(r)
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "aws").write_text(FAKE_AWS)
@@ -108,18 +110,47 @@ def test_root_urls_dispatches_to_configured_provider(tmp_path, provider):
 
 @pytest.mark.parametrize("provider", ["byoc", "terraform"])
 def test_root_urls_refuses_a_provider_that_has_no_urls_task(tmp_path, provider):
-    # byoc and terraform have a status task but no urls task, and the root usage line now
-    # lists `task urls` unqualified. Without the precondition go-task ends in a bare
-    # "task does not exist" (rc 200 on go-task 3.50), which reads as a broken repo rather
-    # than an unsupported provider. The precondition must name the two that do have it.
+    # byoc and terraform have a status task but no urls task, and the root usage line lists
+    # `task urls` unqualified. Without the precondition go-task ends in a bare "task does not
+    # exist" (rc 200 on go-task 3.50+), which reads as a broken repo. go-task uses 201 for
+    # "precondition not met": assert the exact code so the bare error cannot come back.
     res, out = _run(tmp_path, provider, "ok", task_name="urls")
-    # go-task 3.50 uses 200 for "task does not exist" and 201 for "precondition not met"
-    # (the review quoted 201 for the does-not-exist case). Assert the exact pair so this
-    # fails again if the precondition is dropped and the bare error comes back.
     assert res.returncode == 201, out
     assert "precondition not met" in out, out
     assert "does not exist" not in out, out
-    assert "kind-kro-ack and kind-crossplane" in out, out
-    assert "byoc and terraform have no urls task" in out, out
+    assert f"provider {provider} has no urls task" in out, out
     # the dispatcher must not have reached the provider
     assert f'task: "{provider}:urls" started' not in res.stderr, out
+
+
+def _root_urls_task_block():
+    with open(os.path.join(REPO, "Taskfile.yaml")) as f:
+        text = f.read()
+    start = text.index("\n  urls:\n")
+    end = text.index("\n  backstage-catalog:", start)
+    return text[start:end]
+
+
+def test_root_urls_does_not_branch_on_provider_names():
+    # A shared root task must not list provider names: the precondition asks go-task whether
+    # <provider>:urls exists, so a provider that adds urls needs no change here.
+    block = _root_urls_task_block()
+    code = "\n".join(l for l in block.splitlines() if not l.lstrip().startswith("#"))
+    # the only provider name allowed is the clusterProvider default every root task shares
+    code = code.replace('"kind-kro-ack"', "")
+    for name in ("kind-kro-ack", "kind-crossplane", "byoc", "terraform"):
+        assert name not in code, (name, block)
+    assert "--list-all --json" in block and ":urls" in block, block
+
+
+def test_root_urls_picks_up_a_provider_that_adds_a_urls_task(tmp_path):
+    # Dynamic existence check: give byoc a urls task and the root task must dispatch to it.
+    res, out = _run(tmp_path, "byoc", "ok", task_name="urls", prepare=_add_byoc_urls)
+    assert res.returncode == 0, out
+    assert "BYOC-URLS-OK" in res.stdout, out
+    assert 'task: "byoc:urls" started' in res.stderr, out
+
+
+def _add_byoc_urls(repo):
+    tf = repo / "cluster-providers" / "byoc" / "Taskfile.yaml"
+    subprocess.run(["yq", "-i", '.tasks.urls = {"cmds": ["echo BYOC-URLS-OK"]}', str(tf)], check=True)
