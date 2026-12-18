@@ -8,6 +8,8 @@ metadata:
     argocd.argoproj.io/sync-wave: "0"
 spec:
   package: xpkg.upbound.io/crossplane-contrib/function-patch-and-transform:{{ .Values.functions.patchAndTransform.version }}
+  runtimeConfigRef:
+    name: function-drc
 {{- end }}
 {{- if .Values.functions.environmentConfigs.version }}
 ---
@@ -20,6 +22,8 @@ metadata:
     argocd.argoproj.io/sync-wave: "0"
 spec:
   package: xpkg.upbound.io/crossplane-contrib/function-environment-configs:{{ .Values.functions.environmentConfigs.version }}
+  runtimeConfigRef:
+    name: function-drc
 {{- end }}
 {{- if .Values.functions.celFilter.version }}
 ---
@@ -32,4 +36,33 @@ metadata:
     argocd.argoproj.io/sync-wave: "0"
 spec:
   package: xpkg.upbound.io/crossplane-contrib/function-cel-filter:{{ .Values.functions.celFilter.version }}
+  runtimeConfigRef:
+    name: function-drc
+{{- end }}
+{{- if or .Values.functions.patchAndTransform.version .Values.functions.environmentConfigs.version .Values.functions.celFilter.version }}
+---
+# Shared runtime config for the composition functions. Without it they use the empty
+# "default" DeploymentRuntimeConfig, so their pods have no requests (BestEffort): the
+# scheduler counts them as zero and they are the first to be evicted under node memory
+# pressure. Requests only, from functionResources in values.yaml.
+apiVersion: pkg.crossplane.io/v1beta1
+kind: DeploymentRuntimeConfig
+metadata:
+  name: function-drc
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  deploymentTemplate:
+    spec:
+      selector: {}
+      template:
+        spec:
+          containers:
+          - name: package-runtime
+            resources:
+              requests:
+                {{- $fr := .Values.functionResources | default dict }}
+                cpu: {{ $fr.cpuRequest | default "10m" }}
+                memory: {{ $fr.memoryRequest | default "32Mi" }}
 {{- end }}

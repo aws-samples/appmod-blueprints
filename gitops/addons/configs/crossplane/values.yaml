@@ -1,11 +1,25 @@
 # Crossplane Core HA Configuration
 replicas: 2
 
-resources:
+# Pod resources. The crossplane chart reads `resourcesCrossplane` and
+# `resourcesRBACManager` (top-level keys); a `resources:` key here, or one under
+# `rbacManager:`, is silently ignored and the chart defaults apply. The values below
+# are the chart defaults that already run today, made explicit so that this file is
+# where they are changed. `resourcesCrossplane` also sizes the crossplane-init container.
+resourcesCrossplane:
   requests:
     cpu: 100m
     memory: 256Mi
   limits:
+    cpu: 500m
+    memory: 1024Mi
+
+resourcesRBACManager:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 100m
     memory: 512Mi
 
 nodeSelector:
@@ -32,12 +46,7 @@ podDisruptionBudget:
 # RBAC Manager HA
 rbacManager:
   replicas: 2
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      memory: 256Mi
+  # Resources: see resourcesRBACManager above (not read under this key).
   nodeSelector:
     karpenter.sh/nodepool: system
   tolerations:
