@@ -185,7 +185,7 @@ manual install step.
 
 ### What's included
 
-Vendored under `hack/.kiro/skills/` alongside the PEEKS-authored skills
+Vendored under `.kiro/skills/` alongside the PEEKS-authored skills
 (`troubleshoot-kro`, `troubleshoot-platform`, `manage-addons`):
 
 | APEX skill | Purpose |
@@ -198,40 +198,55 @@ Vendored under `hack/.kiro/skills/` alongside the PEEKS-authored skills
 | `eks-cost-intelligence` | Cost analysis and optimization |
 
 The exact pinned version (tag + commit SHA) is recorded in
-`hack/.kiro/skills/APEX_VERSION`.
+`.kiro/skills/APEX_VERSION`.
 
 ### How they reach the agent
 
-The `peeks` agent (`hack/.kiro/agents/peeks.json`) declares a knowledge-base
-resource over `file://.kiro/skills` with `include: ["**/SKILL.md"]`. Every
-vendored APEX skill has a top-level `SKILL.md`, so it is indexed automatically —
-no change to `peeks.json` is required. During Workshop Studio provisioning the
-SetupIDE step copies `hack/.kiro/` into `~/.kiro/`, so the skills land in
-`~/.kiro/skills/` on each IDE and the agent inherits them (default resource
-inheritance is left enabled in `hack/.kiro/settings/cli.json`).
+The vendored corpus has **two** consumers, and only the first is built in this
+repository:
+
+1. **The in-cluster aiops agent** (the workshop's deployed agent).
+   [`workshop/aiops-agent/skills-overlay/Dockerfile`](workshop/aiops-agent/skills-overlay/Dockerfile)
+   layers `.kiro/skills` and `.kiro/steering` into `/payload` on top of the
+   generic [`skills-mcp`](workshop/aiops-agent/src/skills-mcp) image, so the
+   agent reaches them with `list_skills` / `get_skill` (and `list_steering` /
+   `get_steering`) through the gateway. That build takes the **repo root** as
+   its Docker context, which is why the `aiops-agent` buildspecs build from the
+   root. A corpus change therefore reaches a running workshop only when the
+   `skills-mcp` image is rebuilt and published — see
+   `images.skillsMcp.tag` in `workshop/aiops-agent/chart/values.yaml`.
+2. **A Kiro agent on the participant IDE.** `.kiro/agents/peeks.json` declares a
+   knowledge-base resource over `file://.kiro/skills` with
+   `include: ["**/SKILL.md"]`. Every vendored APEX skill has a top-level
+   `SKILL.md`, so it is indexed automatically and no change to `peeks.json` is
+   required. Delivering `.kiro/` onto the IDE itself is provisioned **outside
+   this repository**, by the PEEKS CDK's `SetupIDE` step
+   (`cdk/lib/team-stack.ts` in `platform-engineering-on-eks`); nothing in this
+   repo copies `.kiro/` into `~/.kiro/`.
 
 ### Vendoring approach: pinned and deterministic
 
 APEX skills are **vendored** — the skill files are checked into this repo under
-`hack/.kiro/skills/` at a **pinned tag**, rather than fetched from the network
+`.kiro/skills/` at a **pinned tag**, rather than fetched from the network
 when a workshop IDE boots. This is a deliberate choice for a workshop that is
 provisioned and re-installed repeatedly.
 
 How it works, end to end:
 
 1. **Pin.** `scripts/sync-apex-skills.sh` declares the exact upstream release in
-   one place: `APEX_REF="v1.2.0"` (a tag, never a floating branch like `main`).
+   one place: `APEX_REF="v1.3.0"` (a tag, never a floating branch like `main`).
 2. **Vendor.** The script clones that tag, copies only the 6 EKS skills into
-   `hack/.kiro/skills/`, and writes the resolved tag **and commit SHA** to
-   `hack/.kiro/skills/APEX_VERSION`. The skill files then live in Git and are
+   `.kiro/skills/`, and writes the resolved tag **and commit SHA** to
+   `.kiro/skills/APEX_VERSION`. The skill files then live in Git and are
    reviewed in a PR like any other change.
-3. **Ship.** During Workshop Studio provisioning, the SetupIDE step copies
-   `hack/.kiro/` into `~/.kiro/` on each IDE, so the skills are present at
-   `~/.kiro/skills/` before the participant opens a shell — no download, no
-   network call, no per-IDE variation.
-4. **Index.** The `peeks` agent picks them up automatically through its existing
-   `file://.kiro/skills` (`**/SKILL.md`) resource (see "How they reach the
-   agent" above).
+3. **Ship.** The bytes travel with the repo: baked into the `skills-mcp` image
+   for the in-cluster agent, and delivered onto the participant IDE by the
+   PEEKS CDK's `SetupIDE` step — no download, no network call, no per-IDE
+   variation at boot.
+4. **Index.** Both consumers pick the skills up without further wiring: the
+   in-cluster agent through `list_skills` / `get_skill`, and a Kiro agent on the
+   IDE through the existing `file://.kiro/skills` (`**/SKILL.md`) resource (see
+   "How they reach the agent" above).
 
 Because the bytes are frozen in Git, every IDE in every event gets **exactly**
 the same skills — reproducible and auditable, with zero boot-time dependency on
@@ -246,7 +261,7 @@ edited by hand on an IDE:
    [releases page](https://github.com/aws-samples/sample-apex-skills/releases)).
 2. Edit `scripts/sync-apex-skills.sh` and bump the pin:
    ```bash
-   APEX_REF="v1.3.0"   # was v1.2.0
+   APEX_REF="v1.4.0"   # was v1.3.0
    ```
    (If the set of skills to ship changes, also edit the `APEX_SKILLS` array in
    the same file.)
@@ -254,26 +269,33 @@ edited by hand on an IDE:
    ```bash
    scripts/sync-apex-skills.sh
    ```
-4. Review the diff and the updated `hack/.kiro/skills/APEX_VERSION` (tag + SHA),
+4. Review the diff and the updated `.kiro/skills/APEX_VERSION` (tag + SHA),
    then commit and open a PR.
 
 The script is safe to re-run:
 
 - **Idempotent** — re-running with the same `APEX_REF` produces byte-identical
   output (no spurious diff).
-- **Non-destructive** — it only manages the vendored `eks-*` skills; it never
-  touches the PEEKS-authored skills (`troubleshoot-kro`, `troubleshoot-platform`,
-  `manage-addons`) and aborts if an APEX skill name would collide with one.
-- **Fails cleanly** — if the pinned tag doesn't exist or the network is
-  unavailable, it exits with a clear error and leaves the vendored skills
-  unchanged (it verifies every requested skill is present upstream *before*
-  modifying anything).
+- **Non-destructive** — it removes and writes only the fixed names listed in
+  `APEX_SKILLS`, so the PEEKS-authored skills (`troubleshoot-kro`,
+  `troubleshoot-platform`, `manage-addons`) and the flat
+  `add-ack-controller-multi-account.md` are never reached. The collision guard
+  in the script is a *static* assertion over the two arrays — it cannot fire at
+  runtime, and exists to stop a future edit introducing an overlap.
+- **Fails cleanly** — if the pinned tag doesn't exist, the network is
+  unavailable, or any copy fails, it exits with a clear error and leaves the
+  vendored skills unchanged: every requested skill is verified present upstream,
+  and all six are staged beside `.kiro/skills/`, *before* anything in place is
+  replaced.
+- **Does not prune** — dropping a skill from `APEX_SKILLS` leaves its already
+  vendored directory on disk. Delete it by hand in the same commit, otherwise
+  `APEX_VERSION`'s `skills=` line stops listing a directory that is still there.
 
 To refresh an **already-provisioned** IDE without a full re-provision, re-copy
 the vendored skills into the running IDE's Kiro home:
 
 ```bash
-cp -r hack/.kiro/skills/eks-* ~/.kiro/skills/
+cp -r .kiro/skills/eks-* ~/.kiro/skills/
 ```
 
 ### Alternative (documented, NOT enabled): clone-at-startup

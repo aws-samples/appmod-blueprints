@@ -57,9 +57,9 @@ Companion repo: [platform-engineering-on-eks](../platform-engineering-on-eks/) h
 This repo is used in two ways:
 
 1. **Local development** (you, on macOS) — edit Terraform, GitOps configs, scripts, then push to GitHub
-2. **Workshop IDE** (ec2-user, on the Code Editor instance) — workshop participants interact with the deployed platform. The `hack/` directory configures this environment, including `hack/.kiro/` for the IDE's Kiro agent.
+2. **Workshop IDE** (ec2-user, on the Code Editor instance) — workshop participants interact with the deployed platform. The `hack/` directory configures this environment (shell dotfiles, `k9s`).
 
-The root `.kiro/` is for local dev. `hack/.kiro/` is for the workshop IDE — they serve different audiences.
+The root `.kiro/` serves **both** audiences: it is the local-dev agent config, and its `skills/` and `steering/` are the corpus baked into the `skills-mcp` image for the deployed agent (`workshop/aiops-agent/skills-overlay/Dockerfile`). There is no second Kiro directory under `hack/` — commit `c66358ef6` folded it into the root `.kiro/`. Delivering `.kiro/` onto a participant IDE is provisioned outside this repo, by the PEEKS CDK's `SetupIDE` step.
 
 ## Working Agreement (how to operate in this repo)
 
