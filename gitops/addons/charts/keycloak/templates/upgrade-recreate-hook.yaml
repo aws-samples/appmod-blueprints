@@ -12,7 +12,9 @@
 # pods to be gone. The Sync phase then applies replicas: 2 with the new image, and
 # OrderedReady starts keycloak-0 (which runs the DB migration) before keycloak-1.
 # Same image (every routine sync, config-only change) or no StatefulSet yet (first install):
-# no-op. The cost of an upgrade is a short Keycloak outage, never a mixed-version cluster.
+# no-op. Any other API error fails the Job (and so the sync, which Argo CD retries) rather
+# than being read as "no StatefulSet". The cost of an upgrade is a short Keycloak outage,
+# never a mixed-version cluster.
 #
 # shortcut: any image change recreates, patch bumps included (Keycloak allows rolling patch
 # updates within one minor). Upgrade to a `kc.sh update-compatibility check` gate if the
@@ -77,7 +79,9 @@ metadata:
 {{ toYaml $hook | indent 4 }}
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  backoffLimit: 2
+  # One attempt per sync: Argo CD's sync retry (retry.limit -1) re-runs the hook, so a Job
+  # retry would only stack a second TIMEOUT under the same deadline.
+  backoffLimit: 0
   activeDeadlineSeconds: 420
   # No ttlSecondsAfterFinished: the TTL controller would race Argo CD's hook-delete-policy
   # and could delete the Job before Argo CD records its result (same as ack-pod-identity).
@@ -99,7 +103,11 @@ spec:
           args:
             - |
               set -eu
-              if ! kubectl -n "$NAMESPACE" get statefulset keycloak >/dev/null 2>&1; then
+              # Only NotFound means "first install". Any other error (Forbidden, timeout,
+              # throttling) makes this substitution fail under set -e, so the Job fails and
+              # Argo CD retries the sync instead of silently rolling the image.
+              sts=$(kubectl -n "$NAMESPACE" get statefulset keycloak --ignore-not-found -o name)
+              if [ -z "$sts" ]; then
                 echo "No keycloak StatefulSet yet (first install): nothing to recreate."
                 exit 0
               fi

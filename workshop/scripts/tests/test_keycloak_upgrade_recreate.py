@@ -73,43 +73,72 @@ def test_gate_is_a_presync_hook_with_scoped_rbac(docs):
                        "resourceNames": ["keycloak"], "verbs": ["get", "patch", "update"]}]
     job = find(docs, "Job", "keycloak-upgrade-recreate")
     assert "ttlSecondsAfterFinished" not in job["spec"]
+    # One attempt per sync; the deadline must cover that attempt's TIMEOUT.
+    assert job["spec"]["backoffLimit"] == 0
+    env = {e["name"]: e["value"] for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert job["spec"]["activeDeadlineSeconds"] > int(env["TIMEOUT"])
+    # RollingUpdate (not OnDelete): same-image changes must still roll without a manual step.
+    sts = find(docs, "StatefulSet", "keycloak")
+    assert sts["spec"]["updateStrategy"] == {"type": "RollingUpdate"}
 
 
 FAKE_KUBECTL = textwrap.dedent("""\
     #!/bin/sh
-    # Replays a cluster: $STATE/sts (declared image, absent = no StatefulSet) and
-    # $STATE/pods (one image per line). `scale --replicas=0` empties pods and is logged.
+    # Replays a cluster: $STATE/sts (declared image, absent = no StatefulSet), $STATE/pods
+    # (one image per line), $STATE/sts_error (present = `get sts` fails with Forbidden).
+    # `scale --replicas=0` is logged; the pods then drain after $DRAIN name polls
+    # (DRAIN=never: they never go away). Every call is logged to $STATE/calls.
     echo "$*" >> "$STATE/calls"
     case "$*" in
-      *"get statefulset keycloak") [ -f "$STATE/sts" ] ;;
+      *"get statefulset keycloak --ignore-not-found -o name")
+        if [ -f "$STATE/sts_error" ]; then
+          echo 'Error from server (Forbidden): statefulsets.apps "keycloak" is forbidden' >&2
+          exit 1
+        fi
+        if [ -f "$STATE/sts" ]; then echo "statefulset.apps/keycloak"; fi ;;
       *"get statefulset keycloak -o jsonpath"*) cat "$STATE/sts" ;;
       *"get pods -l app=keycloak -o jsonpath"*) cat "$STATE/pods" ;;
       *"get pods -l app=keycloak -o name")
+        if [ -f "$STATE/scaled" ] && [ "$DRAIN" != never ]; then
+          polls=$(( $(cat "$STATE/polls") + 1 )); echo "$polls" > "$STATE/polls"
+          if [ "$polls" -gt "$DRAIN" ]; then : > "$STATE/pods"; fi
+        fi
         n=0; while read -r l; do [ -n "$l" ] && n=$((n+1)) && echo "pod/keycloak-$n"; done < "$STATE/pods" ;;
-      *"scale statefulset keycloak --replicas=0") : > "$STATE/pods" ;;
+      *"scale statefulset keycloak --replicas=0") : > "$STATE/scaled" ;;
       *) echo "unexpected kubectl $*" >&2; exit 9 ;;
     esac
 """)
 
+# The gate's poll interval, faked so the wait-loop tests run instantly and count polls.
+FAKE_PAUSE = '#!/bin/sh\necho "pause $*" >> "$STATE/calls"\n'
 
-def run_gate(docs, tmp_path, sts_image, pod_images):
+
+def run_gate(docs, tmp_path, sts_image, pod_images, drain="0", timeout=None,
+             sts_error=False):
     job = find(docs, "Job", "keycloak-upgrade-recreate")
     c = job["spec"]["template"]["spec"]["containers"][0]
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    kubectl = bindir / "kubectl"
-    kubectl.write_text(FAKE_KUBECTL)
-    kubectl.chmod(kubectl.stat().st_mode | stat.S_IEXEC)
+    for tool, body in (("kubectl", FAKE_KUBECTL), ("sleep", FAKE_PAUSE)):
+        f = bindir / tool
+        f.write_text(body)
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
     if sts_image is not None:
         (tmp_path / "sts").write_text(sts_image)
+    if sts_error:
+        (tmp_path / "sts_error").write_text("")
     (tmp_path / "pods").write_text("".join(i + "\n" for i in pod_images))
     (tmp_path / "calls").write_text("")
+    (tmp_path / "polls").write_text("0")
     env = {e["name"]: e["value"] for e in c["env"]}
-    env.update(PATH=f"{bindir}:{os.environ['PATH']}", STATE=str(tmp_path))
+    env.update(PATH=f"{bindir}:{os.environ['PATH']}", STATE=str(tmp_path), DRAIN=drain)
+    if timeout is not None:
+        env["TIMEOUT"] = timeout
     p = subprocess.run(c["command"] + c["args"], env=env, capture_output=True, text=True,
                        timeout=60)
-    scaled = "scale statefulset keycloak --replicas=0" in (tmp_path / "calls").read_text()
-    return p, scaled
+    calls = (tmp_path / "calls").read_text().splitlines()
+    scaled = any(l.endswith("scale statefulset keycloak --replicas=0") for l in calls)
+    return p, scaled, calls
 
 
 @pytest.mark.parametrize("sts_image,pods,want_scale", [
@@ -120,8 +149,37 @@ def run_gate(docs, tmp_path, sts_image, pod_images):
     (OLD, [], True),                   # retry after a scale-to-0 that already happened
 ])
 def test_gate_recreates_only_on_image_change(docs, tmp_path, sts_image, pods, want_scale):
-    p, scaled = run_gate(docs, tmp_path, sts_image, pods)
+    p, scaled, _ = run_gate(docs, tmp_path, sts_image, pods)
     assert p.returncode == 0, p.stdout + p.stderr
     assert scaled is want_scale, p.stdout
     if want_scale:
         assert (tmp_path / "pods").read_text() == ""
+
+
+def test_api_error_on_get_sts_fails_the_hook(docs, tmp_path):
+    # A Forbidden (or timeout) is not NotFound: reading it as "first install" would skip the
+    # scale-to-0 and let the Sync phase roll two Keycloak versions into one cluster.
+    p, scaled, _ = run_gate(docs, tmp_path, OLD, [OLD, OLD], sts_error=True)
+    assert p.returncode != 0, p.stdout
+    assert not scaled
+    assert "first install" not in p.stdout
+
+
+def test_gate_waits_until_old_pods_are_gone(docs, tmp_path):
+    # Pods linger for 3 polls after the scale: the gate must keep polling until they drain.
+    p, scaled, calls = run_gate(docs, tmp_path, OLD, [OLD, OLD], drain="3")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert scaled
+    polls = [l for l in calls if l.endswith("get pods -l app=keycloak -o name")]
+    assert len(polls) == 4, calls
+    assert sum(l.startswith("pause") for l in calls) == 3, calls
+    assert calls[-1].endswith("get pods -l app=keycloak -o name")
+    assert "Old Keycloak pods are gone" in p.stdout
+
+
+def test_gate_fails_when_pods_never_go_away(docs, tmp_path):
+    p, scaled, _ = run_gate(docs, tmp_path, OLD, [OLD, OLD], drain="never", timeout="1")
+    assert scaled
+    assert p.returncode != 0, p.stdout
+    assert "still present after 1s" in p.stdout
+    assert "Old Keycloak pods are gone" not in p.stdout
