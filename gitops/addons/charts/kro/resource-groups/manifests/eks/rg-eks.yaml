@@ -1184,6 +1184,8 @@ spec:
     # ACK.ResourceSynced=Unknown forever. adopt-or-create adopts the live
     # association (ACK matches it by clusterName+namespace+serviceAccount, no
     # adoption-fields needed) and reconciles its roleARN to the desired value.
+    # This needs eks-controller >= 1.16.0 (earlier releases cannot adopt a
+    # PodIdentityAssociation); the kind-kro-ack bootstrap pins 1.16.3.
     # retain avoids de-authenticating a running controller on an ArgoCD prune;
     # it does not leak on teardown because the association is cluster-scoped and
     # dies with the EKS Cluster (which is delete, not retain).
