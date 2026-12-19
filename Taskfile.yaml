@@ -164,7 +164,9 @@ tasks:
     # listing provider names here, so a provider that adds urls is picked up as is.
     # go-task hides a precondition's stderr, so a tooling failure (no jq, a listing that
     # fails) gets its own precondition and message: only a listing that succeeded and lacks
-    # <provider>:urls may say "has no urls task".
+    # <provider>:urls may say "has no urls task". go-task does not apply the root `set:
+    # pipefail` to preconditions, and jq 1.6 `jq -e` exits 0 on empty input, so each listing
+    # pipeline sets pipefail itself.
     vars:
       PROVIDER:
         sh: yq '.clusterProvider // "kind-kro-ack"' {{.CONFIG_FILE}}
@@ -175,9 +177,9 @@ tasks:
     preconditions:
       - sh: command -v jq >/dev/null
         msg: "task urls needs jq on PATH to check that {{.PROVIDER}}:urls exists (tooling problem, not a missing task)."
-      - sh: '"{{.TASK_BIN}}" --taskfile "{{.ROOT_TASKFILE}}" --list-all --json | jq -e ''.tasks | type == "array"'' >/dev/null'
+      - sh: 'set -o pipefail; "{{.TASK_BIN}}" --taskfile "{{.ROOT_TASKFILE}}" --list-all --json | jq -e ''.tasks | type == "array"'' >/dev/null'
         msg: "could not read the task list with {{.TASK_BIN}} --list-all --json (tooling problem, not a missing task); cannot tell whether {{.PROVIDER}}:urls exists."
-      - sh: '"{{.TASK_BIN}}" --taskfile "{{.ROOT_TASKFILE}}" --list-all --json | jq -e --arg t "{{.PROVIDER}}:urls" ''any(.tasks[].name; . == $t)'' >/dev/null'
+      - sh: 'set -o pipefail; "{{.TASK_BIN}}" --taskfile "{{.ROOT_TASKFILE}}" --list-all --json | jq -e --arg t "{{.PROVIDER}}:urls" ''any(.tasks[].name; . == $t)'' >/dev/null'
         msg: "provider {{.PROVIDER}} has no urls task ({{.PROVIDER}}:urls not found; clusterProvider in {{.CONFIG_FILE}})."
     cmds:
       - task: "{{.PROVIDER}}:urls"

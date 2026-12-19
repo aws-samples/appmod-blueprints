@@ -205,3 +205,26 @@ def test_root_urls_works_when_task_is_invoked_by_a_relative_path(tmp_path):
     res, out = _run(tmp_path, "kind-kro-ack", "none", task_name="urls", exe="./reltask")
     assert res.returncode == 0, out
     assert 'task: "kind-kro-ack:urls" started' in res.stderr, out
+
+
+def _listing_fails(tmp_path, code=3):
+    # A go-task wrapper that runs the real binary but fails on --list-all. exec -a keeps
+    # argv[0], so TASK_EXE (and the precondition's listing) is this wrapper. go-task runs
+    # preconditions without pipefail, so with jq 1.6 (`jq -e` on empty input exits 0) only
+    # an explicit `set -o pipefail` in the precondition catches this failure.
+    w = tmp_path / "wtask"
+    w.write_text(f'#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = --list-all ] && exit {code}; done\n'
+                 f'exec -a "$0" "{TASK}" "$@"\n')
+    w.chmod(0o755)
+    return str(w)
+
+
+@pytest.mark.parametrize("provider", ["byoc", "kind-kro-ack"])
+def test_root_urls_reports_a_failing_listing_not_a_missing_task(tmp_path, provider):
+    res, out = _run(tmp_path, provider, "ok", task_name="urls", exe=_listing_fails(tmp_path))
+    assert res.returncode == 201, out
+    assert "could not read the task list" in out, out
+    assert TOOLING in out, out
+    assert "has no urls task" not in out, out
+    assert "does not exist" not in out, out
+    assert f'task: "{provider}:urls" started' not in res.stderr, out
