@@ -246,17 +246,30 @@ def test_orchestrator_fills_provider_name_before_the_next_click():
 
 def test_orchestrator_fails_on_a_wizard_that_did_not_advance():
     src = _orch_src()
+    # The ACCEPT field is looked for first (it waits up to 5 s, so a slow but healthy
+    # transition still passes); the stuck check only names the failure when it is missing.
+    find = src.index("accept_input = await find_first_visible(")
+    missing = src.index("if not accept_input:", find)
     check = src.index("stuck = wizard_did_not_advance(")
-    assert src.index('description="Next button after upload"') < check
-    assert check < src.index('print("Confirming identity source change..."')
-    # Fed with the page text and the visible buttons, not with a constant.
+    fill = src.index('await accept_input.fill("ACCEPT")')
+    assert src.index('description="Next button after upload"') < find < missing < check < fill
+    assert src.count("stuck = wizard_did_not_advance(") == 1
+    # No stuck check between Next and the ACCEPT search: it would fail a wizard that is
+    # still moving to the confirm step.
+    assert "wizard_did_not_advance(" not in src[src.index('description="Next button after upload"'):find]
+    assert "timeout=5000," in src[find:missing]
+    # Fed with the page text and the visible buttons, not with a constant, and both
+    # outcomes raise before ACCEPT is typed.
     assert (
-        "stuck = wizard_did_not_advance(\n"
-        '                await page.evaluate("() => document.body.innerText"),\n'
-        "                await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),\n"
-        "            )\n"
-        "            if stuck:\n"
-        '                raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")'
+        "            if not accept_input:\n"
+        "                stuck = wizard_did_not_advance(\n"
+        '                    await page.evaluate("() => document.body.innerText"),\n'
+        "                    await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),\n"
+        "                )\n"
+        "                if stuck:\n"
+        '                    raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")\n'
+        '                raise RuntimeError("Could not find the ACCEPT confirmation input")\n'
+        '            await accept_input.fill("ACCEPT")'
     ) in src
 
 
@@ -273,11 +286,15 @@ def test_orchestrator_types_accept_only_into_the_confirmation_field():
 def test_orchestrator_waits_for_the_providers_table_before_the_old_path():
     src = _orch_src()
     loop = src.index("for _ in range(10):")
-    assert loop < src.index("if is_identity_providers_layout(") < src.index("providers_layout = True")
-    assert src.index("break", src.index("providers_layout = True")) < src.index(
-        "await page.wait_for_timeout(1000)", loop
-    )
-    assert src.index("if providers_layout:") < src.index("provider_link_selectors(PROVIDER_NAME)")
+    end = src.index("if providers_layout:", loop)
+    # Only the poll loop itself: a later sleep (step 10) must not satisfy the checks.
+    poll = src[loop:end]
+    check = poll.index("if is_identity_providers_layout(")
+    flag = poll.index("providers_layout = True")
+    brk = poll.index("break", flag)
+    sleep = poll.index("await page.wait_for_timeout(1000)")
+    assert check < flag < brk < sleep
+    assert end < src.index("provider_link_selectors(PROVIDER_NAME)")
 
 
 def test_orchestrator_adds_the_unread_token_hint_to_every_step10_failure():
