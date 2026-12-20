@@ -20,11 +20,15 @@ from idc.provisioning import (
     PROVIDER_NAME,
     PROVIDER_NAME_INPUT_SELECTORS,
     REGENERATE,
+    UNREAD_TOKEN_HINT,
+    VISIBLE_BUTTON_TEXTS_JS,
     decide_provider_scim_action,
     is_identity_providers_layout,
     provider_link_selectors,
     provider_scim_status,
     scim_token_count,
+    token_dialog_ready,
+    wizard_did_not_advance,
     wizard_validation_error,
 )
 
@@ -76,6 +80,45 @@ def test_multi_idp_layout_detected_only_with_the_providers_table():
     assert is_identity_providers_layout(SETTINGS_MULTI_IDP)
     assert not is_identity_providers_layout(SETTINGS_SINGLE_SOURCE)
     assert not is_identity_providers_layout("")
+    # The heading without its "(N)" count (e.g. help text or a loading table) does not count.
+    assert not is_identity_providers_layout(
+        "Identity source\nIdentity providers\nLoading identity providers\nIdentity provider\n"
+    )
+
+
+# Visible wizard buttons, from the console captures of 2026-12-20: after Next on the
+# "Configure external identity provider" step without a Provider name, and on the confirm step.
+BUTTONS_STUCK = ["Choose identity source", "Cancel", "Previous", "Next"]
+BUTTONS_CONFIRM = ["Choose identity source", "Cancel", "Previous", "Change identity source"]
+
+
+def test_wizard_did_not_advance():
+    assert wizard_did_not_advance(WIZARD_PROVIDER_NAME_MISSING, BUTTONS_STUCK) == "Provider name is required."
+    # Another validation message (here none this code knows): Next is still there.
+    other = "Configure external identity provider\nA provider with this name already exists.\n"
+    assert wizard_did_not_advance(other, BUTTONS_STUCK) == "the Next button is still shown"
+    assert wizard_did_not_advance(other, [" Next "]) == "the Next button is still shown"
+    assert wizard_did_not_advance(WIZARD_STEP3, BUTTONS_CONFIRM) is None
+    # "Next" only as part of another label does not count.
+    assert wizard_did_not_advance(WIZARD_STEP3, BUTTONS_CONFIRM + ["Next steps"]) is None
+
+
+def test_token_dialog_ready():
+    token = "a1b2c3d4-0000-0000-0000-000000000000:" + "Z" * 40
+    assert not token_dialog_ready([])
+    assert not token_dialog_ready(["Generate new access token", "Close", ""])
+    # Labels that only contain "Show" are not the Show token control.
+    assert not token_dialog_ready(["Show more", "Shows the token once"])
+    assert not token_dialog_ready(["short:value"])
+    assert token_dialog_ready(["Generate new access token", token])
+    assert token_dialog_ready([" " + token + " "])
+    assert token_dialog_ready(["Show token"])
+    assert token_dialog_ready(["Show access token"])
+
+
+def test_unread_token_hint_names_the_cleanup_and_the_maximum():
+    assert "delete it on the identity provider page" in UNREAD_TOKEN_HINT
+    assert f"{MAX_SCIM_TOKENS}-token maximum" in UNREAD_TOKEN_HINT
 
 
 def test_status_is_read_from_the_automatic_provisioning_section():
@@ -203,11 +246,48 @@ def test_orchestrator_fills_provider_name_before_the_next_click():
 
 def test_orchestrator_fails_on_a_wizard_that_did_not_advance():
     src = _orch_src()
-    check = src.index("wizard_validation_error(")
+    check = src.index("stuck = wizard_did_not_advance(")
     assert src.index('description="Next button after upload"') < check
     assert check < src.index('print("Confirming identity source change..."')
-    assert "if validation_error:\n                raise RuntimeError(" in src
-    assert "Change identity source wizard did not advance" in src
+    # Fed with the page text and the visible buttons, not with a constant.
+    assert (
+        "stuck = wizard_did_not_advance(\n"
+        '                await page.evaluate("() => document.body.innerText"),\n'
+        "                await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),\n"
+        "            )\n"
+        "            if stuck:\n"
+        '                raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")'
+    ) in src
+
+
+def test_orchestrator_types_accept_only_into_the_confirmation_field():
+    src = _orch_src()
+    start = src.index('print("Confirming identity source change..."')
+    end = src.index('description="Change identity source confirm button"')
+    step8 = src[start:end]
+    assert 'input[type="text"]' not in step8
+    assert "keyboard.type" not in step8
+    assert 'raise RuntimeError("Could not find the ACCEPT confirmation input")' in step8
+
+
+def test_orchestrator_waits_for_the_providers_table_before_the_old_path():
+    src = _orch_src()
+    loop = src.index("for _ in range(10):")
+    assert loop < src.index("if is_identity_providers_layout(") < src.index("providers_layout = True")
+    assert src.index("break", src.index("providers_layout = True")) < src.index(
+        "await page.wait_for_timeout(1000)", loop
+    )
+    assert src.index("if providers_layout:") < src.index("provider_link_selectors(PROVIDER_NAME)")
+
+
+def test_orchestrator_adds_the_unread_token_hint_to_every_step10_failure():
+    src = _orch_src()
+    start = src.index("# --- Step 10:")
+    end = src.index("# --- Step 11:")
+    step10 = src[start:end]
+    raises = step10.count("raise RuntimeError(")
+    assert raises == 4
+    assert step10.count("{UNREAD_TOKEN_HINT}") == raises
 
 
 def test_orchestrator_uses_the_provider_page_on_the_multi_idp_layout():
@@ -225,8 +305,38 @@ def test_orchestrator_uses_the_provider_page_on_the_multi_idp_layout():
 def test_orchestrator_waits_for_the_token_to_fill_the_dialog():
     src = _orch_src()
     wait = src.index("for _ in range(30):")
-    assert src.index('raise RuntimeError("SCIM token dialog did not open")') < wait
-    assert wait < src.index('button:has-text("Show token")')
+    assert src.index('raise RuntimeError(f"SCIM token dialog did not open;') < wait
+    check = src.index("if token_dialog_ready(pending):\n                    break", wait)
+    assert check < src.index("await page.wait_for_timeout(1000)", wait)
+    assert check < src.index('button:has-text("Show token")')
+
+
+def test_visible_button_texts_skip_hidden_buttons():
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        pytest.skip("playwright not installed")
+
+    async def run():
+        async with async_playwright() as p:
+            try:
+                browser = await p.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"chromium not available: {e}")
+            page = await browser.new_page()
+            await page.set_content(
+                '<main><button>Cancel</button><button><span>Previous</span></button>'
+                '<button style="display:none">Next</button>'
+                '<button style="visibility:hidden">Next</button>'
+                '<button><span> Change identity source </span></button></main>'
+            )
+            texts = await page.evaluate(VISIBLE_BUTTON_TEXTS_JS)
+            await browser.close()
+            return texts
+
+    texts = asyncio.run(run())
+    assert texts == ["Cancel", "Previous", "Change identity source"]
+    assert wizard_did_not_advance(WIZARD_STEP3, texts) is None
 
 
 def test_every_selector_finds_exactly_its_element_in_a_console_like_dom():
