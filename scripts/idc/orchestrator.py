@@ -36,7 +36,19 @@ from .constants import (
 from .credentials import get_console_signin_url
 from .evidence import should_take_error_screenshot
 from .keycloak import create_keycloak_saml_client
-from .provisioning import ENABLE, REGENERATE, decide_provisioning_action, enable_button_xpath
+from .provisioning import (
+    ENABLE,
+    GENERATE_TOKEN_SELECTORS,
+    PROVIDER_NAME,
+    PROVIDER_NAME_INPUT_SELECTORS,
+    REGENERATE,
+    decide_provider_scim_action,
+    decide_provisioning_action,
+    enable_button_xpath,
+    is_identity_providers_layout,
+    provider_link_selectors,
+    wizard_validation_error,
+)
 from .resilience import poll_until
 from .scim import export_to_aws_scim, verify_federation_active
 
@@ -249,6 +261,13 @@ async def configure_identity_center(
             else:
                 raise RuntimeError("Could not find file upload input")
             await page.wait_for_timeout(2000)
+            # The multi-IdP wizard requires a "Provider name" before Next; the old wizard
+            # has no such field, so skip it there.
+            provider_name_input = await find_first_visible(
+                page, PROVIDER_NAME_INPUT_SELECTORS, timeout=5000
+            )
+            if provider_name_input:
+                await provider_name_input.fill(PROVIDER_NAME)
             await click_first_visible(
                 page,
                 [
@@ -261,6 +280,15 @@ async def configure_identity_center(
             )
             await wait_for_stable(page)
             await screenshot(page, "/tmp/step7.png", debug)
+            # A wizard that refused Next stays on its page with "<Field> is required.": say
+            # so, instead of typing ACCEPT into one of its fields and missing the confirm button.
+            validation_error = wizard_validation_error(
+                await page.evaluate("() => document.body.innerText")
+            )
+            if validation_error:
+                raise RuntimeError(
+                    f"Change identity source wizard did not advance: {validation_error}"
+                )
 
             # --- Step 8: Confirm — type ACCEPT and click confirm button ---
             print("Confirming identity source change...", file=sys.stderr)
@@ -360,13 +388,13 @@ async def configure_identity_center(
                 await wait_for_stable(page)
             await dismiss_overlays(page)
             await page.wait_for_timeout(2000)
-            # Click Provisioning tab/link
+            # The multi-IdP console (2026-12) lists an "Identity providers" table on the
+            # Identity source tab and moved SCIM to each provider's own page. Open that tab
+            # (it is the default one) to tell the two layouts apart.
             for tab_sel in [
-                'a:text-is("Provisioning")',
-                'button:text-is("Provisioning")',
-                '[role="tab"]:has-text("Provisioning")',
-                'a:has-text("Provisioning")',
-                'span:text-is("Provisioning")',
+                'role=tab[name="Identity source"]',
+                '[data-testid="identity-source"]',
+                'button:has-text("Identity source")',
             ]:
                 try:
                     tab = await page.wait_for_selector(tab_sel, state="visible", timeout=3000)
@@ -376,68 +404,110 @@ async def configure_identity_center(
                         break
                 except Exception:
                     continue
-            await page.wait_for_timeout(2000)
-            await dismiss_overlays(page)
-
-            # Click Enable — scoped to the provisioning section ("Automatic provisioning"
-            # in the older console, "Provisioning" in the current one). The Settings page
-            # has other Enable buttons (Identity-enhanced sessions comes first in the
-            # DOM), so a bare 'button:has-text("Enable")' clicks the wrong one (#967).
-            await screenshot(page, "/tmp/step9_before_enable.png", debug)
-            enable_btn = page.locator(enable_button_xpath()).first
-            try:
-                await enable_btn.wait_for(state="visible", timeout=10000)
-                enable_visible = True
-            except Exception:
-                enable_visible = False
-            action, reason = decide_provisioning_action(
-                await page.evaluate("() => document.body.innerText"), enable_visible
-            )
-            print(f"Provisioning state: {reason}", file=sys.stderr)
-            if action == ENABLE:
-                # Enable opens the SCIM token dialog: from the click on, the page may
-                # show the bearer token, even if the click itself then raises, so no
-                # always-on error screenshot from here (idc.evidence).
-                token_exposed = True
-                await enable_btn.click()
-            elif action == REGENERATE:
-                # Already enabled (a genuine re-run, proven by the page): the one-time
-                # token shown at enablement is gone, so generate a new one via
-                # Actions → Manage provisioning.
-                print(
-                    "Automatic provisioning already enabled — generating a new SCIM token.",
-                    file=sys.stderr,
-                )
+            if is_identity_providers_layout(await page.evaluate("() => document.body.innerText")):
+                print("Identity providers layout: opening the provider page...", file=sys.stderr)
                 await click_first_visible(
                     page,
-                    [
-                        '[data-testid="identity-source-actions"]',
-                        'button:has-text("Actions")',
-                    ],
-                    description="Actions button",
-                )
-                await page.wait_for_timeout(1000)
-                await click_first_visible(
-                    page,
-                    [
-                        '[role="menuitem"]:has-text("Manage provisioning")',
-                        'li:has-text("Manage provisioning")',
-                        'a:has-text("Manage provisioning")',
-                    ],
-                    description="Manage provisioning menu item",
+                    provider_link_selectors(PROVIDER_NAME),
+                    timeout=10000,
+                    description=f"identity provider '{PROVIDER_NAME}' link",
                 )
                 await wait_for_stable(page)
-                await page.wait_for_timeout(2000)
-                # Same as Enable: set before the click (idc.evidence).
+                await dismiss_overlays(page)
+                await screenshot(page, "/tmp/step9_before_enable.png", debug)
+                action, reason = decide_provider_scim_action(
+                    await page.evaluate("() => document.body.innerText")
+                )
+                print(f"Provisioning state: {reason}", file=sys.stderr)
+                if action not in (ENABLE, REGENERATE):
+                    raise RuntimeError(f"Cannot enable automatic provisioning: {reason}")
+                # Generate token opens the token dialog (idc.evidence: set before the click).
                 token_exposed = True
                 await click_first_visible(
                     page,
-                    ['button:has-text("Generate token")'],
+                    GENERATE_TOKEN_SELECTORS,
                     timeout=15000,
-                    description="Generate token button (IDC allows at most 2 SCIM tokens)",
+                    description="Generate token button",
                 )
             else:
-                raise RuntimeError(f"Cannot enable automatic provisioning: {reason}")
+                # Click Provisioning tab/link
+                for tab_sel in [
+                    'a:text-is("Provisioning")',
+                    'button:text-is("Provisioning")',
+                    '[role="tab"]:has-text("Provisioning")',
+                    'a:has-text("Provisioning")',
+                    'span:text-is("Provisioning")',
+                ]:
+                    try:
+                        tab = await page.wait_for_selector(tab_sel, state="visible", timeout=3000)
+                        if tab:
+                            await tab.click()
+                            await wait_for_stable(page)
+                            break
+                    except Exception:
+                        continue
+                await page.wait_for_timeout(2000)
+                await dismiss_overlays(page)
+
+                # Click Enable — scoped to the provisioning section ("Automatic provisioning"
+                # in the older console, "Provisioning" in the current one). The Settings page
+                # has other Enable buttons (Identity-enhanced sessions comes first in the
+                # DOM), so a bare 'button:has-text("Enable")' clicks the wrong one (#967).
+                await screenshot(page, "/tmp/step9_before_enable.png", debug)
+                enable_btn = page.locator(enable_button_xpath()).first
+                try:
+                    await enable_btn.wait_for(state="visible", timeout=10000)
+                    enable_visible = True
+                except Exception:
+                    enable_visible = False
+                action, reason = decide_provisioning_action(
+                    await page.evaluate("() => document.body.innerText"), enable_visible
+                )
+                print(f"Provisioning state: {reason}", file=sys.stderr)
+                if action == ENABLE:
+                    # Enable opens the SCIM token dialog: from the click on, the page may
+                    # show the bearer token, even if the click itself then raises, so no
+                    # always-on error screenshot from here (idc.evidence).
+                    token_exposed = True
+                    await enable_btn.click()
+                elif action == REGENERATE:
+                    # Already enabled (a genuine re-run, proven by the page): the one-time
+                    # token shown at enablement is gone, so generate a new one via
+                    # Actions → Manage provisioning.
+                    print(
+                        "Automatic provisioning already enabled — generating a new SCIM token.",
+                        file=sys.stderr,
+                    )
+                    await click_first_visible(
+                        page,
+                        [
+                            '[data-testid="identity-source-actions"]',
+                            'button:has-text("Actions")',
+                        ],
+                        description="Actions button",
+                    )
+                    await page.wait_for_timeout(1000)
+                    await click_first_visible(
+                        page,
+                        [
+                            '[role="menuitem"]:has-text("Manage provisioning")',
+                            'li:has-text("Manage provisioning")',
+                            'a:has-text("Manage provisioning")',
+                        ],
+                        description="Manage provisioning menu item",
+                    )
+                    await wait_for_stable(page)
+                    await page.wait_for_timeout(2000)
+                    # Same as Enable: set before the click (idc.evidence).
+                    token_exposed = True
+                    await click_first_visible(
+                        page,
+                        ['button:has-text("Generate token")'],
+                        timeout=15000,
+                        description="Generate token button (IDC allows at most 2 SCIM tokens)",
+                    )
+                else:
+                    raise RuntimeError(f"Cannot enable automatic provisioning: {reason}")
             await wait_for_stable(page)
             await page.wait_for_timeout(2000)
             await screenshot(page, "/tmp/step9.png", debug)
@@ -449,6 +519,25 @@ async def configure_identity_center(
                 await dialog.wait_for(state="visible", timeout=15000)
             except Exception as e:
                 raise RuntimeError("SCIM token dialog did not open") from e
+            # The provider page's "Generate new access token" dialog opens first with its
+            # title and Close only, and fills the token in a few seconds later: wait for a
+            # token-like value (or a Show token control) before reading it.
+            for _ in range(30):
+                pending = await dialog.evaluate(
+                    """d => {
+                        const out = [];
+                        const w = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+                        while (w.nextNode()) out.push(w.currentNode.data);
+                        d.querySelectorAll("input, textarea").forEach(e => out.push(e.value));
+                        return out;
+                    }"""
+                )
+                if any(
+                    re.fullmatch(r"[A-Za-z0-9+/=:_\-]{60,}", s.strip()) or "Show" in s
+                    for s in pending
+                ):
+                    break
+                await page.wait_for_timeout(1000)
             # Click "Show token" inside the dialog (if the token is masked)
             for sel in [
                 'button:has-text("Show token")',

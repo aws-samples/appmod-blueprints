@@ -85,7 +85,12 @@ def test_flag_set_before_generate_token_click():
     assert _flag_set_before("Generate token")
 
 
+def test_flag_set_before_provider_page_generate_token_click():
+    # Multi-IdP console: Generate token on the identity provider's page.
+    assert _flag_set_before("GENERATE_TOKEN_SELECTORS")
+
+
 def test_flag_set_only_before_the_clicks_and_before_show_token():
     src = open(_ORCH).read()
     assert src.index("token_exposed = True") < src.index('Show token')
-    assert src.count("token_exposed = True") == 2
+    assert src.count("token_exposed = True") == 3
