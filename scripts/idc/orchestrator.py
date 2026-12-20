@@ -285,15 +285,6 @@ async def configure_identity_center(
             )
             await wait_for_stable(page)
             await screenshot(page, "/tmp/step7.png", debug)
-            # A wizard that refused Next stays on its page, with "<Field> is required." or
-            # with any other message, and still shows Next: say so, instead of typing ACCEPT
-            # into one of its fields and missing the confirm button.
-            stuck = wizard_did_not_advance(
-                await page.evaluate("() => document.body.innerText"),
-                await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),
-            )
-            if stuck:
-                raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")
 
             # --- Step 8: Confirm — type ACCEPT and click confirm button ---
             print("Confirming identity source change...", file=sys.stderr)
@@ -308,8 +299,16 @@ async def configure_identity_center(
                 timeout=5000,
             )
             # Only the confirmation field: a generic text input may be another field of a
-            # wizard step that did not advance (e.g. Provider name).
+            # wizard step that did not advance (e.g. Provider name). When the field is
+            # missing, a wizard that refused Next stays on its page, with "<Field> is
+            # required." or with any other message, and still shows Next: say so.
             if not accept_input:
+                stuck = wizard_did_not_advance(
+                    await page.evaluate("() => document.body.innerText"),
+                    await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),
+                )
+                if stuck:
+                    raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")
                 raise RuntimeError("Could not find the ACCEPT confirmation input")
             await accept_input.fill("ACCEPT")
 
