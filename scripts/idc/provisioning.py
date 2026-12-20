@@ -76,3 +76,94 @@ def decide_provisioning_action(page_text: str, enable_visible: bool) -> tuple[st
         f"no provisioning Enable button found and provisioning method is "
         f"{method!r}, not SCIM: refusing to assume it is already enabled"
     )
+
+
+# --- Multi-IdP console (2026-12) ---------------------------------------------------------
+# Settings > Identity source now lists an "Identity providers (N)" table. The "Change
+# identity source" wizard requires a "Provider name", and automatic provisioning (SCIM)
+# moved from a Settings-level Enable button to the identity provider's own page: an
+# "Automatic provisioning" section with a Status field, an "Access tokens (N)" table and a
+# "Generate token" button. IAM Identity Center allows at most 2 SCIM access tokens.
+
+PROVIDER_NAME = "keycloak"
+MAX_SCIM_TOKENS = 2
+
+# Role and accessible name first, then the placeholder. The old wizard has no such field,
+# so the caller skips the fill when none of these is visible.
+PROVIDER_NAME_INPUT_SELECTORS = [
+    'role=textbox[name="Provider name"]',
+    'input[placeholder="Enter provider name"]',
+]
+GENERATE_TOKEN_SELECTORS = [
+    'role=button[name="Generate token"]',
+    '[data-testid="generate-token"]',
+    'button:has-text("Generate token")',
+]
+
+
+def provider_link_selectors(name: str = PROVIDER_NAME) -> list[str]:
+    """Selectors for the identity provider's link in the "Identity providers" table."""
+    return [
+        f'table >> role=link[name="{name}"]',
+        # Exact text, quoted: the console's link nests its label, which defeats :text-is().
+        f'table a >> text="{name}"',
+    ]
+
+
+_IDP_TABLE_RE = re.compile(r"Identity providers\s*\(\d+\)")
+_TOKENS_RE = re.compile(r"Access tokens\s*\((\d+)\)")
+_REQUIRED_RE = re.compile(r"([A-Z][\w ]{0,60} is required\.)")
+
+
+def is_identity_providers_layout(page_text: str) -> bool:
+    """True on the multi-IdP Settings page (an "Identity providers (N)" table)."""
+    return bool(_IDP_TABLE_RE.search(page_text or ""))
+
+
+def provider_scim_status(page_text: str) -> str | None:
+    """The "Status" under the provider page's "Automatic provisioning" section, lower-cased."""
+    text = page_text or ""
+    i = text.find("Automatic provisioning")
+    if i < 0:
+        return None
+    m = re.search(r"\nStatus\s*\n\s*([^\n]+)", text[i:])
+    return m.group(1).strip().lower() if m else None
+
+
+def scim_token_count(page_text: str) -> int | None:
+    m = _TOKENS_RE.search(page_text or "")
+    return int(m.group(1)) if m else None
+
+
+def decide_provider_scim_action(page_text: str) -> tuple[str, str]:
+    """Return (action, reason) on the identity provider's page. Both ENABLE and
+    REGENERATE mean "click Generate token"; they only differ in what the page proves.
+
+    * ENABLE     — status Disabled: the first token enables SCIM.
+    * REGENERATE — status Enabled (a re-run): a new token, the old one cannot be read again.
+    * ERROR      — status or token count not on the page, an unknown status, or the
+                   provider already holds the maximum number of tokens (never delete one).
+    """
+    status = provider_scim_status(page_text)
+    count = scim_token_count(page_text)
+    if status is None or count is None:
+        return ERROR, (
+            f"automatic provisioning status ({status!r}) or access token count ({count!r}) "
+            "not found on the identity provider page"
+        )
+    if count >= MAX_SCIM_TOKENS:
+        return ERROR, (
+            f"the identity provider already has {count} SCIM access tokens (maximum "
+            f"{MAX_SCIM_TOKENS}): delete an unused one on its page, then re-run"
+        )
+    if status == "disabled":
+        return ENABLE, f"automatic provisioning disabled, {count} token(s): generate the first one"
+    if status == "enabled":
+        return REGENERATE, f"automatic provisioning enabled, {count} token(s): generate a new one"
+    return ERROR, f"unknown automatic provisioning status {status!r}"
+
+
+def wizard_validation_error(page_text: str) -> str | None:
+    """The first "<Field> is required." message on a console wizard page, or None."""
+    m = _REQUIRED_RE.search(page_text or "")
+    return m.group(1) if m else None
