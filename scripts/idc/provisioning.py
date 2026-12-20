@@ -167,3 +167,50 @@ def wizard_validation_error(page_text: str) -> str | None:
     """The first "<Field> is required." message on a console wizard page, or None."""
     m = _REQUIRED_RE.search(page_text or "")
     return m.group(1) if m else None
+
+
+def wizard_did_not_advance(page_text: str, button_texts: list[str]) -> str | None:
+    """Why the Change identity source wizard is still on its "Configure external identity
+    provider" step after Next, or None when it moved on.
+
+    Only the last (confirm) step has no Next button, so a visible Next means the click did
+    nothing, whatever validation message the console shows (or does not show).
+    """
+    required = wizard_validation_error(page_text)
+    if required:
+        return required
+    if any((t or "").strip() == "Next" for t in button_texts):
+        return "the Next button is still shown"
+    return None
+
+
+# Text of the page's visible buttons, for wizard_did_not_advance().
+VISIBLE_BUTTON_TEXTS_JS = """() => Array.from(document.querySelectorAll("button"))
+    .filter(b => b.getClientRects().length > 0 && getComputedStyle(b).visibility !== "hidden")
+    .map(b => b.innerText.trim())"""
+
+
+_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=:_\-]{60,}")
+_SHOW_TOKEN_LABELS = ("Show token", "Show access token")
+
+
+def token_dialog_ready(strings: list[str]) -> bool:
+    """True once the SCIM token dialog holds a token-like value or a Show token control.
+
+    The provider page's dialog opens with its title and Close only and fills the token in
+    a few seconds later.
+    """
+    for s in strings:
+        s = (s or "").strip()
+        if _TOKEN_RE.fullmatch(s) or s in _SHOW_TOKEN_LABELS:
+            return True
+    return False
+
+
+# A step-10 failure happens after Generate token (or Enable) was clicked: the new token
+# counts toward the 2-token maximum even though nobody read it.
+UNREAD_TOKEN_HINT = (
+    "a SCIM access token may have been generated but not read: delete it on the identity "
+    "provider page (Access tokens) before re-running, or the next run stops at the "
+    f"{MAX_SCIM_TOKENS}-token maximum"
+)
