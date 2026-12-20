@@ -79,7 +79,9 @@ async def configure_identity_center(
         create_keycloak_saml_client(
             keycloak_dns, keycloak_admin_password, open(AWS_METADATA_FILE).read()
         )
-        return {}
+        # Truthy, so main() exits 0: an empty dict made a successful run exit 1. The client
+        # was created or already existed (409); any other Keycloak error has raised.
+        return {"keycloak_client": "ok"}
 
     sso_url = f"https://{region}.console.aws.amazon.com/singlesignon/home?region={region}"
     settings_url = f"{sso_url}#/instances/{instance_id}/settings"
