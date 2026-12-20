@@ -42,12 +42,15 @@ from .provisioning import (
     PROVIDER_NAME,
     PROVIDER_NAME_INPUT_SELECTORS,
     REGENERATE,
+    UNREAD_TOKEN_HINT,
+    VISIBLE_BUTTON_TEXTS_JS,
     decide_provider_scim_action,
     decide_provisioning_action,
     enable_button_xpath,
     is_identity_providers_layout,
     provider_link_selectors,
-    wizard_validation_error,
+    token_dialog_ready,
+    wizard_did_not_advance,
 )
 from .resilience import poll_until
 from .scim import export_to_aws_scim, verify_federation_active
@@ -280,15 +283,15 @@ async def configure_identity_center(
             )
             await wait_for_stable(page)
             await screenshot(page, "/tmp/step7.png", debug)
-            # A wizard that refused Next stays on its page with "<Field> is required.": say
-            # so, instead of typing ACCEPT into one of its fields and missing the confirm button.
-            validation_error = wizard_validation_error(
-                await page.evaluate("() => document.body.innerText")
+            # A wizard that refused Next stays on its page, with "<Field> is required." or
+            # with any other message, and still shows Next: say so, instead of typing ACCEPT
+            # into one of its fields and missing the confirm button.
+            stuck = wizard_did_not_advance(
+                await page.evaluate("() => document.body.innerText"),
+                await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),
             )
-            if validation_error:
-                raise RuntimeError(
-                    f"Change identity source wizard did not advance: {validation_error}"
-                )
+            if stuck:
+                raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")
 
             # --- Step 8: Confirm — type ACCEPT and click confirm button ---
             print("Confirming identity source change...", file=sys.stderr)
@@ -302,23 +305,11 @@ async def configure_identity_center(
                 ],
                 timeout=5000,
             )
+            # Only the confirmation field: a generic text input may be another field of a
+            # wizard step that did not advance (e.g. Provider name).
             if not accept_input:
-                # Broader: find any text input in the confirmation area
-                accept_input = await find_first_visible(
-                    page,
-                    [
-                        'main input[type="text"]',
-                        'form input[type="text"]',
-                        '[class*="wizard"] input[type="text"]',
-                    ],
-                    timeout=5000,
-                )
-            if accept_input:
-                await accept_input.fill("ACCEPT")
-            else:
-                # Last resort: type it and hope focus is right
-                print("WARNING: Could not find ACCEPT input, typing blindly", file=sys.stderr)
-                await page.keyboard.type("ACCEPT")
+                raise RuntimeError("Could not find the ACCEPT confirmation input")
+            await accept_input.fill("ACCEPT")
 
             await page.wait_for_timeout(500)
             # Click the confirm button — try many variations
@@ -404,7 +395,17 @@ async def configure_identity_center(
                         break
                 except Exception:
                     continue
-            if is_identity_providers_layout(await page.evaluate("() => document.body.innerText")):
+            # The Identity providers table may render after the tab: give it a few seconds
+            # before taking the old Settings-level path.
+            providers_layout = False
+            for _ in range(10):
+                if is_identity_providers_layout(
+                    await page.evaluate("() => document.body.innerText")
+                ):
+                    providers_layout = True
+                    break
+                await page.wait_for_timeout(1000)
+            if providers_layout:
                 print("Identity providers layout: opening the provider page...", file=sys.stderr)
                 await click_first_visible(
                     page,
@@ -518,7 +519,7 @@ async def configure_identity_center(
             try:
                 await dialog.wait_for(state="visible", timeout=15000)
             except Exception as e:
-                raise RuntimeError("SCIM token dialog did not open") from e
+                raise RuntimeError(f"SCIM token dialog did not open; {UNREAD_TOKEN_HINT}") from e
             # The provider page's "Generate new access token" dialog opens first with its
             # title and Close only, and fills the token in a few seconds later: wait for a
             # token-like value (or a Show token control) before reading it.
@@ -532,10 +533,7 @@ async def configure_identity_center(
                         return out;
                     }"""
                 )
-                if any(
-                    re.fullmatch(r"[A-Za-z0-9+/=:_\-]{60,}", s.strip()) or "Show" in s
-                    for s in pending
-                ):
+                if token_dialog_ready(pending):
                     break
                 await page.wait_for_timeout(1000)
             # Click "Show token" inside the dialog (if the token is masked)
@@ -607,13 +605,15 @@ async def configure_identity_center(
                 elif candidates:
                     raise RuntimeError(
                         f"Found {len(candidates)} token-like strings in the SCIM token "
-                        "dialog; refusing to guess"
+                        f"dialog; refusing to guess; {UNREAD_TOKEN_HINT}"
                     )
 
             if not scim_token:
-                raise RuntimeError("Failed to extract SCIM access token from the token dialog")
+                raise RuntimeError(
+                    f"Failed to extract SCIM access token from the token dialog; {UNREAD_TOKEN_HINT}"
+                )
             if not scim_endpoint:
-                raise RuntimeError("Failed to extract SCIM endpoint from page")
+                raise RuntimeError(f"Failed to extract SCIM endpoint from page; {UNREAD_TOKEN_HINT}")
 
             scim_data = {"endpoint": scim_endpoint, "token": scim_token}
             json.dump(scim_data, open(SCIM_DATA_FILE, "w"))
