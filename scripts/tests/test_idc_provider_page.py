@@ -83,6 +83,10 @@ def test_status_is_read_from_the_automatic_provisioning_section():
     assert provider_scim_status(provider_page("Enabled", 1)) == "enabled"
     # A Status elsewhere on the page must not count.
     assert provider_scim_status("Provider information\nStatus\nEnabled\nno provisioning section\n") is None
+    # A Status before the section (here Enabled) must not win over the section's own one.
+    before = "Provider information\nStatus\nEnabled\n" + provider_page("Disabled", 0)
+    assert provider_scim_status(before) == "disabled"
+    assert decide_provider_scim_action(before)[0] == ENABLE
 
 
 def test_token_count():
