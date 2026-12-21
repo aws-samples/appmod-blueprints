@@ -27,8 +27,9 @@
 - lambda:GetFunctionConfiguration
 - ecs:DescribeTaskDefinition
 # Get* calls that return credentials, secrets or data. Not needed by the ops skills. Denied so
-# that awsApiMcp.extraReadActions (which only checks the List/Get/Describe verb shape) cannot
-# open them by mistake.
+# that awsApiMcp.extraReadActions (which only checks the List/Get/Describe verb shape) does not
+# open them by mistake. This list is best effort: a data-returning Get* that is not listed here
+# (for example athena:GetQueryResults) still passes the verb check, so review every extra action.
 - ecr:GetAuthorizationToken
 - codeartifact:GetAuthorizationToken
 - redshift:GetClusterCredentials*
