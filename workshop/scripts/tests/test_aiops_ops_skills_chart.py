@@ -247,6 +247,7 @@ def test_image_installs_with_pinned_transitive_dependencies():
     d = os.path.join(AGENT, "src", "aws-api-mcp")
     docker = open(os.path.join(d, "Dockerfile")).read()
     assert "-c /tmp/constraints.txt" in docker and "awslabs.aws-api-mcp-server==1.6.1" in docker
+    assert re.search(r"^FROM \S+:3\.12-slim@sha256:[0-9a-f]{64}$", docker, re.M), "base image not pinned by digest"
     lines = [l for l in open(os.path.join(d, "constraints.txt")).read().splitlines()
              if l and not l.startswith("#")]
     assert len(lines) > 30 and all("==" in l for l in lines)
