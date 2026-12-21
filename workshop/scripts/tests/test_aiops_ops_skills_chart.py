@@ -27,6 +27,7 @@ OPS = os.path.join(AGENT, "ops-skills")
 BASE = ["--set-string", "accountId=111122223333", "--set", "clusterPrefix=peeks-x",
         "--set", "gitlabDomain=gitlab.example.com"]
 ON = ["--set", "awsApiMcp.enabled=true", "--set-string", "images.awsApiMcp.tag=t1"]
+OPS_IMG = ["--set-string", "images.skillsMcp.tag=ops1"]  # a skills-mcp build that carries the ops skills
 SAFE_ACTION = re.compile(r"^[a-z0-9-]+:(Get|List|Describe)[A-Za-z0-9]*$")
 
 
@@ -207,7 +208,7 @@ def test_role_and_identity_use_ack_not_crossplane():
 
 
 def test_ops_skills_listed_in_env_and_prompt_only_when_enabled():
-    comps = render("--set", "opsSkills.enabled={bedrock-adoption-readiness,aiml-access-diagnostics}")
+    comps = render(*OPS_IMG, "--set", "opsSkills.enabled={bedrock-adoption-readiness,aiml-access-diagnostics}")
     env = {e["name"]: e["value"] for e in comps["skills-mcp"]["properties"]["env"]}
     assert env["OPTIONAL_SKILLS"] == "bedrock-adoption-readiness,aiml-access-diagnostics"
     msg = comps["aiops-agent"]["properties"]["systemMessage"]
@@ -215,7 +216,7 @@ def test_ops_skills_listed_in_env_and_prompt_only_when_enabled():
     assert "- **aiml-access-diagnostics** —" in msg
     assert "agentcore-ops-review" not in msg  # not enabled
     assert "The aws-api tool is NOT enabled here" in msg
-    both = render("--set", "opsSkills.enabled={agentcore-ops-review}", *ON)["aiops-agent"]
+    both = render(*OPS_IMG, "--set", "opsSkills.enabled={agentcore-ops-review}", *ON)["aiops-agent"]
     text = both["properties"]["systemMessage"]
     assert "never retry it in a loop" in text and "NOT enabled" not in text
 
@@ -237,7 +238,7 @@ def test_role_trust_is_scoped_and_pod_does_not_mount_a_token():
 
 
 def test_system_message_has_no_stale_tool_mapping():
-    msg = render("--set", "opsSkills.enabled={agentcore-ops-review}")["aiops-agent"]["properties"]["systemMessage"]
+    msg = render(*OPS_IMG, "--set", "opsSkills.enabled={agentcore-ops-review}")["aiops-agent"]["properties"]["systemMessage"]
     assert "use_aws" not in msg and "use_kubectl" not in msg and "read_skill_resource" not in msg
     assert "do not apply to you" in msg
 
@@ -259,13 +260,22 @@ def test_sync_script_is_portable_and_marks_changed_files():
     assert len(marked) == 5
 
 
+def test_ops_skills_with_a_published_skills_mcp_tag_fail_the_render():
+    # The published skills-mcp tags have no /payload/skills-optional: get_skill would reject them.
+    for extra in ([], ["--set-string", "images.skillsMcp.tag=v4"], ["--set-string", "images.skillsMcp.tag="]):
+        r = helm("--set", "opsSkills.enabled={agentcore-ops-review}", *extra, check=False)
+        assert r.returncode != 0 and "carries the ops skills" in r.stderr, extra
+    assert render(*OPS_IMG, "--set", "opsSkills.enabled={agentcore-ops-review}")
+    assert render()  # off by default: the default tag is fine
+
+
 def test_unknown_ops_skill_fails_the_render():
     r = helm("--set", "opsSkills.enabled={aws-eks-operations-review}", check=False)
     assert r.returncode != 0 and "not a vendored ops skill" in r.stderr
 
 
 def test_system_message_stays_valid_yaml_with_everything_on():
-    comps = render(*ON, "--set", "opsSkills.enabled={bedrock-operation-review,bedrock-adoption-readiness,"
+    comps = render(*OPS_IMG, *ON, "--set", "opsSkills.enabled={bedrock-operation-review,bedrock-adoption-readiness,"
                    "agentcore-ops-review,agentcore-observability-setup,sagemaker-ai-ops-review,"
                    "aiml-access-diagnostics}")
     assert comps["aiops-agent"]["properties"]["systemMessage"].count("**") > 20

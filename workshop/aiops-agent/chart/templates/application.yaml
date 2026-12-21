@@ -148,6 +148,13 @@ the double-quoted systemMessage scalar, so text put there is escaped for it.
 {{- $desc := index $idx (toString $n) | replace "\\" "" | replace "\"" "'" -}}
 {{- $opsIndex = printf "%s\\n- **%s** — %s" $opsIndex $n $desc -}}
 {{- end -}}
+{{- /* shortcut: the published skills-mcp tags v1-v4 predate /payload/skills-optional, so get_skill
+would reject every ops skill the prompt lists. The render cannot inspect an image; it refuses those
+tags. Drop this list once a published tag carries the ops skills. */ -}}
+{{- $skillsTag := default $tag (index $skills "tag" | toString) -}}
+{{- if and $opsSkills (has $skillsTag (list "v1" "v2" "v3" "v4")) -}}
+{{- fail (printf "aiops-agent: opsSkills.enabled needs a skills-mcp image that carries the ops skills; images.skillsMcp.tag %q is a published tag without them (build skills-overlay/Dockerfile from this repo, push it, then set images.skillsMcp.tag)" $skillsTag) -}}
+{{- end -}}
 {{- $notes := "" -}}
 {{- if $awsOn -}}
 {{- $notes = printf "%s\\n- `aws-api` MCP: one tool, `call_aws(cli_command)`, READ-ONLY. Pass a full CLI command such as `aws bedrock list-guardrails --region <region>`. Writes are refused. The role cannot read secret stores, object data or log content, but some descriptions it can read (SageMaker model and inference-component container environment, IAM and Organizations policy documents) can still hold sensitive values. Treat everything it returns as sensitive: summarise, never paste raw policy documents, environment variables, tokens or log text." $notes -}}
