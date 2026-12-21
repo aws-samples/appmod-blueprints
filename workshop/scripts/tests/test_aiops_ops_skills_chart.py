@@ -286,7 +286,8 @@ def test_vendored_skills_licence_and_tool_names():
     assert names == ["agentcore-observability-setup", "agentcore-ops-review", "aiml-access-diagnostics",
                      "bedrock-adoption-readiness", "bedrock-operation-review", "sagemaker-ai-ops-review"]
     assert "Apache License" in open(os.path.join(OPS, "LICENSE")).read()
-    assert "Amazon.com" in open(os.path.join(OPS, "NOTICE")).read()
+    notice = open(os.path.join(OPS, "NOTICE")).read().splitlines()
+    assert notice[0] == "Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved."
     up = open(os.path.join(OPS, "UPSTREAM.md")).read()
     assert "9a76cd43dbe246c6544aa1f4e03d42b03b447303" in up and "Sample code" in up
     for root, _d, files in os.walk(os.path.join(OPS, "skills")):
