@@ -29,11 +29,16 @@
 #     and a displaced original is moved back if its replacement rename fails.
 #     A lock left by a crashed run is never removed automatically: the script
 #     refuses and names the lock, and removing it is a manual recovery step.
+#   - PEEKS-local edits to vendored files survive a refresh: each patch under
+#     scripts/apex-patches/<skill>/ is re-applied to the staged copy, and a
+#     patch that no longer applies aborts the run with the vendored tree
+#     untouched, so an upstream rewording is reported, never silently dropped.
 #   - No hardcoded account IDs, regions, or other environment-specific values.
 #
 # NOT guaranteed: removing a skill from APEX_SKILLS does not prune its already
 # vendored directory. Delete it by hand in the same commit, or APEX_VERSION's
-# `skills=` line will stop listing a directory that is still on disk.
+# `skills=` line will stop listing a directory that is still on disk. (A patch
+# directory left behind for that skill IS caught: the run aborts and names it.)
 
 set -euo pipefail
 
@@ -86,6 +91,71 @@ for a in "${APEX_SKILLS[@]}"; do
     fi
   done
 done
+
+# Sync-edit layout guard. Checked here, with the other purely local checks, so a
+# misplaced patch is refused before the clone, the lock and the staging.
+#
+# The ONLY shape the apply loop below reaches is
+# scripts/apex-patches/<skill>/<name>.patch, with <skill> in APEX_SKILLS. Every
+# other shape is named as an error rather than skipped, because a sync edit that
+# is never applied is also never noticed — which is the exact way the awsTags
+# note was lost in the first place. Refused: an entry at the top level that is
+# not a directory, a directory whose name is not vendored, a file inside one
+# that is not a *.patch, and anything nested deeper.
+#
+# The walk uses `find`, so a dot-prefixed entry is seen too; a shell glob would
+# skip it and leave the same silent hole.
+PATCH_DIR="$REPO_ROOT/scripts/apex-patches"
+
+if [ -d "$PATCH_DIR" ]; then
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    rel="${entry#"$PATCH_DIR"/}"
+    case "$rel" in
+      */*)
+        # A nested directory lands here too: `find` emits it before its children
+        # and `LC_ALL=C sort` keeps that order, since the parent path is a
+        # prefix of them, so the not-a-regular-file arm refuses it first.
+        if [ ! -f "$entry" ]; then
+          err "scripts/apex-patches/$rel is not a regular file — a sync edit is scripts/apex-patches/<skill>/<name>.patch, with no directory below <skill>/ — aborting, nothing changed"
+          exit 1
+        fi
+        # The apply loop reads "$PATCH_DIR/<skill>"/*.patch, a PATHNAME glob,
+        # whose leading `*` does not match a leading dot. `case` below is a
+        # STRING match, where it does, so a dot-prefixed name has to be refused
+        # explicitly — otherwise this guard passes a file the loop cannot reach.
+        case "${rel##*/}" in
+          .*)
+            err "scripts/apex-patches/$rel is dot-prefixed, so the apply loop's *.patch glob never reads it — rename it or remove it — aborting, nothing changed"
+            exit 1
+            ;;
+        esac
+        case "$rel" in
+          *.patch) ;;
+          *)
+            err "scripts/apex-patches/$rel does not end in .patch, so the apply loop never reads it — rename it or remove it — aborting, nothing changed"
+            exit 1
+            ;;
+        esac
+        ;;
+      *)
+        if [ ! -d "$entry" ]; then
+          err "scripts/apex-patches/$rel is not a directory — a sync edit must live in scripts/apex-patches/<skill>/, or nothing ever applies it — aborting, nothing changed"
+          exit 1
+        fi
+        pknown=0
+        for s in "${APEX_SKILLS[@]}"; do
+          [ "$s" = "$rel" ] && { pknown=1; break; }
+        done
+        if [ "$pknown" -eq 0 ]; then
+          err "patch directory '$rel' names a skill that is not in APEX_SKILLS — aborting, nothing changed"
+          err "remove $entry, or add '$rel' back to APEX_SKILLS"
+          exit 1
+        fi
+        ;;
+    esac
+  done < <(find "$PATCH_DIR" -mindepth 1 | LC_ALL=C sort)
+fi
 
 # ---------------------------------------------------------------------------
 # Clone the pinned tag into a temp dir (cleaned up on exit).
@@ -240,6 +310,40 @@ for s in "${APEX_SKILLS[@]}"; do
   cp -R "$SRC/$s" "$STAGE/$s"
 done
 ok "staged ${#APEX_SKILLS[@]} skills"
+
+# ---------------------------------------------------------------------------
+# Re-apply the PEEKS-local edits to the staged tree.
+#
+# A vendored file belongs to upstream, so a local edit to it is reverted by the
+# next refresh unless it is recorded as a patch here. Patches are applied to the
+# STAGED copy, before anything in place is replaced, so a patch that no longer
+# applies aborts the run with the vendored tree untouched: upstream rewording
+# the region is reported at bump time instead of silently dropping the edit.
+#
+# Keep this set small. A patch is for a fact that is true of THIS platform and
+# wrong upstream; anything of general value belongs in a pull request to APEX,
+# and the patch is then dropped once the pin carries the change.
+#
+# The layout of PATCH_DIR was validated with the other local checks, before the
+# clone: every entry here is a <skill>/ directory whose name is in APEX_SKILLS.
+# ---------------------------------------------------------------------------
+patch_count=0
+for s in "${APEX_SKILLS[@]}"; do
+  [ -d "$PATCH_DIR/$s" ] || continue
+  for p in "$PATCH_DIR/$s"/*.patch; do
+    # The glob is literal when nothing matches, hence the -e test.
+    [ -e "$p" ] || continue
+    if ! apply_err="$(git -C "$STAGE/$s" apply -p1 "$p" 2>&1)"; then
+      err "sync edit $(basename "$p") no longer applies to '$s' at ${APEX_REF} — aborting, nothing changed"
+      [ -n "$apply_err" ] && err "git apply said: ${apply_err}"
+      err "either regenerate the patch against the new upstream text (see README, 'APEX sync edits'), or drop it if upstream now carries the change"
+      exit 1
+    fi
+    patch_count=$((patch_count + 1))
+    ok "applied sync edit $(basename "$p") to $s"
+  done
+done
+[ "$patch_count" -eq 0 ] || ok "re-applied ${patch_count} PEEKS-local sync edit(s)"
 
 # Swap into place with renames only, never a recursive delete.
 #

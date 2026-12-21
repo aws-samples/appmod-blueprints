@@ -31,6 +31,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 SKILLS_DIR = os.path.join(REPO, ".kiro", "skills")
 APEX_VERSION = os.path.join(SKILLS_DIR, "APEX_VERSION")
 SYNC_SCRIPT = os.path.join(REPO, "scripts", "sync-apex-skills.sh")
+PATCH_DIR = os.path.join(REPO, "scripts", "apex-patches")
 CHART = os.path.join(REPO, "workshop", "aiops-agent", "chart")
 VALUES = os.path.join(CHART, "values.yaml")
 PUBLIC_ECR_BUILDSPEC = os.path.join(REPO, "workshop", "aiops-agent",
@@ -270,11 +271,21 @@ def _apex_skill_names():
     return block.group(1).split()
 
 
-def _make_checkout(tmp_path, fail_mv_into=None, fail_restore=False):
+def _make_checkout(tmp_path, fail_mv_into=None, fail_restore=False, patches=None):
+    """Throwaway checkout of the script.
+
+    `patches` writes sync edits as the script expects them:
+    {"<skill-or-dir-name>": {"<file>.patch": "<unified diff>"}}.
+    """
     names = _apex_skill_names()
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(SYNC_SCRIPT, repo / "scripts" / "sync-apex-skills.sh")
+    for pskill, files in (patches or {}).items():
+        pdir = repo / "scripts" / "apex-patches" / pskill
+        pdir.mkdir(parents=True)
+        for fname, content in files.items():
+            (pdir / fname).write_text(content)
     skills = repo / ".kiro" / "skills"
     for n in names:
         (skills / n).mkdir(parents=True)
@@ -289,13 +300,16 @@ def _make_checkout(tmp_path, fail_mv_into=None, fail_restore=False):
     bindir.mkdir()
     git = bindir / "git"
     # clone: copy the fixture to the last argument; -C <d> rev-parse HEAD: a SHA.
+    # Anything else — notably `apply` for the sync edits — is the real git: only
+    # the network clone is stubbed, so patch behaviour is tested, not faked.
+    real_git = shutil.which("git")
     git.write_text(
         "#!/usr/bin/env bash\n"
         'if [ "$1" = clone ]; then dest="${!#}"; mkdir -p "$dest";'
         f' cp -R "{upstream}" "$dest/skills"; exit 0; fi\n'
         'if [ "$1" = -C ] && [ "$3" = rev-parse ]; then'
         " echo 0000000000000000000000000000000000000000; exit 0; fi\n"
-        "exit 1\n")
+        f'exec "{real_git}" "$@"\n')
     git.chmod(0o755)
     if fail_mv_into:
         real_mv = shutil.which("mv")
@@ -521,3 +535,196 @@ def test_sweep_removes_a_stale_stage_with_no_orphan(tmp_path):
     assert not stale.exists(), "the sweep left a removable leftover behind"
     leftovers = [p.name for p in kiro.iterdir() if p.name != "skills"]
     assert not leftovers, f"staging or lock left behind: {leftovers}"
+
+
+# ---------------------------------------------------------------------------
+# Sync edits: PEEKS-local changes to vendored (upstream-owned) files.
+#
+# A vendored file belongs to upstream, so a local edit to it is reverted by the
+# next refresh unless it is recorded as a patch under scripts/apex-patches/.
+# That is how the awsTags note from #1349 was lost when the pin moved to v1.3.0.
+# ---------------------------------------------------------------------------
+def _assert_layout_abort(r, repo, skills, names, named, reason):
+    """A rejected sync-edit layout: refused before the clone, nothing touched.
+
+    The layout checks are purely local, so they run with the other local
+    preconditions — before the network clone, the lock and the staging. The
+    absence of "Cloning" in stdout is what pins that ordering; the rest would
+    also hold if the guard ran late.
+    """
+    assert r.returncode != 0, f"this layout must fail the run:\n{r.stdout}"
+    assert named in r.stderr, f"the run must name {named}:\n{r.stderr}"
+    # The guard has several arms and every message quotes the offending path, so
+    # the path alone cannot tell them apart: another arm firing would keep these
+    # tests green while the arm under test was gone. Pin the reason too.
+    assert reason in r.stderr, (
+        f"expected the {reason!r} arm to fire, got:\n{r.stderr}")
+    assert "Cloning" not in r.stdout, (
+        "the layout guard must refuse before the clone, not after it")
+    for n in names:
+        assert (skills / n / "SKILL.md").read_text() == f"OLD {n}\n", (
+            f"{n} was replaced although the run aborted:\n{r.stderr}")
+    assert not (skills / "APEX_VERSION").exists(), (
+        "APEX_VERSION was written although the run aborted")
+    leftovers = [p.name for p in (repo / ".kiro").iterdir() if p.name != "skills"]
+    assert not leftovers, f"staging or lock left behind: {leftovers}"
+
+
+def test_committed_sync_edits_are_present_in_the_vendored_tree():
+    """Every recorded sync edit must be visible in the vendored files.
+
+    This is the invariant a pin bump breaks: the refresh re-stages upstream's
+    text, and an edit that is not recorded as a patch silently disappears. If
+    this fails after a bump, the patch did not re-apply.
+    """
+    if not os.path.isdir(PATCH_DIR):
+        pytest.skip("no sync edits recorded")
+    vendored = set(apex_version().get("skills", "").split())
+    for pskill in sorted(os.listdir(PATCH_DIR)):
+        pdir = os.path.join(PATCH_DIR, pskill)
+        if not os.path.isdir(pdir):
+            continue
+        assert pskill in vendored, (
+            f"scripts/apex-patches/{pskill} names a skill that is not vendored "
+            f"(APEX_VERSION lists {sorted(vendored)}); the sync would abort")
+        patches = [f for f in sorted(os.listdir(pdir)) if f.endswith(".patch")]
+        assert patches, f"scripts/apex-patches/{pskill} holds no .patch file"
+        for fname in patches:
+            # `git apply -R --check` succeeds exactly when the patch is already
+            # applied. That is the whole invariant, decided by the same program
+            # the sync itself uses, so the two agree by construction — no
+            # line-matching heuristic to be fooled by a line that recurs
+            # elsewhere, by an edit that only appends a clause to an upstream
+            # line, or by a deletion-only edit that adds nothing to look for.
+            r = subprocess.run(
+                ["git", "-C", os.path.join(SKILLS_DIR, pskill),
+                 "apply", "-p1", "-R", "--check", os.path.join(pdir, fname)],
+                capture_output=True, text=True, timeout=60)
+            assert r.returncode == 0, (
+                f"{pskill}/{fname} is recorded but is NOT applied to the "
+                f"vendored tree: a refresh reverted it. Re-run "
+                f"scripts/sync-apex-skills.sh.\n"
+                f"git apply said: {r.stderr.strip()}")
+
+
+def test_sync_edit_is_reapplied_to_the_staged_copy(tmp_path):
+    """A recorded patch lands in the vendored tree on every refresh."""
+    names = _apex_skill_names()
+    victim = names[0]
+    patch = (f"--- a/SKILL.md\n+++ b/SKILL.md\n@@ -1 +1,2 @@\n"
+             f" NEW {victim}\n+PEEKS-local: required by the Backstage template\n")
+    repo, skills, _, env = _make_checkout(
+        tmp_path, patches={victim: {"0001-local.patch": patch}})
+    r = _run(repo, env)
+    assert r.returncode == 0, r.stderr
+    assert (skills / victim / "SKILL.md").read_text() == (
+        f"NEW {victim}\nPEEKS-local: required by the Backstage template\n"), (
+        "the sync edit was not re-applied to the staged copy")
+    for n in names[1:]:
+        assert (skills / n / "SKILL.md").read_text() == f"NEW {n}\n", (
+            f"{n} has no patch and must be pure upstream")
+    assert "applied sync edit" in r.stdout
+
+
+def test_sync_edit_that_no_longer_applies_aborts_with_the_tree_untouched(tmp_path):
+    """Upstream rewording the patched region must be reported, not swallowed.
+
+    The patch is applied to the STAGED copy, so the abort happens before
+    anything in place is replaced: the old skills, and no APEX_VERSION.
+    """
+    names = _apex_skill_names()
+    victim = names[0]
+    stale = ("--- a/SKILL.md\n+++ b/SKILL.md\n@@ -1 +1,2 @@\n"
+             " TEXT UPSTREAM NO LONGER HAS\n+PEEKS-local line\n")
+    repo, skills, _, env = _make_checkout(
+        tmp_path, patches={victim: {"0001-local.patch": stale}})
+    r = _run(repo, env)
+    assert r.returncode != 0, "a patch that no longer applies must fail the run"
+    for n in names:
+        assert (skills / n / "SKILL.md").read_text() == f"OLD {n}\n", (
+            f"{n} was replaced although a sync edit failed:\n{r.stderr}")
+    assert not (skills / "APEX_VERSION").exists(), (
+        "APEX_VERSION was written although a sync edit failed")
+    assert "no longer applies" in r.stderr
+    assert not (repo / ".kiro" / ".apex-sync.lock").exists(), "lock not released"
+    leftovers = [p.name for p in (repo / ".kiro").iterdir() if p.name != "skills"]
+    assert not leftovers, f"staging left behind: {leftovers}"
+
+
+def test_patch_dir_for_an_unvendored_skill_aborts(tmp_path):
+    """A patch directory that names no vendored skill would never be applied.
+
+    Silently skipping it loses the edit the same way; the run names it instead.
+    """
+    repo, skills, names, env = _make_checkout(
+        tmp_path, patches={"eks-retired": {"0001-local.patch": "--- a/x\n+++ b/x\n"}})
+    r = _run(repo, env)
+    _assert_layout_abort(r, repo, skills, names, "eks-retired",
+                         "names a skill that is not in APEX_SKILLS")
+
+
+def test_patch_file_outside_a_skill_dir_aborts(tmp_path):
+    """A patch dropped at the top level of apex-patches/ is never applied.
+
+    The apply loop only looks in <skill>/ subdirectories, so skipping a stray
+    file loses the edit exactly as an unvendored directory would.
+    """
+    repo, skills, names, env = _make_checkout(tmp_path)
+    stray = repo / "scripts" / "apex-patches"
+    stray.mkdir(parents=True, exist_ok=True)
+    (stray / "0099-misplaced.patch").write_text(
+        f"--- a/SKILL.md\n+++ b/SKILL.md\n@@ -1 +1,2 @@\n NEW {names[0]}\n+X\n")
+    r = _run(repo, env)
+    _assert_layout_abort(r, repo, skills, names, "0099-misplaced.patch",
+                         "is not a directory")
+
+
+def test_a_nonpatch_file_inside_a_skill_dir_aborts(tmp_path):
+    """Right directory, wrong suffix: the apply loop globs *.patch only."""
+    names = _apex_skill_names()
+    repo, skills, names, env = _make_checkout(
+        tmp_path, patches={names[0]: {"0001-local.diff": "--- a/x\n+++ b/x\n"}})
+    r = _run(repo, env)
+    _assert_layout_abort(r, repo, skills, names, "0001-local.diff",
+                         "does not end in .patch")
+
+
+def test_a_patch_nested_below_a_skill_dir_aborts(tmp_path):
+    """A patch one level deeper is never reached by the apply loop either."""
+    names = _apex_skill_names()
+    repo, skills, names, env = _make_checkout(tmp_path)
+    nested = repo / "scripts" / "apex-patches" / names[0] / "subdir"
+    nested.mkdir(parents=True)
+    (nested / "0003-deep.patch").write_text("--- a/x\n+++ b/x\n")
+    r = _run(repo, env)
+    _assert_layout_abort(r, repo, skills, names, "subdir",
+                         "is not a regular file")
+
+
+def test_a_hidden_entry_in_apex_patches_aborts(tmp_path):
+    """A dot-prefixed entry must be seen: a shell glob would skip it."""
+    repo, skills, names, env = _make_checkout(tmp_path)
+    pdir = repo / "scripts" / "apex-patches"
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / ".0001-hidden.patch").write_text("--- a/x\n+++ b/x\n")
+    r = _run(repo, env)
+    _assert_layout_abort(r, repo, skills, names, ".0001-hidden.patch",
+                         "is not a directory")
+
+
+def test_a_hidden_patch_inside_a_skill_dir_aborts(tmp_path):
+    """The dangerous one: right directory, right suffix, dot-prefixed name.
+
+    The guard matches the name with `case`, a string match where a leading `*`
+    does match a dot; the apply loop uses a pathname glob, where it does not.
+    Without an explicit arm the guard passes a file the loop can never read —
+    a worse failure than no check at all, because it reports the layout valid.
+    """
+    names = _apex_skill_names()
+    repo, skills, names, env = _make_checkout(
+        tmp_path, patches={names[0]: {".0002-hidden.patch": "--- a/x\n+++ b/x\n"}})
+    r = _run(repo, env)
+    _assert_layout_abort(r, repo, skills, names, ".0002-hidden.patch",
+                         "is dot-prefixed")
+
+

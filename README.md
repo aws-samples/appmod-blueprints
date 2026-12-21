@@ -301,9 +301,68 @@ The script is safe to re-run:
   no refresh is running. Each run stages into a fresh, uniquely named
   directory, and a leftover staging directory that holds the only copy of a
   displaced skill is kept and reported, never deleted.
+- **Re-applies the PEEKS-local edits** — see "APEX sync edits" below.
 - **Does not prune** — dropping a skill from `APEX_SKILLS` leaves its already
   vendored directory on disk. Delete it by hand in the same commit, otherwise
   `APEX_VERSION`'s `skills=` line stops listing a directory that is still there.
+  A patch directory left behind under `scripts/apex-patches/` for that skill
+  *is* caught: the next run aborts and names it.
+
+### APEX sync edits
+
+A vendored file belongs to upstream, so editing one directly is reverted by the
+next refresh — the refresh re-stages upstream's text. That is not hypothetical:
+the `awsTags` note added to `eks-platform-engineering` by #1349 was lost when the
+pin moved to v1.3.0, because nothing recorded it as a local change.
+
+Edits that must survive a refresh live as patches:
+
+```
+scripts/apex-patches/<skill>/NNNN-<slug>.patch
+```
+
+Each patch is applied with `git apply -p1` to the **staged** copy of its skill,
+after the clone and before anything in place is replaced. A patch that no longer
+applies — upstream reworded the region — aborts the run with the vendored tree
+untouched and names the patch, so the conflict is reported at bump time instead
+of the edit disappearing. A patch directory naming a skill that is not in
+`APEX_SKILLS` aborts the run too, since it would otherwise never be applied and
+never be noticed.
+
+Keep the set small. A patch is for a fact that is true of **this** platform and
+wrong upstream. Anything of general value belongs in a pull request to APEX
+instead; each patch header names its upstream issue, and the patch is dropped
+once a pinned tag carries the change.
+
+To add or regenerate one, diff the upstream text against the text PEEKS needs,
+with paths relative to the skill directory. Write the diff to a temp file and
+append it, so an existing patch keeps the prose header above its `---` line
+(`git apply` ignores that header, and it carries the upstream issue). `diff -u`
+exits 1 when the files differ, which is the normal case here — don't run it
+under `set -e`:
+
+```bash
+# a/ = the skill as it comes from the pinned tag, b/ = the text PEEKS needs
+P=scripts/apex-patches/<skill>/0002-<slug>.patch
+diff -u --label a/references/foo.md --label b/references/foo.md \
+  a/references/foo.md b/references/foo.md > /tmp/sync-edit.diff
+[ -s /tmp/sync-edit.diff ] || { echo "no difference — nothing to record"; exit 1; }
+sed '/^--- /,$d' "$P" > /tmp/sync-edit.hdr   # keep the header of an existing patch
+cat /tmp/sync-edit.hdr /tmp/sync-edit.diff > "$P"
+```
+
+For a new patch, write the header by hand instead: why the edit exists, and the
+upstream issue it should be dropped for. Then re-run the sync and commit.
+`test_committed_sync_edits_are_present_in_the_vendored_tree`
+in [`workshop/scripts/tests/test_apex_skills_vendor_consistency.py`](workshop/scripts/tests/test_apex_skills_vendor_consistency.py)
+then fails if a recorded edit is not visible in the vendored tree — the lines it
+adds missing, or the lines it replaces still there.
+
+Only the exact layout `scripts/apex-patches/<skill>/<name>.patch`, with
+`<skill>` in `APEX_SKILLS`, is applied. Every other shape — a file at the top
+level, a wrong suffix, a directory nested deeper, a dot-prefixed entry, or a
+directory naming a skill that is not vendored — aborts the run rather than
+being skipped, because a sync edit that is never applied is never noticed.
 
 To refresh an **already-provisioned** IDE without a full re-provision, re-copy
 the vendored skills into the running IDE's Kiro home:
