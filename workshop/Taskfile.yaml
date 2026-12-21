@@ -3670,6 +3670,19 @@ tasks:
           exit 0
         fi
         BASE_URL="https://{{.GIT_DOMAIN}}/{{.GIT_USERNAME}}"
+        # gitlab:credential-helper is non-fatal by design (it also runs inside the install
+        # path), so a failed seed does not stop it. Ask git whether the helper can really
+        # answer for this host before the remote-rewrite below strips a working credential
+        # from a pre-fix clone: with no answering helper that clone could no longer
+        # authenticate. The reply is only tested, never printed.
+        HELPER_READY=false
+        if printf 'protocol=https\nhost=%s\n\n' "{{.GIT_DOMAIN}}" \
+           | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | grep -q '^password=.'; then
+          HELPER_READY=true
+        else
+          printf '{{.C_ERR}}⚠ git credential helper is not ready — leaving existing clone remotes as they are (non-fatal).{{.C_RESET}}\n'
+          printf '{{.C_INFO}}  Retry: task workshop:gitlab:credential-helper && task workshop:gitlab:clone-repos{{.C_RESET}}\n'
+        fi
         # The credential now comes from the helper, so a missing or wrong one would make
         # git prompt on a stderr this task discards — an invisible hang. Refuse prompts
         # to keep the existing "skip and report" behaviour.
@@ -3706,7 +3719,9 @@ tasks:
             # `@`, `/` or a space.
             CUR_URL=$(git -C "$DEST" config --get remote.origin.url 2>/dev/null || true)
             BARE_URL=$(printf '%s' "$CUR_URL" | sed -E 's#^(https://).*@#\1#')
-            if [ "$CUR_URL" != "$BARE_URL" ]; then
+            if [ "$CUR_URL" != "$BARE_URL" ] && [ "$HELPER_READY" != true ]; then
+              echo "  $REPO: remote not rewritten (credential helper not ready) — retry once it is"
+            elif [ "$CUR_URL" != "$BARE_URL" ]; then
               if [ "$BARE_URL" = "$REPO_URL" ]; then
                 git -C "$DEST" remote set-url origin "$REPO_URL" \
                   && echo "  $REPO: removed the credential from remote.origin.url"

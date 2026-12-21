@@ -160,10 +160,27 @@ def test_migration_rewrites_only_the_workshop_remote(env):
         "next-js": "https://%s:pw@%s/%s/my-next-js.git" % (USER, DOMAIN, USER),
     }
     dests = {r: _clone_with_origin(home, r, u) for r, u in origins.items()}
+    assert _run(_render(_block("gitlab:credential-helper")), env["env"]).returncode == 0
     r = _run(_render(_block("gitlab:clone-repos")), env["env"])
     assert r.returncode == 0, r.stderr
     assert _origin(dests["fleet-config"]) == ws % "fleet-config"
     assert _origin(dests["java"]) == ws % "java"
     for repo in ("rust", "golang", "next-js", "dotnet"):
         assert _origin(dests[repo]) == origins[repo], repo
+    assert SECRET not in r.stdout + r.stderr
+
+
+# --- review r2: no origin rewrite while the helper cannot authenticate -------------
+
+def test_migration_skipped_when_helper_not_ready(env):
+    home = env["home"]
+    old = "https://%s:pw@%s/%s/java.git" % (USER, DOMAIN, USER)
+    dest = _clone_with_origin(home, "java", old)
+    # The helper task never ran (or its seed failed): no store answers for this host.
+    r = _run(_render(_block("gitlab:clone-repos")), env["env"])
+    assert r.returncode == 0, r.stderr
+    assert _origin(dest) == old
+    assert "credential helper is not ready" in r.stdout
+    assert "Retry: task workshop:gitlab:credential-helper" in r.stdout
+    assert "remote not rewritten" in r.stdout
     assert SECRET not in r.stdout + r.stderr
