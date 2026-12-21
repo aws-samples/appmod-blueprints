@@ -1,6 +1,6 @@
 # How does appmod-blueprints build and run its platform? {#appmod-architecture}
 
-One command, `task install`, builds a **hub EKS cluster**. The hub then reconciles this repository's `gitops/` tree with Argo CD and creates its **spoke clusters** through kro and ACK.
+One command, `task install`, builds a **hub EKS cluster**. The hub then reconciles this repository's `gitops/` tree with Argo CD and can then create **spoke clusters** through kro and ACK, once they are declared in Git.
 
 - A temporary kind cluster runs ACK and kro, which create the hub EKS cluster, its VPC and its IAM roles.
 - Argo CD, kro and ACK then run on the hub as EKS managed capabilities, so the kind cluster can be removed.
@@ -25,8 +25,8 @@ One command, `task install`, builds a **hub EKS cluster**. The hub then reconcil
 @steps id=runtime-steps
 | s-run-operator | Operator: task install | `task install` reads `clusterProvider` from `config.local.yaml` (default `kind-kro-ack`) and runs that provider's install. | runtime-map-d | operator |
 | s-run-kind | kind bootstrap (temporary) | A local cluster runs the ACK controllers (IAM, EKS, EC2, Secrets Manager) and kro, with the VPC and EKS ResourceGraphDefinitions that create the hub. | runtime-map-d | kind |
-| s-run-hub | Hub EKS: Argo CD, kro, ACK, ESO | The EksCluster graph adds ACK and kro as EKS managed capabilities, plus Argo CD when `argocdCapability.enabled` is true; otherwise Argo CD is installed with Helm. External Secrets Operator is installed with Helm. | runtime-map-d | hub |
-| s-run-spokedev | Spoke EKS: dev | The hub provisions spokes from the same kro graphs, driven by the `clusters-kro` ApplicationSet and the `kro-clusters` chart. | runtime-map-d | spokedev |
+| s-run-hub | Hub EKS: Argo CD, kro, ACK, ESO | The EksCluster graph adds Argo CD, kro and ACK as EKS managed capabilities; this provider always enables the Argo CD capability. External Secrets Operator is installed with Helm. | runtime-map-d | hub |
+| s-run-spokedev | Spoke EKS: dev | No spoke exists after `task install`. Once you declare one under `gitops/fleet/spoke-values/tenants/<tenant>/kro-clusters/` (see `gitops/fleet/README.md`), the `clusters-kro` ApplicationSet and the `kro-clusters` chart create it from the same kro graphs. | runtime-map-d | spokedev |
 | s-run-apps | Platform addons | Keycloak, Backstage, Kargo, Argo Workflows, Grafana and others, chosen per environment and cluster. | runtime-map-d | apps |
 
 ## How does the install chain run? {#install-chain}
@@ -36,8 +36,8 @@ One command, `task install`, builds a **hub EKS cluster**. The hub then reconcil
 @steps id=install-steps
 | s-ins-kind | kind | The provider installs ACK and kro on kind and applies `rg-vpc`, `rg-eks` and `rg-eks-vpc`, then a hub claim (`EksCluster` or `EksclusterWithVpc`). | install-chain-d | kind |
 | s-ins-hub | Hub EKS | Once the cluster is ACTIVE, `hub:seed` installs External Secrets Operator, writes a seed Argo CD cluster secret labelled `fleet_member: control-plane` and applies `root-appset.yaml`. | install-chain-d | hub |
-| s-ins-git | Git repo | The `bootstrap` ApplicationSet syncs `gitops/bootstrap` to the hub, which takes over its own addons and spokes. | install-chain-d | git |
-| s-ins-handover | kind | The hub no longer depends on kind; `task destroy-kind` deletes it and leaves the hub running. | install-chain-d | kind |
+| s-ins-git | Git repo | The `bootstrap` ApplicationSet syncs `gitops/bootstrap` to the hub, which takes over its own addons and any declared spokes. | install-chain-d | git |
+| s-ins-handover | kind | The hub keeps running without kind, and `task destroy-kind` deletes it. Its own VPC, EKS and IAM resources are then no longer reconciled; see `hub:pivot`. | install-chain-d | kind |
 
 ## How does GitOps decide what lands on each cluster? {#gitops-fanout}
 
@@ -45,7 +45,7 @@ One command, `task install`, builds a **hub EKS cluster**. The hub then reconcil
 
 @steps id=gitops-steps
 | s-git-registry | Addon registry | `gitops/addons/registry/*.yaml` lists addons by domain: core, gitops, observability, platform, security, ml. `_defaults.yaml` holds shared settings. | gitops-fanout-d | registry |
-| s-git-overlay | Environment overlay | `gitops/overlays/environments/{control-plane,dev,prod}/enabled-addons.yaml` switches each addon on or off; tenant and cluster overlays refine it. | gitops-fanout-d | overlay |
+| s-git-overlay | Environment overlay | `gitops/overlays/environments/{control-plane,dev,prod}/enabled-addons.yaml` switches each addon on or off. Values apply in order: tenant, then environment `enabled-addons.yaml`, then a per-cluster `addon-overrides.yaml`; the last one wins. | gitops-fanout-d | overlay |
 | s-git-fleet | fleet-secret chart | `platform-charts/fleet-secret` renders each member's Argo CD cluster secret with an `enable_<addon>` label per enabled addon. | gitops-fanout-d | fleet |
 | s-git-appset | ApplicationSets | `bootstrap/addons.yaml` renders the appset chart over the registry: one ApplicationSet per addon, each selecting clusters by its label. | gitops-fanout-d | appset |
 
@@ -72,4 +72,4 @@ The agent platform lives in the [Open Agentic Platform](https://github.com/awsla
 | `platform-charts/fleet-secret/` | Cluster secret labels and annotations |
 
 @callout level=warning title="Simplified"
-This page follows the default `kind-kro-ack` provider. The `kind-crossplane`, `terraform` and `byoc` providers reach the same GitOps handover by other routes. Identity, ingress and observability wiring are not drawn.
+This page follows the default `kind-kro-ack` provider. The `kind-crossplane`, `terraform` and `byoc` providers reach the same GitOps handover by other routes. Identity bootstrap (`hub:create-mgmt-roles`, Keycloak), ingress and observability wiring are not drawn.

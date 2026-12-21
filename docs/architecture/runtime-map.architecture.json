@@ -76,14 +76,16 @@
       "label": "Spoke EKS: dev",
       "type": "backend",
       "row": 0,
-      "col": 3
+      "col": 3,
+      "sublabel": "when declared"
     },
     {
       "id": "spokeprod",
       "label": "Spoke EKS: prod",
       "type": "backend",
       "row": 1,
-      "col": 3
+      "col": 3,
+      "sublabel": "when declared"
     },
     {
       "id": "apps",
@@ -133,15 +135,15 @@
       "id": "hub-to-spokedev-1",
       "from": "hub",
       "to": "spokedev",
-      "label": "kro + ACK",
-      "variant": "emphasis"
+      "label": "kro + ACK, when declared",
+      "variant": "dashed"
     },
     {
       "id": "hub-to-spokeprod-1",
       "from": "hub",
       "to": "spokeprod",
-      "label": "kro + ACK",
-      "variant": "emphasis"
+      "label": "kro + ACK, when declared",
+      "variant": "dashed"
     },
     {
       "id": "hub-to-apps-1",

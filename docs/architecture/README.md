@@ -21,12 +21,29 @@ The page follows the default `kind-kro-ack` cluster provider and is simplified: 
 
 ## Regenerate
 
-The page is generated with [Archify](https://github.com/tt-a1i/archify) (3.3.5 or later, Node.js 18+). After you change the source, from this directory:
+The page is generated with [Archify](https://github.com/tt-a1i/archify) 3.3.5 and Node.js 18 or later. Other Archify versions also work, but the output then differs from the committed file, because the page records the tool version.
+
+Get Archify 3.3.5. The tool lives in the `archify/` folder of its repository and needs no `npm install`:
 
 ```bash
-node <archify-skill-dir>/bin/archify.mjs finalize explainer architecture.archify.md index.html --quality showcase --json
+git clone --depth 1 --branch v3.3.5 https://github.com/tt-a1i/archify /tmp/archify
+```
+
+After you change the source, run from this directory:
+
+```bash
+node /tmp/archify/archify/bin/archify.mjs finalize explainer architecture.archify.md index.html --quality showcase --json
 ```
 
 `finalize` validates the source, writes `index.html` and checks it. It also writes `index.delivery.json` and `index.finalize*.json` receipts next to it; they contain local paths and are ignored by `.gitignore`.
 
 Update the source when any of these change: `Taskfile.yaml`, `cluster-providers/kind-kro-ack/`, the kro graphs in `gitops/addons/charts/kro/resource-groups/`, `gitops/bootstrap/`, `gitops/addons/registry/`, `gitops/overlays/` or `platform-charts/fleet-secret/`.
+
+## Third-party content
+
+`index.html` is a generated, self-contained file. Besides this repository's content, it embeds:
+
+- the [Archify](https://github.com/tt-a1i/archify) viewer runtime, licensed under the Apache License 2.0;
+- the [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) font, licensed under the SIL Open Font License 1.1.
+
+Their full license and notice texts are embedded in the page (`archify-software-notices`). The page footer links to Archify as attribution.

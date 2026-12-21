@@ -82,9 +82,9 @@
       "id": "hub-to-aws-1",
       "from": "hub",
       "to": "aws",
-      "label": "kro + ACK create spoke clusters",
+      "label": "kro + ACK create declared spokes",
       "y": 448,
-      "variant": "emphasis"
+      "variant": "dashed"
     },
     {
       "id": "op-to-kind-2",
