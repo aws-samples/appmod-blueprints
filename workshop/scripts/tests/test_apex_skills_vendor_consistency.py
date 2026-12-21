@@ -111,59 +111,36 @@ def test_swap_loop_uses_renames_not_recursive_delete():
         "the swap loop should displace the original and rename the new one in")
 
 
-def test_staging_sweep_skips_live_and_foreign_invocations():
-    """The start-of-run sweep must not delete another invocation's staging dir.
+def test_lock_and_staging_guards_are_in_place():
+    """Text guard for the two recovery rules, over code lines only.
 
-    A staging dir whose PID is alive belongs to an invocation sitting between
-    its two renames; removing it destroys both the displaced original and its
-    staged replacement, so that run's skill goes missing outright.
+    - The script never removes an existing lock itself: two runs that both saw
+      the same dead PID could otherwise each remove it, the second removal
+      deleting the lock the first had just taken. The only `rm` of the lock is
+      the release in the EXIT trap, gated on LOCK_HELD.
+    - The staging dir is a fresh mktemp dir, not a PID-derived name, so a
+      recycled PID cannot point a run at (and clear) a crashed run's leftover.
+    - The sweep runs only once the lock is held, and skips other users' dirs.
 
-    Scope, stated plainly: this is a TEXT guard over the sweep's code lines, not
-    a behavioural test. It catches the guard being deleted or weakened back to
-    an unconditional delete, and it pins the two primitives that make the guard
-    correct. It does NOT prove the sweep behaves correctly at runtime — that was
-    verified by hand with a live foreign-owned staging dir and a dead-PID one.
-    A behavioural test would have to clone the pinned tag, so it is deliberately
-    not attempted here.
+    The behavioural tests below reproduce both data losses; this catches the
+    guards being edited away in a way those fixtures might not exercise.
     """
     script = open(SYNC_SCRIPT, encoding="utf-8").read()
-    # Start at the STAGE assignment so the slice also covers the unconditional
-    # `rm -rf "$STAGE"` and the loop's own -e / $STAGE guards, all load-bearing.
-    sweep = script[script.index('STAGE="$(dirname'):
-                   script.index('mkdir -p "$STAGE"')]
-    # The comments explain these primitives; assert on the CODE only, otherwise
-    # the test passes on its own prose while the guard is gone.
-    code = "\n".join(l for l in sweep.splitlines()
+    code = "\n".join(l for l in script.splitlines()
                      if l.strip() and not l.lstrip().startswith("#"))
-    assert "ps -p" in code, (
-        "the staging sweep has no ownership-independent liveness check, so it "
-        "can delete a running invocation's staging directory. kill -0 is NOT a "
-        "substitute: it returns EPERM for a live process owned by another user, "
-        "which is indistinguishable from 'no such process'")
-    assert "-O " in code, (
-        "the staging sweep does not check directory ownership, so it can delete "
-        "another user's staging directory")
-    assert 'rm -rf "$STAGE"' in code, (
-        "the script no longer clears its own staging path before mkdir; a "
-        "recycled-PID leftover would then make cp -R nest inside it")
-    assert '[ "$stale" = "$STAGE" ]' in code, (
-        "the sweep no longer skips our own staging path explicitly")
-
-
-def test_ps_is_a_checked_precondition():
-    """An unusable `ps` must abort, not silently weaken the sweep.
-
-    `! ps -p <pid>` succeeds when ps itself is broken, which would make the
-    sweep delete a live invocation's staging directory — failing open on the
-    one check that prevents skill loss.
-    """
-    script = open(SYNC_SCRIPT, encoding="utf-8").read()
-    pre = script[script.index("# Preconditions"):script.index("# Collision guard")]
-    code = "\n".join(l for l in pre.splitlines()
-                     if l.strip() and not l.lstrip().startswith("#"))
-    assert "command -v ps" in code, "ps is not checked as a precondition"
-    assert "ps -p $$" in code, (
-        "the presence of ps is checked but not that `ps -p` actually works")
+    assert code.count('rm -rf "$LOCK"') == 1, (
+        "the lock is removed somewhere other than the EXIT trap's release")
+    release = code[code.index('if [ "${LOCK_HELD:-0}" -eq 1 ]'):]
+    assert release.index('rm -rf "$LOCK"') < release.index("fi"), (
+        "the lock release is no longer gated on this run holding the lock")
+    assert 'STAGE="$(mktemp -d ' in code, "the staging dir is not a fresh mktemp dir"
+    assert ".apex-staging-$$" not in code, "the staging dir name is PID-derived again"
+    lock_taken = code.index('if mkdir "$LOCK"')
+    sweep = code.index('for stale in ')
+    assert lock_taken < sweep < code.index('STAGE="$(mktemp'), (
+        "the sweep must run after the lock is taken and before STAGE is made")
+    assert '[ ! -O "$stale" ]' in code, (
+        "the sweep does not skip directories owned by another user")
 
 
 def test_apex_ref_matches_recorded_pin():
@@ -419,8 +396,13 @@ def test_second_refresh_refuses_while_the_lock_is_held(tmp_path):
     assert lock.is_dir(), "the refusing run removed a lock it did not own"
 
 
-def test_stale_lock_from_a_dead_run_is_reclaimed(tmp_path):
-    """A lock whose recorded PID is gone must not block refreshes forever."""
+def test_stale_lock_is_left_to_manual_recovery(tmp_path):
+    """A lock whose recorded PID is gone is reported, not removed.
+
+    Removing it is a manual step (see the concurrent-recovery test below for
+    why). The refusal must name the lock so the operator knows what to remove,
+    and once it is removed the next run succeeds.
+    """
     repo, skills, names, env = _make_checkout(tmp_path)
     lock = repo / ".kiro" / ".apex-sync.lock"
     lock.mkdir()
@@ -428,9 +410,16 @@ def test_stale_lock_from_a_dead_run_is_reclaimed(tmp_path):
     dead.wait()
     (lock / "pid").write_text(f"{dead.pid}\n")
     r = _run(repo, env)
+    assert r.returncode != 0, "a stale lock was removed automatically"
+    assert str(lock) in r.stderr and "by hand" in r.stderr, r.stderr
+    assert str(dead.pid) in r.stderr, "the refusal does not name the recorded PID"
+    assert lock.is_dir()
+    assert (skills / names[0] / "SKILL.md").read_text() == f"OLD {names[0]}\n"
+    shutil.rmtree(lock)
+    r = _run(repo, env)
     assert r.returncode == 0, r.stderr
     assert (skills / names[0] / "SKILL.md").read_text() == f"NEW {names[0]}\n"
-    assert not lock.exists(), "reclaimed lock was not released"
+    assert not lock.exists(), "lock not released"
 
 
 def test_sweep_keeps_a_stale_stage_holding_the_only_copy(tmp_path):
@@ -446,3 +435,89 @@ def test_sweep_keeps_a_stale_stage_holding_the_only_copy(tmp_path):
     _run(repo, env)
     assert (stale / f".replaced-{victim}" / "SKILL.md").read_text() == "ONLY COPY\n", (
         "the sweep deleted the only remaining copy of a displaced skill")
+
+
+def test_concurrent_stale_lock_recovery_keeps_the_new_holders_lock(tmp_path):
+    """A refresh must never remove a lock that another refresh now holds.
+
+    Race reproduced deterministically: run A finds a lock left by a dead PID.
+    Between A's liveness check and A's removal, run B reclaims that lock and
+    takes it. The fake `ps` below plays run B at the exact moment A asks whether
+    the dead PID is alive. If A then removes the lock, it removes B's lock, and
+    both runs swap the same skills at once.
+    """
+    repo, skills, names, env = _make_checkout(tmp_path)
+    lock = repo / ".kiro" / ".apex-sync.lock"
+    lock.mkdir()
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    (lock / "pid").write_text(f"{dead.pid}\n")
+    new_holder = subprocess.Popen(["sleep", "60"])
+    real_ps = shutil.which("ps")
+    ps = tmp_path / "bin" / "ps"
+    ps.write_text(
+        "#!/usr/bin/env bash\n"
+        f'if [ "$1" = -p ] && [ "$2" = "{dead.pid}" ]; then'
+        f' rm -rf "{lock}"; mkdir "{lock}";'
+        f' echo {new_holder.pid} > "{lock}/pid"; exit 1; fi\n'
+        f'exec "{real_ps}" "$@"\n')
+    ps.chmod(0o755)
+    try:
+        r = _run(repo, env)
+    finally:
+        new_holder.kill()
+        new_holder.wait()
+    assert r.returncode != 0, (
+        "the run went ahead while another refresh held the lock:\n" + r.stdout)
+    assert lock.is_dir(), "the run removed a lock it did not hold"
+    assert (lock / "pid").read_text().strip() in {str(dead.pid), str(new_holder.pid)}
+    for n in names:
+        assert (skills / n / "SKILL.md").read_text() == f"OLD {n}\n"
+
+
+def test_recycled_pid_leftover_stage_holding_the_only_copy_survives(tmp_path):
+    """A crashed run's staging dir must survive even when its name is reused.
+
+    The leftover sits at exactly the path a PID-named staging dir would give
+    the new run (its PID recycled), and it holds the only copy of a displaced
+    skill. The fake `git clone` creates it from inside the run, so the name
+    matches the run's real PID.
+    """
+    repo, skills, names, env = _make_checkout(tmp_path)
+    victim = names[0]
+    shutil.rmtree(skills / victim)
+    kiro = repo / ".kiro"
+    git = tmp_path / "bin" / "git"
+    body = git.read_text().split("\n", 1)[1]
+    # Walk up to the outermost bash running the sync script: a command
+    # substitution forks a subshell that carries the same command line.
+    git.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = clone ]; then p=$PPID;'
+        ' while q=$(ps -o ppid= -p "$p" | tr -d " ");'
+        ' case "$(ps -o args= -p "$q")" in *sync-apex-skills.sh*) true;; *) false;; esac;'
+        ' do p=$q; done;'
+        f' d="{kiro}/.apex-staging-$p/.replaced-{victim}"; mkdir -p "$d";'
+        ' echo "ONLY COPY" > "$d/SKILL.md"; echo "$p" > '
+        f'"{tmp_path}/runpid"; fi\n' + body)
+    r = _run(repo, env)
+    runpid = (tmp_path / "runpid").read_text().strip()
+    kept = kiro / f".apex-staging-{runpid}" / f".replaced-{victim}" / "SKILL.md"
+    assert kept.is_file() and kept.read_text() == "ONLY COPY\n", (
+        "the only copy of a displaced skill was deleted because its staging "
+        f"dir's name was reused:\n{r.stderr}")
+    assert "only copy" in r.stderr
+
+
+def test_sweep_removes_a_stale_stage_with_no_orphan(tmp_path):
+    """Control for the sweep: a crashed run's leftover whose originals all
+    have a live copy again is removed, whatever its suffix."""
+    repo, skills, names, env = _make_checkout(tmp_path)
+    kiro = repo / ".kiro"
+    stale = kiro / ".apex-staging-AbC123"
+    (stale / f".replaced-{names[0]}").mkdir(parents=True)
+    r = _run(repo, env)
+    assert r.returncode == 0, r.stderr
+    assert not stale.exists(), "the sweep left a removable leftover behind"
+    leftovers = [p.name for p in kiro.iterdir() if p.name != "skills"]
+    assert not leftovers, f"staging or lock left behind: {leftovers}"

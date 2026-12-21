@@ -27,6 +27,8 @@
 #     no failure can leave a half-removed skill directory behind.
 #   - One refresh at a time per checkout (a mkdir lock beside .kiro/skills),
 #     and a displaced original is moved back if its replacement rename fails.
+#     A lock left by a crashed run is never removed automatically: the script
+#     refuses and names the lock, and removing it is a manual recovery step.
 #   - No hardcoded account IDs, regions, or other environment-specific values.
 #
 # NOT guaranteed: removing a skill from APEX_SKILLS does not prune its already
@@ -73,11 +75,6 @@ err() { printf '\033[0;31m✗ %s\033[0m\n' "$*" >&2; }
 # Preconditions.
 # ---------------------------------------------------------------------------
 command -v git >/dev/null 2>&1 || { err "git is required but not found in PATH"; exit 1; }
-# ps backs the staging sweep's liveness check. If it were missing or unusable,
-# `! ps -p <pid>` would succeed for a LIVE process and the sweep would delete a
-# concurrent invocation's staging directory, so fail loudly rather than degrade.
-command -v ps >/dev/null 2>&1 || { err "ps is required but not found in PATH"; exit 1; }
-ps -p $$ >/dev/null 2>&1 || { err "ps -p does not work here; refusing to run, as the staging sweep depends on it"; exit 1; }
 [ -d "$SKILLS_DIR" ] || { err "skills dir not found: $SKILLS_DIR — run this from the PEEKS repo"; exit 1; }
 
 # Collision guard: an APEX skill must never share a name with a PEEKS skill.
@@ -193,77 +190,51 @@ done
 # a second run can put a skill back into SKILLS_DIR between this run's two
 # renames, and `mv "$STAGE/$s" "$SKILLS_DIR/$s"` then moves the staged skill
 # INSIDE that directory instead of replacing it. `mkdir` is atomic, and works on
-# Linux and macOS where flock(1) may be missing. A lock left by a crashed run is
-# reclaimed only when it is ours and its recorded PID is gone; an empty or
-# unreadable PID (a peer between mkdir and the PID write) counts as held.
+# Linux and macOS where flock(1) may be missing.
+#
+# A lock that exists is never removed here, even when its recorded PID is gone.
+# Checking the PID and removing the lock are two steps, so two runs that both
+# found the same dead PID could each remove the lock, and the second removal
+# would delete the lock the first one had just taken. Removing a lock left by a
+# crashed run is therefore a manual recovery step: the refusal below names the
+# lock and the PID it records.
 LOCK="$(dirname "${SKILLS_DIR:?}")/.apex-sync.lock"
 LOCK_HELD=0
-acquire_lock() {
-  if mkdir "$LOCK" 2>/dev/null; then
-    LOCK_HELD=1
-    printf '%s\n' "$$" > "$LOCK/pid"
-    return 0
-  fi
-  return 1
-}
-if ! acquire_lock; then
+if mkdir "$LOCK" 2>/dev/null; then
+  LOCK_HELD=1
+  printf '%s\n' "$$" > "$LOCK/pid"
+else
   holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
-  case "$holder" in
-    ''|*[!0-9]*) holder_dead=0 ;;
-    *) if ps -p "$holder" >/dev/null 2>&1; then holder_dead=0; else holder_dead=1; fi ;;
-  esac
-  if [ "$holder_dead" -eq 1 ] && [ -O "$LOCK" ]; then
-    rm -rf "$LOCK" 2>/dev/null || true
-    acquire_lock || { err "another refresh took the lock at $LOCK — retry once it finishes"; exit 1; }
-  else
-    err "another refresh of this checkout is running (lock $LOCK, pid ${holder:-unknown}) — retry once it finishes, or remove $LOCK by hand if no refresh is running"
-    exit 1
-  fi
+  err "another refresh of this checkout holds the lock $LOCK (pid ${holder:-unknown}) — retry once it finishes. If no refresh is running (a crashed run), remove $LOCK by hand, then retry"
+  exit 1
 fi
 
-STAGE="$(dirname "${SKILLS_DIR:?}")/.apex-staging-$$"
-
-# Our OWN staging path carries a live PID — ours — so no concurrent run can own
-# it. Anything sitting there is from a crashed run whose PID has since been
-# recycled to us, and it must go: `cp -R src dst` with an existing dst nests the
-# copy inside it instead of replacing it. SKILLS_DIR is assigned from the repo
-# root above and $$ is always digits, so this path is always
-# <repo>/.kiro/.apex-staging-<digits> — never /, .kiro or .kiro/skills.
-rm -rf "$STAGE" 2>/dev/null || true
-
-# Sweep OLDER leftovers, but only ones provably ours and provably abandoned.
+# Sweep leftovers of crashed runs. The lock is held, so no other refresh of
+# this checkout is running and none of these directories is in use. Never
+# touched: a symlink, a directory owned by another user, and a directory that
+# holds a displaced original whose live path is empty. That last one is the
+# only copy of a skill (a run that crashed between its two renames, or whose
+# restore failed), so it is kept and reported.
 for stale in "$(dirname "$SKILLS_DIR")"/.apex-staging-*; do
   # The glob is literal when nothing matches, hence the -e test.
-  if [ ! -e "$stale" ]; then continue; fi
-  if [ "$stale" = "$STAGE" ]; then continue; fi
-  stale_pid="${stale##*/.apex-staging-}"
-  # A non-numeric suffix is not something this script created: leave it alone.
-  case "$stale_pid" in
-    ''|*[!0-9]*) continue ;;
-  esac
-  # Two independent conditions, because deleting a LIVE invocation's staging dir
-  # destroys both its displaced original and its staged replacement, leaving
-  # that run's skill missing outright:
-  #   -O     never touch a directory belonging to another user.
-  #   ps -p  existence regardless of owner. NOT kill -0, which returns EPERM for
-  #          a live process we do not own -- indistinguishable from "no such
-  #          process", so it reports a live foreign peer as gone.
-  if [ -O "$stale" ] && ! ps -p "$stale_pid" >/dev/null 2>&1; then
-    # A staging dir kept by cleanup because a restore failed holds the ONLY
-    # copy of a displaced original. Leave it, and say where it is.
-    orphan=""
-    for orig in "$stale"/.replaced-*; do
-      [ -e "$orig" ] || continue
-      if [ ! -e "$SKILLS_DIR/${orig##*/.replaced-}" ]; then orphan="$orig"; break; fi
-    done
-    if [ -n "$orphan" ]; then
-      err "keeping $stale: it holds the only copy of a skill ($orphan) — restore it by hand"
-      continue
-    fi
-    rm -rf "$stale" 2>/dev/null || true
+  if [ ! -e "$stale" ] || [ -L "$stale" ] || [ ! -O "$stale" ]; then continue; fi
+  orphan=""
+  for orig in "$stale"/.replaced-*; do
+    [ -e "$orig" ] || continue
+    if [ ! -e "$SKILLS_DIR/${orig##*/.replaced-}" ]; then orphan="$orig"; break; fi
+  done
+  if [ -n "$orphan" ]; then
+    err "keeping $stale: it holds the only copy of a skill ($orphan) — restore it by hand"
+    continue
   fi
+  rm -rf "$stale" 2>/dev/null || true
 done
-mkdir -p "$STAGE"
+
+# A fresh, uniquely named staging directory. Its name does not come from the
+# PID, so a recycled PID can never point this run at a crashed run's leftover
+# (which may hold the only copy of a skill), and `cp -R` below always copies
+# into an empty directory.
+STAGE="$(mktemp -d "$(dirname "${SKILLS_DIR:?}")/.apex-staging-XXXXXX")"
 
 for s in "${APEX_SKILLS[@]}"; do
   cp -R "$SRC/$s" "$STAGE/$s"

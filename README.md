@@ -295,8 +295,12 @@ The script is safe to re-run:
   and its path is printed, so no skill is lost. A failure part-way through the
   six swaps can still leave mixed pins; re-running the script converges.
 - **One refresh at a time** — a lock directory (`.kiro/.apex-sync.lock`) is held
-  for the whole run. A second refresh of the same checkout refuses; a lock left
-  by a crashed run is reclaimed once its PID is gone.
+  for the whole run. A second refresh of the same checkout refuses. A lock left
+  by a crashed run (SIGKILL, power loss) is never removed automatically: the
+  refusal names the lock and its recorded PID, and you remove it by hand once
+  no refresh is running. Each run stages into a fresh, uniquely named
+  directory, and a leftover staging directory that holds the only copy of a
+  displaced skill is kept and reported, never deleted.
 - **Does not prune** — dropping a skill from `APEX_SKILLS` leaves its already
   vendored directory on disk. Delete it by hand in the same commit, otherwise
   `APEX_VERSION`'s `skills=` line stops listing a directory that is still there.
