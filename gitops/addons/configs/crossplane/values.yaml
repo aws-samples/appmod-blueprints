@@ -13,6 +13,10 @@ replicas: 2
 #     512Mi limit and 100m cpu limit are unchanged: it generates roles for the provider
 #     CRDs at install (inferred), which was not measured. cpu request 50m is inferred (p95 2m).
 # None of this covers the install-time peak: the window is a hub at rest.
+# This file is the spoke spec (spoke leader recommendation 550Mi). On the hub the registry
+# (addons/registry/platform.yaml, crossplane valuesObject) raises the crossplane memory to
+# request 1100Mi / limit 1800Mi: a later fresh kro-ack hub ran its leader at 656Mi at rest and
+# 712Mi at install (2026-12, two hubs, 22 h), above the 640Mi here.
 #
 # Pod resources. The crossplane chart reads `resourcesCrossplane` and
 # `resourcesRBACManager` (top-level keys); a `resources:` key here, or one under

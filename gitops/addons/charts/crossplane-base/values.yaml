@@ -22,15 +22,20 @@ providerConfig:
   enabled: true
   name: default
 
-# Where a provider or function runs is decided by two things: a `version` (empty = off), and
-# the optional flags below, which switch one off without losing its version.
+# Where a provider or function runs is decided by a `version` (empty = off) and, only when
+# minimalFootprint is true, by the optional flags below, which switch one off without losing
+# its version.
 #   enabled: false        off on every cluster (absent = on).
 #   spokeEnabled: <bool>  overrides `enabled` on spoke clusters only (absent = follows `enabled`).
 # clusterRole is "hub" unless the registry sets it from the cluster secret (fleet_member label).
 # Switching a flag back to true renders exactly what a missing flag renders: that is the
-# one-line way to bring a provider back. The chart default is everything on, so a direct
-# render (kind-crossplane) is unchanged; the fleet defaults are set in
-# addons/registry/platform.yaml (crossplane-base).
+# one-line way to bring a provider back.
+# minimalFootprint: false (the default) ignores the flags, so every provider and function with
+# a version renders. The registry (addons/registry/platform.yaml, crossplane-base) sets it to
+# true only on clusters labelled provider=kro-ack, where kro and ACK own the platform
+# abstractions; a direct render (kind-crossplane bootstrap) and every other provider keep the
+# full set that their Crossplane compositions depend on.
+minimalFootprint: false
 clusterRole: hub
 
 # All functions disabled by default. Set version to enable.
