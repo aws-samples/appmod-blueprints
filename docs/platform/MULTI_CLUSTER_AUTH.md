@@ -674,6 +674,6 @@ Z") for consumers that need it.
 - [RFC 8693 — OAuth 2.0 Token Exchange](https://www.rfc-editor.org/rfc/rfc8693)
 - [RFC 9728 — OAuth 2.0 Protected Resource Metadata](https://www.rfc-editor.org/rfc/rfc9728)
 - [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html)
-- [Keycloak Token Exchange](https://www.keycloak.org/docs/latest/securing_apps/#_token-exchange)
+- [Keycloak Token Exchange](https://www.keycloak.org/securing-apps/overview)
 - [GitOps Bridge Architecture](./gitops-bridge-architecture.md)
 - [Modular Architecture / UPGRADE-APPROACH](../UPGRADE-APPROACH.md)
