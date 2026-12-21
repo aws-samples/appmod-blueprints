@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "From task install to a self-managing hub",
+    "output": "install-chain.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "participants": [
+    {
+      "id": "op",
+      "label": "Operator",
+      "type": "frontend"
+    },
+    {
+      "id": "kind",
+      "label": "kind",
+      "type": "backend"
+    },
+    {
+      "id": "aws",
+      "label": "AWS (EKS, IAM, EC2)",
+      "type": "cloud"
+    },
+    {
+      "id": "hub",
+      "label": "Hub EKS",
+      "type": "backend"
+    },
+    {
+      "id": "git",
+      "label": "Git repo",
+      "type": "external"
+    }
+  ],
+  "messages": [
+    {
+      "id": "op-to-kind-1",
+      "from": "op",
+      "to": "kind",
+      "label": "create kind, install ACK + kro, apply graphs",
+      "y": 160
+    },
+    {
+      "id": "kind-to-aws-1",
+      "from": "kind",
+      "to": "aws",
+      "label": "create VPC, EKS and IAM resources",
+      "y": 208
+    },
+    {
+      "id": "aws-to-hub-1",
+      "from": "aws",
+      "to": "hub",
+      "label": "cluster ACTIVE",
+      "y": 256,
+      "variant": "return"
+    },
+    {
+      "id": "op-to-aws-1",
+      "from": "op",
+      "to": "aws",
+      "label": "seed cluster config in Secrets Manager",
+      "y": 304
+    },
+    {
+      "id": "op-to-hub-1",
+      "from": "op",
+      "to": "hub",
+      "label": "install ESO, seed cluster secret, apply root-appset",
+      "y": 352
+    },
+    {
+      "id": "git-to-hub-1",
+      "from": "git",
+      "to": "hub",
+      "label": "Argo CD syncs the bootstrap tree",
+      "y": 400
+    },
+    {
+      "id": "hub-to-aws-1",
+      "from": "hub",
+      "to": "aws",
+      "label": "kro + ACK create spoke clusters",
+      "y": 448,
+      "variant": "emphasis"
+    },
+    {
+      "id": "op-to-kind-2",
+      "from": "op",
+      "to": "kind",
+      "label": "task destroy-kind (optional)",
+      "y": 496,
+      "variant": "dashed"
+    }
+  ],
+  "segments": [
+    {
+      "from": 138,
+      "to": 272,
+      "label": "Provision the hub"
+    },
+    {
+      "from": 282,
+      "to": 368,
+      "label": "Seed the hub"
+    },
+    {
+      "from": 378,
+      "to": 512,
+      "label": "Hand over to GitOps"
+    }
+  ]
+}
