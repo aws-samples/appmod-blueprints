@@ -13,6 +13,14 @@ spec:
   clusterName: <cluster_name>
   accountId: "${AWS_ACCOUNT_ID}"
   resourcePrefix: "${RESOURCE_PREFIX}"
+  # AWS tags stamped on the DynamoDB table this app creates (SpringClean
+  # auto-delete=no, cost, compliance), via the AppmodService RGD awsTags field.
+  # Valid flow-mapping default so the participant's own 30_CD render — which does
+  # not substitute it — still tags the table; the install prewarm overrides it
+  # from the live platform_tags (workshop/Taskfile.yaml: prewarm-pathA-rust-kro).
+  # No prefix/account/region here: auto-delete=no is the platform SpringClean
+  # convention, the same value config.yaml ships as the platformTags default.
+  awsTags: {"auto-delete": "no"}
   env:
     - name: TABLE_NAME
       value: ${RESOURCE_PREFIX}-rust-app-table-<environment>

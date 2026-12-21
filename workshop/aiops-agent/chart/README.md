@@ -154,7 +154,7 @@ the discovery calls.
 >   prompt tells the agent so.
 
 The PreSync Job that waits for the `incident-bridge-eks` selector before each spoke
-AccessEntry uses a version-pinned kubectl image from Amazon ECR Public by default (see
+AccessEntry uses a digest-pinned kubectl image from Amazon ECR Public by default (see
 `access-chart/values.yaml`). On a hub that cannot pull from it, set `crdWait.image` (same name as the ack-pod-identity crd-wait hook) in the overlay
 values; it is passed to the access chart. Unset, the render is unchanged.
 

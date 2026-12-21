@@ -1,23 +1,26 @@
-# OPT-IN: OIDC client provisioning for a fleet member (hub or spoke).
+# OPT-IN: OIDC client provisioning for a spoke (fleet member).
 #
-# Copy this file to fleet/members/<cluster>/client-provisioner.yaml (in the
-# fleet-config overlay repo, or the base fleet repo) to have the platform
-# provision Keycloak clients for <cluster> and write their OIDC contracts to
-# AWS Secrets Manager.
+# Add these keys to the spoke's own member file, fleet/members/<spoke>/values.yaml
+# (in the fleet-config overlay repo, or the base fleet repo): the same file
+# gitops/bootstrap/fleet-secrets.yaml reads to register the spoke. There is no
+# separate client-provisioner.yaml. The client-provisioner ApplicationSet
+# (gitops/bootstrap/client-provisioner.yaml) reads every members/*/values.yaml; a
+# member that omits `clients:` gets an empty list, which the provisioner Job treats
+# as a no-op (realm-ensure only, no client created).
 #
-# The client-provisioner ApplicationSet (gitops/bootstrap/client-provisioner.yaml)
-# discovers members by the PRESENCE of this file (generator-path filter). Members
-# without it get nothing — no spec.selector, no wasted Jobs.
+# fleet/members/ holds spokes only. The hub is registered separately, from
+# fleet/hub/values.yaml by gitops/bootstrap/hub-fleet-secret.yaml; a members/<hub>/
+# entry would clash with that registration (both generate fleet-secret-<hub>).
 #
 # The provisioning Job runs on the HUB (where Keycloak lives). Each client becomes
 # a Keycloak client "<name>-<environment>" and a Secrets Manager entry at
 # <resource_prefix>/<environment>/oidc/<name>.
 
 # clusterName: used for the Application/release name. Must match the member dir.
-clusterName: peeks-spoke-dev
+clusterName: spoke-dev
 
 # provisioner: which chart under platform-charts/<provisioner>-client-provisioner.
-# Optional — defaults to "keycloak".
+# Optional, defaults to "keycloak".
 provisioner: keycloak
 
 # labels.environment: scopes the Keycloak clientId suffix and the Secrets Manager

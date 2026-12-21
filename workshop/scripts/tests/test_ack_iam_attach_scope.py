@@ -43,11 +43,14 @@ CLUSTER_MGMT_IAM = os.path.join(REPO, "cluster-providers", "common", "iam",
 # Repo-relative globs of the dirs whose iam.services.k8s.aws CRs are reconciled under an ACK
 # IAM identity (cluster-mgmt-iam, or the fallback capability role): the kro RGDs, and the
 # ack-pod-identity chart, whose Role template renders identities[*].managedPolicyArns into
-# `policies:`, with the per-environment overlays that feed it.
+# `policies:`, with the per-environment overlays that feed it; and the ops-agent-space chart
+# templates, whose ACK Roles attach the AWS Ops Agent managed policies (its CloudFormation
+# template is not ACK and is left out).
 ACK_RGD_DIRS = ["gitops/addons/charts/kro",
                 "gitops/abstractions/kro",
                 "gitops/addons/charts/ack-pod-identity",
-                "gitops/overlays/environments/*/ack-pod-identities"]
+                "gitops/overlays/environments/*/ack-pod-identities",
+                "gitops/addons/charts/ops-agent-space/templates"]
 ACCT = "111111111111"
 ADMIN_LIKE = ["AdministratorAccess", "PowerUserAccess", "IAMFullAccess"]
 
@@ -169,7 +172,7 @@ def aws_managed(name):
 def test_all_sinks_share_one_allowlist():
     lists = [tuple(allowlist(doc)) for _, doc, _ in SINKS]
     assert len(set(lists)) == 1, "the three ACK IAM identities carry different allowlists"
-    assert len(lists[0]) == 13, f"expected 13 allowlisted policies, got {len(lists[0])}"
+    assert len(lists[0]) == 15, f"expected 15 allowlisted policies, got {len(lists[0])}"
 
 
 def test_allowlist_entries_are_aws_managed_and_non_admin():
@@ -318,7 +321,7 @@ def test_scanner_sees_ack_pod_identity_managed_policy_arns(tmp_path, rel):
 
 
 # The allowlist is exactly the set of AWS managed policies some ACK CR in this repo attaches:
-# no spare entry is carried. The 12 entries dropped from the earlier 25 were the ones only the
+# no spare entry is carried. The 12 entries dropped from the earlier list were the ones only the
 # Crossplane path attaches; they stay in the Crossplane guard list
 # (cluster-providers/common/iam/crossplane-provider-policy.json), which governs a different
 # identity, and that list is already exactly minimal. Nothing outside this repo needs a spare

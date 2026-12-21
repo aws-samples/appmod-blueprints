@@ -94,6 +94,8 @@ spec:
             "Condition": {
               "ArnLike": {"iam:PolicyARN": "arn:*:iam::aws:policy/*"},
               "ArnNotLike": {"iam:PolicyARN": [
+                "arn:*:iam::aws:policy/AIDevOpsAgentAccessPolicy",
+                "arn:*:iam::aws:policy/AIDevOpsOperatorAppAccessPolicy",
                 "arn:*:iam::aws:policy/AWSSecurityHubFullAccess",
                 "arn:*:iam::aws:policy/AmazonDynamoDBFullAccess",
                 "arn:*:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",

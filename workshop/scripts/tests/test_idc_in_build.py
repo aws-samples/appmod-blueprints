@@ -10,6 +10,7 @@ Pins, without AWS or network:
 
 Run:  python -m pytest workshop/scripts/tests/test_idc_in_build.py -q
 """
+import json
 import os
 import re
 import shutil
@@ -350,6 +351,10 @@ def resources(tag, with_console):
                 "PhysicalResourceId": "decoy-custom"})
     res.append({"LogicalResourceId": "KeycloakIDCIntegrationFunction6062B9EC", "ResourceType": "AWS::Lambda::Function",
                 "PhysicalResourceId": fn(tag)})
+    # the stack's OWN SharedRole, so the by-name search in the account is a last resort
+    if os.environ.get("FAKE_STACK_SHARED", "1") == "1":
+        res.append({"LogicalResourceId": "ACMESharedRole5F6A", "ResourceType": "AWS::IAM::Role",
+                    "PhysicalResourceId": f"{tag}-ACMESharedRole-s"})
     if with_console:
         res.append({"LogicalResourceId": "ACMEIdcConsoleRole1C2D3E4F", "ResourceType": "AWS::IAM::Role",
                     "PhysicalResourceId": f"{tag}-ACMEIdcConsoleRole-x"})
@@ -363,13 +368,18 @@ def outs(tag):
     return [{"OutputKey": "SharedRoleArn", "OutputValue": f"arn:{part}:iam::000000000000:role/shared-{tag}"},
             {"OutputKey": "KeycloakIDCCredentialsLambdaArn",
              "OutputValue": f"arn:aws:lambda:us-west-2:000000000000:function:kc-{tag}"}]
-stacks = [{"StackName": f"{stack}-Nested-1", "ParentId": "arn:parent", "RootId": "arn:parent",
-           "Outputs": outs("nested")},
-          {"StackName": "x" + stack, "Outputs": outs("other")},
-          {"StackName": stack, "Outputs": outs("own")}]
+# FAKE_STACK_GEN is the generation of the stacks: a stack deleted and re-created under the same
+# name gets a new StackId, as CloudFormation gives it a new UUID.
+def sid(name):
+    return f"arn:aws:cloudformation:us-west-2:000000000000:stack/{name}/{os.environ.get('FAKE_STACK_GEN', 'gen1')}"
+stacks = [{"StackName": f"{stack}-Nested-1", "StackId": sid(f"{stack}-Nested-1"), "ParentId": "arn:parent",
+           "RootId": "arn:parent", "Outputs": outs("nested")},
+          {"StackName": "x" + stack, "StackId": sid("x" + stack), "Outputs": outs("other")},
+          {"StackName": stack, "StackId": sid(stack), "Outputs": outs("own")}]
 tags = {f"{stack}-Nested-1": "nested", "x" + stack: "other", stack: "own"}
 if shape.startswith("two-roots"):
-    stacks.insert(0, {"StackName": "acme-workshop-test", "Outputs": outs("test")})
+    stacks.insert(0, {"StackName": "acme-workshop-test", "StackId": sid("acme-workshop-test"),
+                      "Outputs": outs("test")})
     tags["acme-workshop-test"] = "test"
 pages = None
 if (svc, op) == ("cloudformation", "describe-stacks"):
@@ -386,6 +396,22 @@ elif (svc, op) == ("cloudformation", "list-stack-resources"):
     out = {"StackResourceSummaries": res}
     if opts.get("output") == "text":
         pages = [{"StackResourceSummaries": res[n:n + 100]} for n in range(0, len(res), 100)]
+elif (svc, op) == ("ssm", "get-parameter"):
+    store = os.environ.get("SSM_STORE", "")
+    db = json.load(open(store)) if store and os.path.exists(store) else {}
+    if opts["name"] not in db:
+        sys.stderr.write("An error occurred (ParameterNotFound) when calling the GetParameter operation\n")
+        sys.exit(254)
+    out = {"Parameter": {"Name": opts["name"], "Value": db[opts["name"]]}}
+elif (svc, op) == ("ssm", "put-parameter"):
+    store = os.environ.get("SSM_STORE", "")
+    if os.environ.get("FAKE_SSM_RO") == "1":
+        sys.stderr.write("An error occurred (AccessDeniedException) when calling the PutParameter operation\n")
+        sys.exit(254)
+    db = json.load(open(store)) if store and os.path.exists(store) else {}
+    db[opts["name"]] = opts["value"]
+    json.dump(db, open(store, "w"))
+    out = {"Version": 1}
 elif (svc, op) == ("iam", "list-roles"):
     out = {"Roles": [{"RoleName": "acme-SharedRole-z", "Arn": "arn:aws:iam::000000000000:role/acme-SharedRole-z"}]}
 elif (svc, op) == ("iam", "get-role"):
@@ -422,7 +448,9 @@ print(json.dumps(out) if opts.get("output") == "json" else text(out))
 '''
 
 
-def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc=0):
+def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc=0,
+               stack_shared=True, ssm_seed=None, ssm_readonly=False, role_env=None,
+               stack_gen="gen1"):
     pytest.importorskip("jmespath")
     (tmp_path / "bin").mkdir(exist_ok=True)
     for n, body in (("aws", FAKE_AWS_IDC_STACK.replace("{python}", sys.executable)),
@@ -430,11 +458,18 @@ def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc
         (tmp_path / "bin" / n).write_text(body)
         (tmp_path / "bin" / n).chmod(0o755)
     block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
+    store = tmp_path / "ssm.json"
+    if ssm_seed is not None:
+        store.write_text(json.dumps({"/acme/idc-console-role-arn": ssm_seed}))
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
                LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0",
-               FAKE_SHAPE=shape, FAKE_FAIL=fail or "")
+               FAKE_SHAPE=shape, FAKE_FAIL=fail or "", SSM_STORE=str(store),
+               FAKE_STACK_SHARED="1" if stack_shared else "0",
+               FAKE_SSM_RO="1" if ssm_readonly else "0", FAKE_STACK_GEN=stack_gen)
     env.pop("IDC_CONSOLE_ROLE_ARN", None)
     env.pop("WORKSHOP_STACK_NAME", None)
+    if role_env:
+        env["IDC_CONSOLE_ROLE_ARN"] = role_env
     if stack_env:
         env["WORKSHOP_STACK_NAME"] = stack_env
     (tmp_path / "log").write_text("")
@@ -457,12 +492,14 @@ def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, shape, con
     The role and the Lambda come from the workshop stack, not from a nested stack of it nor from
     another prefix's stack listed first, and not from the first match by name in the account."""
     out, log, invoke, payload = _run_stack(tmp_path, console, shape)
-    if want is None:  # the stack's SharedRoleArn output where it exists, else the by-name fallback
-        want = "role/shared-own" if shape == "outputs" else "role/acme-SharedRole-z"
+    if want is None:
+        # the stack's SharedRoleArn output where it exports one, else the stack's OWN SharedRole
+        # resource -- never the first SharedRole by name in the account
+        want = "role/shared-own" if shape == "outputs" else "role/own-ACMESharedRole-s"
     assert want in payload, log
     assert "--function-name acme-workshop-team-stack-KeycloakIDCIntegrationFun-own " in invoke, log
     assert "lambda list-functions" not in log, log
-    assert ("iam list-roles" in log) is (not console and shape != "outputs"), log
+    assert "iam list-roles" not in log, log  # every case resolves inside the stack
     assert "WARN" not in out, out
 
 
@@ -509,6 +546,126 @@ def test_no_lambda_in_the_build_is_an_error_not_an_instance_profile_fallback(tmp
     assert "curl" not in log and "ssm put-parameter" not in log
 
 
+# ------------------------------------------------- the stack's own SharedRole, and the role cache
+
+CACHE_PARAM = "/acme/idc-console-role-arn"
+
+
+def _sid(name, gen="gen1"):
+    """The StackId the fake CLI gives stack `name` in generation `gen`."""
+    return f"arn:aws:cloudformation:us-west-2:000000000000:stack/{name}/{gen}"
+
+
+OWN_ID = _sid("acme-workshop-team-stack")
+
+
+def _cache(tmp_path):
+    f = tmp_path / "ssm.json"
+    return json.loads(f.read_text()).get(CACHE_PARAM) if f.exists() else None
+
+
+def test_shared_role_comes_from_the_stack_not_the_first_one_in_the_account(tmp_path):
+    """A current stack exports no SharedRoleArn output, so before this the role was the first
+    `SharedRole` by name in the ACCOUNT -- with two root stacks, possibly the other stack's, and
+    with no warning. The stack's own SharedRole resource is tried first."""
+    out, log, invoke, payload = _run_stack(tmp_path, False, "two-roots",
+                                           stack_env="acme-workshop-team-stack")
+    assert "role/own-ACMESharedRole-s" in payload, log
+    assert "acme-SharedRole-z" not in payload, log
+    assert "iam list-roles" not in log, log
+    assert "console role: SharedRole of stack acme-workshop-team-stack" in out, out
+
+
+def test_account_wide_shared_role_is_the_last_resort_and_warns(tmp_path):
+    """With no SharedRole in the stack the by-name search still runs, as before -- but it now
+    says the role may belong to another stack, and it is not cached."""
+    out, log, invoke, payload = _run_stack(tmp_path, False, "no-outputs", stack_shared=False)
+    assert "role/acme-SharedRole-z" in payload, log
+    assert "WARN: console role is the first SharedRole by name in the account" in out, out
+    assert _cache(tmp_path) is None, "an account-wide guess must not be cached"
+
+
+def test_a_stack_scoped_role_is_cached_for_the_next_run(tmp_path):
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs")
+    assert "own-ACMEIdcConsoleRole-x" in payload, log
+    assert _cache(tmp_path) == f"{OWN_ID} arn:aws:iam::000000000000:role/own-ACMEIdcConsoleRole-x"
+    assert "cached console role (IdcConsoleRole of acme-workshop-team-stack)" in out, out
+
+
+def test_the_build_role_is_cached_so_a_rerun_needs_no_search(tmp_path):
+    """The review's ask: the build sets IDC_CONSOLE_ROLE_ARN, so record it for a re-run."""
+    role = "arn:aws:iam::000000000000:role/from-the-build"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs", role_env=role)
+    assert role in payload, log
+    assert _cache(tmp_path) == f"{OWN_ID} {role}"
+    assert "iam get-role" not in log, log  # the build's value is used as is
+
+
+def test_a_second_run_reads_the_cache_instead_of_searching_the_stack(tmp_path):
+    role = "arn:aws:iam::000000000000:role/cached-console"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs",
+                                           ssm_seed=f"{OWN_ID} {role}")
+    assert role in payload, log
+    assert "cached for stack acme-workshop-team-stack" in out, out
+    assert "iam get-role" not in log, log            # no role lookup
+    assert "ssm put-parameter" not in log, log       # nothing to rewrite
+
+
+def test_a_cache_written_for_another_stack_is_ignored(tmp_path):
+    """The stickiness trap: a run that picked one of several workshop stacks must not pin its
+    role once WORKSHOP_STACK_NAME names another."""
+    stale = "arn:aws:iam::000000000000:role/test-stack-console"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "two-roots",
+                                           stack_env="acme-workshop-team-stack",
+                                           ssm_seed=f"{_sid('acme-workshop-test')} {stale}")
+    assert stale not in payload, log
+    assert "own-ACMEIdcConsoleRole-x" in payload, log
+    assert f"cached console role ignored: it was written for stack {_sid('acme-workshop-test')}" in out, out
+    assert _cache(tmp_path).startswith(OWN_ID + " "), _cache(tmp_path)
+
+
+def test_a_cache_written_for_a_deleted_stack_of_the_same_name_is_ignored(tmp_path):
+    """Review #1361: the stack is deleted and re-created under the same name. Keyed on the name,
+    the cache still matched and the re-created stack was handed the deleted stack's role, which
+    no longer exists (or, worse, the Lambda may not assume it). Keyed on the StackId it does not
+    match, the role is looked up in the new stack and the cache is rewritten for it."""
+    stale = "arn:aws:iam::000000000000:role/deleted-stack-console"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs", stack_gen="gen2",
+                                           ssm_seed=f"{OWN_ID} {stale}")
+    assert stale not in payload, log
+    assert "own-ACMEIdcConsoleRole-x" in payload, log
+    assert "iam get-role" in log, log  # looked up again in the re-created stack
+    assert f"cached console role ignored: it was written for stack {OWN_ID}" in out, out
+    assert _cache(tmp_path) == (f"{_sid('acme-workshop-team-stack', 'gen2')} "
+                                "arn:aws:iam::000000000000:role/own-ACMEIdcConsoleRole-x")
+
+
+def test_a_cache_in_the_old_name_keyed_format_is_ignored_and_rewritten(tmp_path):
+    """A cache written by the name-keyed version ("<stack-name> <arn>") cannot tell a re-created
+    stack apart, so it is not trusted: one more lookup, then the StackId-keyed value."""
+    stale = "arn:aws:iam::000000000000:role/name-keyed"
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs",
+                                           ssm_seed=f"acme-workshop-team-stack {stale}")
+    assert stale not in payload, log
+    assert "own-ACMEIdcConsoleRole-x" in payload, log
+    assert _cache(tmp_path).startswith(OWN_ID + " "), _cache(tmp_path)
+
+
+def test_a_cache_write_that_is_denied_is_not_fatal(tmp_path):
+    out, log, invoke, payload = _run_stack(tmp_path, True, "no-outputs", ssm_readonly=True)
+    assert "own-ACMEIdcConsoleRole-x" in payload, log  # the run still configures IdC
+    assert "WARN: ssm put-parameter idc-console-role-arn failed" in out, out
+
+
+def test_no_root_stack_warns_that_the_lookups_fall_back_by_name(tmp_path):
+    """describe-stacks finds no `<prefix>-workshop` root stack: every lookup below is
+    stack-scoped, so the task silently used the first match by name in the account."""
+    out, log, invoke, _ = _run_stack(tmp_path, False, "no-outputs", fail="describe-stacks")
+    assert "WARN: no acme-workshop root stack found" in out, out
+    assert "FIRST MATCH BY NAME in the account" in out, out
+    assert _cache(tmp_path) is None, "nothing stack-scoped was resolved, so nothing to cache"
+
+
 # ---------------------------------------------------------------- console credentials lifetime, pins
 
 def _idc_task():
@@ -518,7 +675,9 @@ def _idc_task():
 def _creds_cmds():
     cmds = _idc_task()["cmds"]
     (defer,) = [c for c in cmds if isinstance(c, dict) and "defer" in c]
-    (get,) = [c for c in cmds if isinstance(c, str) and "ssm get-parameter" in c]
+    # the credentials read, not the console-role cache read which is also an ssm get-parameter
+    (get,) = [c for c in cmds if isinstance(c, str)
+              and 'get-parameter --name "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials"' in c]
     return defer, get
 
 

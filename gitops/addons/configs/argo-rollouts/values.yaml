@@ -14,6 +14,15 @@ controller:
 
 dashboard:
   enabled: true
+  # The dashboard serves promote / abort / set-image with no authentication of
+  # its own, and the chart defaults to --address=0.0.0.0 behind a ClusterIP
+  # Service on 3100, so any pod in the cluster can drive it. Nothing in this
+  # repo routes to it, so bind it to loopback: `kubectl port-forward` still
+  # reaches it (the kubelet dials the pod's own netns), while the in-cluster
+  # Service no longer has a reachable endpoint. readonly drops the mutating
+  # verbs from its ClusterRole as well, so the port-forward path is read-only.
+  address: "127.0.0.1"
+  readonly: true
   nodeSelector:
     karpenter.sh/nodepool: system
   tolerations:

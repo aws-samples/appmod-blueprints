@@ -90,7 +90,28 @@ tasks:
         sh: 'if [ "$(yq ''.clusterProvider // "kind-kro-ack"'' {{.CONFIG_FILE}})" = "kind-kro-ack" ]; then echo "kro"; else echo "crossplane"; fi'
       INSTALL_START:
         sh: date +%s
+      # Private directory of this run's prewarm Phase A: pid, exit code and log (#1328).
+      # Fixed /tmp paths let a second install on the host take over the first one's pid,
+      # overwrite its exit code and append to its log. Each cmd runs in its own shell, so
+      # a shell variable cannot carry the path to the join and to Phase B: this var is
+      # evaluated once per `task` process and every cmd below gets the same value. It is not an
+      # `env:` entry because a variable already set in the caller's shell would win.
+      # Empty when mktemp fails: the launcher then does not start Phase A.
+      PHASE_A_DIR:
+        sh: mktemp -d "${TMPDIR:-/tmp}/prewarm-phase-a.XXXXXX" 2>/dev/null || true
     cmds:
+      # First cmd, so it is registered before anything can fail: removes PHASE_A_DIR
+      # when the install ends, unless Phase A is still running or did not end with rc 0
+      # (its log is then kept, and its path printed).
+      - defer: |
+          D={{.PHASE_A_DIR | shellQuote}}
+          case "$D" in */prewarm-phase-a.??????) ;; *) exit 0 ;; esac
+          [ -d "$D" ] || exit 0
+          if [ ! -e "$D/prewarm-phase-a.log" ] || [ "$(cat "$D/prewarm-phase-a.rc" 2>/dev/null || true)" = "0" ]; then
+            rm -rf "$D" || true
+          else
+            printf '{{.C_INFO}}  prewarm Phase A had not ended with rc=0 when the install finished; its log is kept: %s{{.C_RESET}}\n' "$D/prewarm-phase-a.log"
+          fi
       - printf '{{.C_STEP}}▸ Workshop install starting...{{.C_RESET}}\n'
       # Timing log for the whole install (foreground, background jobs, waiters):
       # /tmp/install-timing.log, printed at the end. T0 = INSTALL_START.
@@ -248,11 +269,19 @@ tasks:
       # go-task's shell interpreter sets `$!` to a job id (e.g. "g1"), not a PID, and
       # each cmd runs in its own interpreter, so `echo $!` + `wait` in a later cmd
       # returned at once and the join below never waited.
+      # The pid, rc and log files live in this run's PHASE_A_DIR (#1328), passed to the
+      # wrapper as $1. The explicit check matters: an empty PHASE_A_DIR would put the
+      # files at the filesystem root. The wrapper opens its own log under umask 077 (the
+      # go-task shell has no umask builtin), so the files are 0600 in a 0700 directory.
       - |
-        rm -f /tmp/prewarm-phase-a.pid /tmp/prewarm-phase-a.rc
-        sh -c 'echo $$ > /tmp/prewarm-phase-a.pid; {{.MARK}} start "prewarm Phase A (bg)"; task prewarm-rust-cicd-phase-a INSTALL_START={{.INSTALL_START}} INSTALL_BUDGET_SEC={{.INSTALL_BUDGET_SEC | default "6600"}}; rc=$?; echo $rc > /tmp/prewarm-phase-a.rc; {{.MARK}} done "prewarm Phase A (bg)" "rc=$rc"' \
-          > /tmp/prewarm-phase-a.log 2>&1 < /dev/null &
-        printf '{{.C_INFO}}  prewarm Phase A started in background (log: /tmp/prewarm-phase-a.log){{.C_RESET}}\n'
+        D={{.PHASE_A_DIR | shellQuote}}
+        if [ -z "$D" ] || [ ! -d "$D" ]; then
+          printf '{{.C_ERR}}  ⚠ prewarm Phase A not started: could not create its temporary directory — Phase B will scaffold (non-fatal).{{.C_RESET}}\n'
+          exit 0
+        fi
+        sh -c 'umask 077; exec > "$1/prewarm-phase-a.log" 2>&1 < /dev/null; echo $$ > "$1/prewarm-phase-a.pid"; {{.MARK}} start "prewarm Phase A (bg)"; task prewarm-rust-cicd-phase-a INSTALL_START={{.INSTALL_START}} INSTALL_BUDGET_SEC={{.INSTALL_BUDGET_SEC | default "6600"}}; rc=$?; echo $rc > "$1/prewarm-phase-a.rc"; {{.MARK}} done "prewarm Phase A (bg)" "rc=$rc"' \
+          _ "$D" > /dev/null 2>&1 < /dev/null &
+        printf '{{.C_INFO}}  prewarm Phase A started in background (log: %s){{.C_RESET}}\n' "$D/prewarm-phase-a.log"
       # [perf O3] Gate the install on spokes ACTIVE (+ their Argo CD cluster secrets)
       # only. The ~10 min of spoke addon sync then runs in the background, next to the
       # tail below, instead of blocking it.
@@ -260,6 +289,16 @@ tasks:
       - task: wait-for-spokes
         vars: { SPOKE_APPS: "false" }
       - 'printf "{{.C_INFO}}  [%ds] wait-for-spokes (ACTIVE) done{{.C_RESET}}\n" "$(($(date +%s) - {{.INSTALL_START}}))"'
+      # Add the NAT EIP of every kro spoke to the hub ALB allowlist (fleet_nat_egress_cidrs), now
+      # that the spokes are ACTIVE (their VPC, NAT and EIP exist). The chart uses it only when the
+      # hub ALB has an allowlist (albInboundCidrs or an overlay inboundCidrs): with none, this
+      # changes nothing. Non-fatal like wait-for-spokes: a failure (or a pinned platform.ref that
+      # predates the task) prints the command to re-run and the install goes on.
+      - '{{.MARK}} step workshop seed-fleet-nat-egress'
+      - |
+        if ! (cd {{.PLATFORM_DIR}} && task {{.PROVIDER}}:secrets-manager:seed-fleet-nat-egress); then
+          printf '{{.C_ERR}}⚠ secrets-manager:seed-fleet-nat-egress failed: the spoke NATs are NOT in the hub ALB allowlist (spoke SSO/OTel to the hub breaks if it has one; a pinned platform.ref older than the task has no allowlist feature, ignore it then). Re-run from %s: task {{.PROVIDER}}:secrets-manager:seed-fleet-nat-egress{{.C_RESET}}\n' "{{.PLATFORM_DIR}}"
+        fi
       # Background: wait for the spoke apps to sync (same tolerant loop and nudges as
       # before), THEN pre-deploy the Path A Next.js frontend and the Rust dev manifest on
       # spoke-dev (both need the spoke's kro AppmodService CRD, which comes with those
@@ -311,24 +350,29 @@ tasks:
       # Phase B / the pivot. Non-fatal: a failed or still-running Phase A is logged and
       # install continues (Phase B re-enters idempotently).
       - cmd: |
-          APID=$(cat /tmp/prewarm-phase-a.pid 2>/dev/null || echo '')
+          # This run's files only (PHASE_A_DIR, #1328). Empty paths when mktemp returned
+          # nothing: cat and -s then find nothing, and nothing is read at the root.
+          D={{.PHASE_A_DIR | shellQuote}}
+          PF=""; RF=""; LOG="none"
+          if [ -n "$D" ]; then PF="$D/prewarm-phase-a.pid"; RF="$D/prewarm-phase-a.rc"; LOG="$D/prewarm-phase-a.log"; fi
+          APID=$(cat "$PF" 2>/dev/null || echo '')
           MAXW=900
           LEFT=$(( {{.INSTALL_START}} + {{.INSTALL_BUDGET_SEC | default "6600"}} - 300 - 120 - $(date +%s) ))
           if [ "$LEFT" -lt 0 ]; then LEFT=0; fi
           if [ "$LEFT" -lt "$MAXW" ]; then MAXW=$LEFT; fi
           E=0
-          while [ ! -s /tmp/prewarm-phase-a.rc ] && [ -n "$APID" ] && [ -d "/proc/$APID" ] && [ "$E" -lt "$MAXW" ]; do
+          while [ ! -s "$RF" ] && [ -n "$APID" ] && [ -d "/proc/$APID" ] && [ "$E" -lt "$MAXW" ]; do
             sleep 5; E=$((E + 5))
           done
-          ARC=$(cat /tmp/prewarm-phase-a.rc 2>/dev/null || echo '')
+          ARC=$(cat "$RF" 2>/dev/null || echo '')
           if [ "$ARC" = "0" ]; then
-            printf '{{.C_INFO}}  prewarm Phase A joined after %ss (rc=0, log: /tmp/prewarm-phase-a.log).{{.C_RESET}}\n' "$E"
+            printf '{{.C_INFO}}  prewarm Phase A joined after %ss (rc=0, log: %s).{{.C_RESET}}\n' "$E" "$LOG"
           elif [ -n "$ARC" ]; then
-            printf '{{.C_ERR}}  ⚠ prewarm Phase A exited rc=%s after %ss wait — continuing (non-fatal; see /tmp/prewarm-phase-a.log).{{.C_RESET}}\n' "$ARC" "$E"
+            printf '{{.C_ERR}}  ⚠ prewarm Phase A exited rc=%s after %ss wait — continuing (non-fatal; see %s).{{.C_RESET}}\n' "$ARC" "$E" "$LOG"
           elif [ -n "$APID" ] && [ -d "/proc/$APID" ]; then
-            printf '{{.C_ERR}}  ⚠ prewarm Phase A still running after %ss join budget — continuing (non-fatal; see /tmp/prewarm-phase-a.log).{{.C_RESET}}\n' "$E"
+            printf '{{.C_ERR}}  ⚠ prewarm Phase A still running after %ss join budget — continuing (non-fatal; see %s).{{.C_RESET}}\n' "$E" "$LOG"
           else
-            printf '{{.C_ERR}}  ⚠ prewarm Phase A left no exit status (not started or killed) — continuing (non-fatal; see /tmp/prewarm-phase-a.log).{{.C_RESET}}\n'
+            printf '{{.C_ERR}}  ⚠ prewarm Phase A left no exit status (not started or killed) — continuing (non-fatal; see %s).{{.C_RESET}}\n' "$LOG"
           fi
         ignore_error: true
       # Prewarm Phase B: wait for CICDPipeline ACTIVE + ECR image publish.
@@ -342,6 +386,10 @@ tasks:
           # remaining budget (review C1) and never starve the #1033 pivot below.
           INSTALL_START: '{{.INSTALL_START}}'
           INSTALL_BUDGET_SEC: '{{.INSTALL_BUDGET_SEC | default "6600"}}'
+          # This run's Phase A files (#1328); empty when Phase A was not started.
+          PHASE_A_PID_FILE: '{{if .PHASE_A_DIR}}{{.PHASE_A_DIR}}/prewarm-phase-a.pid{{end}}'
+          PHASE_A_RC_FILE: '{{if .PHASE_A_DIR}}{{.PHASE_A_DIR}}/prewarm-phase-a.rc{{end}}'
+          PHASE_A_LOG: '{{if .PHASE_A_DIR}}{{.PHASE_A_DIR}}/prewarm-phase-a.log{{end}}'
         ignore_error: true
       - 'printf "{{.C_INFO}}  [%ds] prewarm-rust-cicd done{{.C_RESET}}\n" "$(($(date +%s) - {{.INSTALL_START}}))"'
       # The Rust dev pre-deploy (prewarm-pathA-rust-kro) is NOT run here: it needs the
@@ -532,6 +580,14 @@ tasks:
       - '{{.STATE}} "RUNNING step=wait-for-spokes"'
       - task: wait-for-spokes
         vars: { SPOKE_APPS: "false" }
+      # Spoke NATs into the hub ALB allowlist, as in `install` (non-fatal there and here: the
+      # chart uses the value only when the hub ALB has an allowlist). Placed right after the
+      # spokes are ACTIVE, its only dependency, so the IdC retry below still follows that wait.
+      - '{{.STATE}} "RUNNING step=seed-fleet-nat-egress"'
+      - |
+        if ! (cd {{.PLATFORM_DIR}} && task {{.PROVIDER}}:secrets-manager:seed-fleet-nat-egress); then
+          printf '{{.C_ERR}}⚠ secrets-manager:seed-fleet-nat-egress failed: the spoke NATs are NOT in the hub ALB allowlist. Re-run from %s: task {{.PROVIDER}}:secrets-manager:seed-fleet-nat-egress{{.C_RESET}}\n' "{{.PLATFORM_DIR}}"
+        fi
       # Second and last chance for Identity Center, only if the first pass FAILED. The two
       # failures seen in production were transient: Keycloak answering after the first pass's
       # wait window, and a console page that had not rendered its "Actions" button. The spokes
@@ -635,10 +691,23 @@ tasks:
         sh: yq '.clusterProvider // "kind-kro-ack"' {{.CONFIG_FILE}}
       INSTALL_START:
         sh: date +%s
+      # This run's prewarm Phase A directory: see `install` (#1328).
+      PHASE_A_DIR:
+        sh: mktemp -d "${TMPDIR:-/tmp}/prewarm-phase-a.XXXXXX" 2>/dev/null || true
     preconditions:
       - sh: '[ "$(yq ''.gitlabInit // "local"'' {{.CONFIG_FILE}})" != "remote" ]'
         msg: "install:ide runs on the IDE with the config published by the remote install (workshop/fetch-install-config.sh), not the build's own."
     cmds:
+      # Same cleanup as in `install`.
+      - defer: |
+          D={{.PHASE_A_DIR | shellQuote}}
+          case "$D" in */prewarm-phase-a.??????) ;; *) exit 0 ;; esac
+          [ -d "$D" ] || exit 0
+          if [ ! -e "$D/prewarm-phase-a.log" ] || [ "$(cat "$D/prewarm-phase-a.rc" 2>/dev/null || true)" = "0" ]; then
+            rm -rf "$D" || true
+          else
+            printf '{{.C_INFO}}  prewarm Phase A had not ended with rc=0 when the install finished; its log is kept: %s{{.C_RESET}}\n' "$D/prewarm-phase-a.log"
+          fi
       - printf '{{.C_STEP}}▸ IDE install starting (the platform install runs in CodeBuild)...{{.C_RESET}}\n'
       - '{{.MARK}} reset {{.INSTALL_START}}'
       # GitLab init in the background, as in `install`. The build waits for the PAT it writes.
@@ -659,10 +728,15 @@ tasks:
       # The Ray setup and the Kargo controller identity create IAM roles and Pod Identity
       # associations: this host has no IAM write, so they run in the CodeBuild install
       # (install:remote-extras), not here.
+      # Prewarm Phase A in the background, into this run's PHASE_A_DIR (as in `install`).
       - |
-        rm -f /tmp/prewarm-phase-a.pid /tmp/prewarm-phase-a.rc
-        sh -c 'echo $$ > /tmp/prewarm-phase-a.pid; {{.MARK}} start "prewarm Phase A (bg)"; task prewarm-rust-cicd-phase-a INSTALL_START={{.INSTALL_START}} INSTALL_BUDGET_SEC={{.INSTALL_BUDGET_SEC | default "6600"}}; rc=$?; echo $rc > /tmp/prewarm-phase-a.rc; {{.MARK}} done "prewarm Phase A (bg)" "rc=$rc"' \
-          > /tmp/prewarm-phase-a.log 2>&1 < /dev/null &
+        D={{.PHASE_A_DIR | shellQuote}}
+        if [ -z "$D" ] || [ ! -d "$D" ]; then
+          printf '{{.C_ERR}}  ⚠ prewarm Phase A not started: could not create its temporary directory — Phase B will scaffold (non-fatal).{{.C_RESET}}\n'
+          exit 0
+        fi
+        sh -c 'umask 077; exec > "$1/prewarm-phase-a.log" 2>&1 < /dev/null; echo $$ > "$1/prewarm-phase-a.pid"; {{.MARK}} start "prewarm Phase A (bg)"; task prewarm-rust-cicd-phase-a INSTALL_START={{.INSTALL_START}} INSTALL_BUDGET_SEC={{.INSTALL_BUDGET_SEC | default "6600"}}; rc=$?; echo $rc > "$1/prewarm-phase-a.rc"; {{.MARK}} done "prewarm Phase A (bg)" "rc=$rc"' \
+          _ "$D" > /dev/null 2>&1 < /dev/null &
       - '{{.MARK}} step workshop wait-for-spokes:active'
       - task: wait-for-spokes
         vars: { SPOKE_APPS: "false" }
@@ -681,18 +755,24 @@ tasks:
         fi
       - '{{.MARK}} step workshop join prewarm Phase A'
       - cmd: |
-          APID=$(cat /tmp/prewarm-phase-a.pid 2>/dev/null || echo '')
+          D={{.PHASE_A_DIR | shellQuote}}
+          PF=""; RF=""; LOG="none"
+          if [ -n "$D" ]; then PF="$D/prewarm-phase-a.pid"; RF="$D/prewarm-phase-a.rc"; LOG="$D/prewarm-phase-a.log"; fi
+          APID=$(cat "$PF" 2>/dev/null || echo '')
           E=0
-          while [ ! -s /tmp/prewarm-phase-a.rc ] && [ -n "$APID" ] && [ -d "/proc/$APID" ] && [ "$E" -lt 900 ]; do
+          while [ ! -s "$RF" ] && [ -n "$APID" ] && [ -d "/proc/$APID" ] && [ "$E" -lt 900 ]; do
             sleep 5; E=$((E + 5))
           done
-          printf '{{.C_INFO}}  prewarm Phase A: rc=%s after %ss (log: /tmp/prewarm-phase-a.log).{{.C_RESET}}\n' "$(cat /tmp/prewarm-phase-a.rc 2>/dev/null || echo none)" "$E"
+          printf '{{.C_INFO}}  prewarm Phase A: rc=%s after %ss (log: %s).{{.C_RESET}}\n' "$(cat "$RF" 2>/dev/null || echo none)" "$E" "$LOG"
         ignore_error: true
       - '{{.MARK}} step workshop prewarm-rust-cicd'
       - task: prewarm-rust-cicd
         vars:
           INSTALL_START: '{{.INSTALL_START}}'
           INSTALL_BUDGET_SEC: '{{.INSTALL_BUDGET_SEC | default "6600"}}'
+          PHASE_A_PID_FILE: '{{if .PHASE_A_DIR}}{{.PHASE_A_DIR}}/prewarm-phase-a.pid{{end}}'
+          PHASE_A_RC_FILE: '{{if .PHASE_A_DIR}}{{.PHASE_A_DIR}}/prewarm-phase-a.rc{{end}}'
+          PHASE_A_LOG: '{{if .PHASE_A_DIR}}{{.PHASE_A_DIR}}/prewarm-phase-a.log{{end}}'
         ignore_error: true
       - '{{.MARK}} step workshop -'
       - '{{.MARK}} dump'
@@ -1403,7 +1483,10 @@ tasks:
   # final check. The Rust prewarm also needs rust-dev-cd, which the foreground
   # prewarm (Phase A scaffold, Phase B) creates meanwhile; the task waits for it.
   spoke-apps-bg:
-    desc: "Install background job: wait-for-spokes:apps, then prewarm-pathA-frontend and prewarm-pathA-rust-kro (non-fatal)"
+    desc: "Install background job: wait-for-spokes:apps, then prewarm-pathA-frontend and prewarm-pathA-rust-kro, then seed-fleet-nat-egress again (non-fatal)"
+    vars:
+      PROVIDER:
+        sh: yq '.clusterProvider // "kind-kro-ack"' {{.CONFIG_FILE}}
     cmds:
       - '{{.MARK}} start "spoke apps + Path A prewarms (bg)"'
       - task: wait-for-spokes:apps
@@ -1417,6 +1500,17 @@ tasks:
           INSTALL_START: '{{.INSTALL_START | default ""}}'
           INSTALL_BUDGET_SEC: '{{.INSTALL_BUDGET_SEC | default "6600"}}'
         ignore_error: true
+      # Second run of seed-fleet-nat-egress (review #1308). The first one (`install`, and the
+      # CodeBuild `install:remote` for `install:ide`) is non-fatal, races seed-observability on
+      # <hub>/config with no lock, and runs before a slow spoke may have its EIP; nothing else
+      # runs it again. This one, minutes later in both `install` and `install:ide`, adds a NAT
+      # the first run missed or lost. It rebuilds the union and writes only when the stored value
+      # differs, so after a good first run it writes nothing to <hub>/config. Non-fatal, like the
+      # first.
+      - |
+        if ! (cd {{.PLATFORM_DIR}} && task {{.PROVIDER}}:secrets-manager:seed-fleet-nat-egress); then
+          printf '{{.C_ERR}}⚠ secrets-manager:seed-fleet-nat-egress failed (second run): a spoke NAT may be missing from the hub ALB allowlist (spoke SSO/OTel to the hub breaks if it has one; a pinned platform.ref older than the task has no allowlist feature, ignore it then). Re-run from %s: task {{.PROVIDER}}:secrets-manager:seed-fleet-nat-egress{{.C_RESET}}\n' "{{.PLATFORM_DIR}}"
+        fi
       - echo 0 > /tmp/spoke-apps-bg.rc
       - '{{.MARK}} done "spoke apps + Path A prewarms (bg)" rc=0'
 
@@ -1768,9 +1862,12 @@ tasks:
       # INSTALL_START empty (review S3), which skips the cap entirely (full timeouts apply).
       INSTALL_START: '{{.INSTALL_START | default ""}}'
       INSTALL_BUDGET_SEC: '{{.INSTALL_BUDGET_SEC | default "6600"}}'
-      # Written by the install DAG's Phase A launcher; read to avoid a second scaffold.
-      PHASE_A_PID_FILE: '{{.PHASE_A_PID_FILE | default "/tmp/prewarm-phase-a.pid"}}'
-      PHASE_A_RC_FILE: '{{.PHASE_A_RC_FILE | default "/tmp/prewarm-phase-a.rc"}}'
+      # Written by the install DAG's Phase A launcher into that install's own directory
+      # (#1328), and passed in by the install; read to avoid a second scaffold. Empty for
+      # a standalone run: there is no Phase A of its own to look at.
+      PHASE_A_PID_FILE: '{{.PHASE_A_PID_FILE | default ""}}'
+      PHASE_A_RC_FILE: '{{.PHASE_A_RC_FILE | default ""}}'
+      PHASE_A_LOG: '{{.PHASE_A_LOG | default "the Phase A log"}}'
       PHASE_A_SCAFFOLD_LOG: '{{.PHASE_A_SCAFFOLD_LOG | default "/tmp/prewarm-phase-a-scaffold.log"}}'
     cmds:
       - |
@@ -1780,6 +1877,12 @@ tasks:
         SCAFFOLD_SUBMITTED=""
         APP="{{.APP_NAME}}"; NS="{{.APP_NS}}"; PREFIX="{{.RESOURCE_PREFIX}}"
         ECR_REPO="${PREFIX}/${APP}"
+        # This install's Phase A files (#1328). They come from TMPDIR, so they are quoted
+        # once here and only used as "$PA_*" below: pasted into the shell text, a quote in
+        # TMPDIR would stop go-task from parsing this whole cmd.
+        PA_PID_FILE={{.PHASE_A_PID_FILE | shellQuote}}
+        PA_RC_FILE={{.PHASE_A_RC_FILE | shellQuote}}
+        PA_RUN_LOG={{.PHASE_A_LOG | shellQuote}}
 
         if [ "{{.ENABLED}}" != "true" ]; then
           printf '{{.C_INFO}}▸ prewarm-rust-cicd: disabled (prewarmRustCicd=false / PREWARM_RUST_CICD=false) — skipping.{{.C_RESET}}\n'
@@ -1925,21 +2028,21 @@ tasks:
         # pipeline it should create. The pid only counts if its cmdline is the Phase A
         # launcher (`sh -c '… task prewarm-rust-cicd-phase-a …'`): a pid file left by an
         # aborted install can point at a reused pid.
-        PA_PID=$(cat "{{.PHASE_A_PID_FILE}}" 2>/dev/null || true)
-        if [ -n "$PA_PID" ] && [ ! -s "{{.PHASE_A_RC_FILE}}" ] && [ -d "/proc/$PA_PID" ] \
+        PA_PID=$(cat "$PA_PID_FILE" 2>/dev/null || true)
+        if [ -n "$PA_PID" ] && [ ! -s "$PA_RC_FILE" ] && [ -d "/proc/$PA_PID" ] \
            && tr '\0' ' ' < "/proc/$PA_PID/cmdline" 2>/dev/null | grep -q 'prewarm-rust-cicd-phase-a' \
            && [ "$PSTATE" != "ACTIVE" ] && [ -z "$PIPELINE_EXISTS" ] && [ -z "$REPO_EXISTS" ]; then
           PA_T=$(( $(left) - SCAFFOLD_RESERVE )); [ "$PA_T" -lt 0 ] && PA_T=0; [ "$PA_T" -gt 900 ] && PA_T=900
           printf '{{.C_INFO}}  ↩ prewarm Phase A still running (pid %s) — not scaffolding a second time; waiting up to %ss for it to finish.{{.C_RESET}}\n' "$PA_PID" "$PA_T"
           PA_S=$(date +%s)
-          while [ ! -s "{{.PHASE_A_RC_FILE}}" ] && [ -d "/proc/$PA_PID" ] && [ $(( $(date +%s) - PA_S )) -lt "$PA_T" ]; do
+          while [ ! -s "$PA_RC_FILE" ] && [ -d "/proc/$PA_PID" ] && [ $(( $(date +%s) - PA_S )) -lt "$PA_T" ]; do
             sleep 15
           done
-          if [ ! -s "{{.PHASE_A_RC_FILE}}" ] && [ -d "/proc/$PA_PID" ]; then
+          if [ ! -s "$PA_RC_FILE" ] && [ -d "/proc/$PA_PID" ]; then
             printf '{{.C_INFO}}  ↩ prewarm Phase A still running after %ss — waiting for its CICDPipeline instead of scaffolding.{{.C_RESET}}\n' "$(( $(date +%s) - PA_S ))"
             REPO_EXISTS=phase-a; SCAFFOLD_SUBMITTED=phase-a
           else
-            printf '{{.C_INFO}}  ↩ prewarm Phase A finished (rc=%s) — re-checking repo/pipeline.{{.C_RESET}}\n' "$(cat "{{.PHASE_A_RC_FILE}}" 2>/dev/null || echo '?')"
+            printf '{{.C_INFO}}  ↩ prewarm Phase A finished (rc=%s) — re-checking repo/pipeline.{{.C_RESET}}\n' "$(cat "$PA_RC_FILE" 2>/dev/null || echo '?')"
             PSTATE=$($KUBE get cicdpipeline "${APP}-cicd-pipeline" -n "$NS" -o jsonpath='{.status.state}' 2>/dev/null || echo "")
             PIPELINE_EXISTS=$($KUBE get cicdpipeline "${APP}-cicd-pipeline" -n "$NS" --ignore-not-found -o name 2>/dev/null)
             if [ -n "{{.GIT_DOMAIN}}" ] && [ -n "{{.GIT_TOKEN}}" ]; then
@@ -1973,17 +2076,19 @@ tasks:
           fi
         fi
         if [ -n "$PA_INFLIGHT" ] && [ "$PSTATE" != "ACTIVE" ] && [ -z "$PIPELINE_EXISTS" ] && [ -z "$REPO_EXISTS" ]; then
-          printf '{{.C_INFO}}  ↩ prewarm Phase A may already have a scaffold in flight (%s, Phase A rc=%s) — not scaffolding a second time; waiting for its CICDPipeline.{{.C_RESET}}\n' "$PA_INFLIGHT" "$(cat "{{.PHASE_A_RC_FILE}}" 2>/dev/null || echo none)"
+          printf '{{.C_INFO}}  ↩ prewarm Phase A may already have a scaffold in flight (%s, Phase A rc=%s) — not scaffolding a second time; waiting for its CICDPipeline.{{.C_RESET}}\n' "$PA_INFLIGHT" "$(cat "$PA_RC_FILE" 2>/dev/null || echo none)"
           REPO_EXISTS=phase-a; SCAFFOLD_SUBMITTED=phase-a
         fi
         if [ "$PSTATE" != "ACTIVE" ] && [ -z "$PIPELINE_EXISTS" ] && [ -z "$REPO_EXISTS" ] && [ -n "$BUDGET_OK" ]; then
           # Phase A is the primary path during an install. Reaching a fresh scaffold here
           # after it ran means it failed: say so loudly so the run is not read as clean.
-          # Only during an install (INSTALL_START set) and for a non-zero rc: the rc file
-          # stays in /tmp, so a later standalone re-run must not claim a fallback.
-          PA_RC=$(cat "{{.PHASE_A_RC_FILE}}" 2>/dev/null || true)
+          # Only during an install (INSTALL_START set) and for a non-zero rc. Since #1328
+          # the rc file lives in this run's private directory and a standalone Phase B run
+          # gets no Phase A paths, so $PA_RC is already empty there; INSTALL_START stays as
+          # the second barrier against a re-run claiming someone else's fallback.
+          PA_RC=$(cat "$PA_RC_FILE" 2>/dev/null || true)
           if [ -n "{{.INSTALL_START}}" ] && [ -n "$PA_RC" ] && [ "$PA_RC" != "0" ]; then
-            printf '{{.C_ERR}}  ⚠ PREWARM FALLBACK: Phase A did not scaffold %s (rc=%s, see /tmp/prewarm-phase-a.log and {{.PHASE_A_SCAFFOLD_LOG}}) — Phase B scaffolding now.{{.C_RESET}}\n' "$APP" "$PA_RC"
+            printf '{{.C_ERR}}  ⚠ PREWARM FALLBACK: Phase A did not scaffold %s (rc=%s, see %s and {{.PHASE_A_SCAFFOLD_LOG}}) — Phase B scaffolding now.{{.C_RESET}}\n' "$APP" "$PA_RC" "$PA_RUN_LOG"
           fi
           BSAUTH="{{.PLATFORM_DIR}}/scripts/validation/backstage-auth.sh"
           if [ ! -f "$BSAUTH" ]; then
@@ -2328,6 +2433,12 @@ tasks:
     desc: "Pre-deploy the Rust app to dev with kro (Path A 30_CD kro tab, dev only) via the event GitLab repo (flagged, idempotent, non-fatal)"
     vars:
       APP_NAME: '{{.PREWARM_RUST_APP | default "rust"}}'
+      # Platform-wide AWS tags (compact JSON) threaded onto the AppmodService
+      # awsTags so the Rust app's DynamoDB table carries auto-delete=no. Sourced
+      # from config's platformTags (same value hub:seed stamps on the cluster-secret
+      # platform_tags annotation). Empty/absent -> {} (the template default stands).
+      PLATFORM_TAGS:
+        sh: yq -o=json -I=0 '.platformTags // {}' {{.CONFIG_FILE}} 2>/dev/null || echo '{}'
       ENABLED:
         sh: |
           ENV_OVERRIDE="${PREWARM_PATH_A:-}"
@@ -2475,6 +2586,15 @@ tasks:
           -e "s|\${AWS_ACCOUNT_ID}|${ACC}|" \
           -e "s|\${AWS_REGION}|${REGION}|" \
           deployment/dev/application.yaml || RENDER_OK=""; }
+        # Thread the live platform tags onto the AppmodService awsTags (overrides the
+        # template's auto-delete=no default). yq writes the parsed map, so JSON quotes
+        # are handled natively (no shell/sed quoting hazard). Only when platform_tags is
+        # a NON-EMPTY map — an empty/invalid value leaves the template's auto-delete=no
+        # default in place rather than wiping it.
+        [ -n "$RENDER_OK" ] && { PT='{{.PLATFORM_TAGS}}'; \
+          if printf '%s' "$PT" | yq -e 'type == "!!map" and length > 0' >/dev/null 2>&1; then \
+            PT="$PT" yq -i '.spec.awsTags = (strenv(PT) | from_json)' deployment/dev/application.yaml || RENDER_OK=""; \
+          fi; }
         FILES="deployment/dev/application.yaml"
         if [ -n "$WRITE_SVC" ]; then
           [ -n "$RENDER_OK" ] && { cp deployment/templates/kro/services.yaml deployment/dev/services.yaml \
@@ -2807,7 +2927,7 @@ tasks:
         warn_lookup() { echo "WARN: $1 failed: $(head -1 "$IDC_ERR" 2>/dev/null)" >&2; }  # stderr: also called in $(...)
         command -v jq >/dev/null 2>&1 || { echo "ERROR: idc:configure needs jq."; exit 1; }
         ROOTS=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
-          --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, Outputs: Outputs}" \
+          --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, StackId: StackId, Outputs: Outputs}" \
           --output json 2>"$IDC_ERR") || { warn_lookup "describe-stacks"; ROOTS=""; }
         [ -n "$ROOTS" ] || ROOTS='[]'
         STACK="${WORKSHOP_STACK_NAME:-}"
@@ -2824,6 +2944,19 @@ tasks:
           if [ "${N_ROOTS:-0}" -gt 1 ]; then
             echo "WARN: several workshop stacks ($(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")')); using $STACK. Set WORKSHOP_STACK_NAME to choose."
           fi
+        fi
+        # No root stack (a stack named otherwise, or describe-stacks failed): every lookup below
+        # is stack-scoped, so the task silently drops to the account-wide by-name fallbacks and
+        # can pick another stack's Lambda and SharedRole. Say so rather than look successful.
+        # The StackId of that stack: unlike its name it changes when the stack is deleted and
+        # re-created, so the console-role cache below is keyed on it (review #1361).
+        STACK_ID=""
+        if [ -n "$STACK" ]; then
+          STACK_ID=$(echo "$ROOTS" | jq -r --arg s "$STACK" \
+            '[.[] | select(.StackName == $s) | .StackId][0] // empty' 2>/dev/null) || STACK_ID=""
+        fi
+        if [ -z "$STACK" ]; then
+          echo "WARN: no {{.RESOURCE_PREFIX}}-workshop root stack found; the IDC Lambda and the console role fall back to the FIRST MATCH BY NAME in the account, which may belong to another stack. Set WORKSHOP_STACK_NAME to pin the stack."
         fi
         # An output of the workshop stack, or empty.
         stack_output() {
@@ -2876,11 +3009,40 @@ tasks:
             # The CodeBuild install sets IDC_CONSOLE_ROLE_ARN: the role whose console session the
             # flow uses (it holds the Identity Center rights; the IDE role holds none). Otherwise
             # (inline install on the IDE) the IDE role, as before.
+            # ROLE_SRC records where the ARN came from. Only a stack-scoped source is cached
+            # below; the account-wide by-name fallback is not, because it can be another
+            # stack's role and caching that would make the wrong choice sticky.
             ROLE_ARN="${IDC_CONSOLE_ROLE_ARN:-}"
+            ROLE_SRC=""
+            [ -z "$ROLE_ARN" ] || ROLE_SRC="IDC_CONSOLE_ROLE_ARN"
             # Outside the build (an operator re-running `task idc:configure`) the variable is not
-            # set. A stack that has an IdcConsoleRole only lets the Lambda assume that role, so
-            # look it up in the stack before the SharedRole fallback below, which the Lambda can
-            # no longer assume there (AssumeRole AccessDenied). Such a re-run needs credentials
+            # set. The previous run cached what it resolved, so read that one parameter before
+            # searching the stacks again. The cached value is "<stack-id> <arn>" and is used
+            # ONLY when <stack-id> is the StackId of the stack THIS run resolved: on an account
+            # with several workshop stacks a cache written for one of them must not stick when
+            # WORKSHOP_STACK_NAME then pins another, and a stack deleted and re-created under
+            # the same name has a new StackId, so the deleted stack's role is not reused
+            # (review #1361). An empty $STACK_ID therefore never matches, which is right --
+            # nothing stack-scoped was resolved.
+            if [ -z "$ROLE_ARN" ]; then
+              CACHED=$(aws ssm get-parameter --name "/{{.RESOURCE_PREFIX}}/idc-console-role-arn" \
+                --query 'Parameter.Value' --output text --region {{.AWS_REGION}} 2>/dev/null) || CACHED=""
+              case "$CACHED" in
+                None) CACHED="" ;;
+              esac
+              if [ -n "$CACHED" ] && [ -n "$STACK_ID" ] && [ "${CACHED%% *}" = "$STACK_ID" ]; then
+                ROLE_ARN=$(echo "${CACHED#* }" | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                if [ -n "$ROLE_ARN" ]; then
+                  ROLE_SRC="cache"
+                  echo "  console role: /{{.RESOURCE_PREFIX}}/idc-console-role-arn (cached for stack $STACK by an earlier run)"
+                fi
+              elif [ -n "$CACHED" ]; then
+                echo "  cached console role ignored: it was written for stack ${CACHED%% *}, this run resolved ${STACK_ID:-none}"
+              fi
+            fi
+            # A stack that has an IdcConsoleRole only lets the Lambda assume that role, so look
+            # it up in the stack before the SharedRole fallback below, which the Lambda can no
+            # longer assume there (AssumeRole AccessDenied). Such a re-run needs credentials
             # that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator
             # credentials): the IDE role of those stacks is denied both.
             if [ -z "$ROLE_ARN" ] && [ -n "$STACK" ]; then
@@ -2891,18 +3053,48 @@ tasks:
                 else
                   warn_lookup "iam get-role $RN"
                 fi
-                [ -z "$ROLE_ARN" ] || echo "  console role: IdcConsoleRole of stack $STACK (IDC_CONSOLE_ROLE_ARN not set)"
+                [ -z "$ROLE_ARN" ] || { ROLE_SRC="IdcConsoleRole of $STACK"; echo "  console role: IdcConsoleRole of stack $STACK (IDC_CONSOLE_ROLE_ARN not set)"; }
               fi
             fi
-            [ -n "$ROLE_ARN" ] || ROLE_ARN=$(stack_output SharedRoleArn | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+            if [ -z "$ROLE_ARN" ]; then
+              ROLE_ARN=$(stack_output SharedRoleArn | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+              [ -z "$ROLE_ARN" ] || ROLE_SRC="SharedRoleArn output of $STACK"
+            fi
+            # The stack's OWN SharedRole, before the account-wide search. A current stack exports
+            # no SharedRoleArn output, so without this the role was the first `SharedRole` in the
+            # account whichever stack it belongs to, and with two root stacks the Lambda was
+            # invoked with the other stack's role and printed no warning.
+            if [ -z "$ROLE_ARN" ] && [ -n "$STACK" ]; then
+              RN=$(stack_resource AWS::IAM::Role SharedRole) || RN=""
+              if [ -n "$RN" ]; then
+                if ROLE_OUT=$(aws iam get-role --role-name "$RN" --query 'Role.Arn' --output text 2>"$IDC_ERR"); then
+                  ROLE_ARN=$(echo "$ROLE_OUT" | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
+                else
+                  warn_lookup "iam get-role $RN"
+                fi
+                [ -z "$ROLE_ARN" ] || { ROLE_SRC="SharedRole of $STACK"; echo "  console role: SharedRole of stack $STACK"; }
+              fi
+            fi
             case "$ROLE_ARN" in
               ""|None)
                 ROLE_ARN=$(aws iam list-roles --region {{.AWS_REGION}} \
                   --query "Roles[?contains(RoleName,'SharedRole')].Arn | [0]" \
                   --output text 2>/dev/null | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
                 case "$ROLE_ARN" in None) ROLE_ARN="" ;; esac
+                [ -z "$ROLE_ARN" ] || echo "WARN: console role is the first SharedRole by name in the account ($ROLE_ARN); it may belong to another stack. Not cached."
               ;;
             esac
+            # Cache a stack-scoped resolution so the next run reads one parameter instead of
+            # describe-stacks + list-stack-resources + get-role. Non-fatal and never cached from
+            # the account-wide fallback: a stale or missing cache only costs the search again.
+            if [ -n "$ROLE_ARN" ] && [ -n "$ROLE_SRC" ] && [ "$ROLE_SRC" != "cache" ] && [ -n "$STACK_ID" ]; then
+              if aws ssm put-parameter --name "/{{.RESOURCE_PREFIX}}/idc-console-role-arn" \
+                --value "$STACK_ID $ROLE_ARN" --type String --overwrite --region {{.AWS_REGION}} >/dev/null 2>"$IDC_ERR"; then
+                echo "  cached console role ($ROLE_SRC) in /{{.RESOURCE_PREFIX}}/idc-console-role-arn"
+              else
+                warn_lookup "ssm put-parameter idc-console-role-arn"
+              fi
+            fi
             echo "  DEBUG: LAMBDA_ARN=$LAMBDA_ARN ROLE_ARN=$ROLE_ARN"
             case "$ROLE_ARN" in
               "")
@@ -4532,6 +4724,13 @@ tasks:
           fi
         fi
         rm -f "$KC"
+      # 7. The deleted spoke's NAT EIP is released: rebuild the hub allowlist's spoke-NAT union
+      #    (fleet_nat_egress_cidrs) so it does not stay allowlisted. Non-fatal (the sweep is done).
+      - |
+        P=$(yq '.clusterProvider // "kind-kro-ack"' {{.CONFIG_FILE}})
+        if ! (cd {{.PLATFORM_DIR}} && task "$P:secrets-manager:seed-fleet-nat-egress"); then
+          printf '{{.C_ERR}}⚠ secrets-manager:seed-fleet-nat-egress failed: the deleted spoke NAT may still be in the hub ALB allowlist. Re-run from %s: task %s:secrets-manager:seed-fleet-nat-egress{{.C_RESET}}\n' "{{.PLATFORM_DIR}}" "$P"
+        fi
 
   spokes:disable-all:
     desc: >-

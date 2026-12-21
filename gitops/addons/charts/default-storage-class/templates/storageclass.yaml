@@ -4,6 +4,22 @@ metadata:
   name: {{ .Values.name | default "gp3" }}
   annotations:
     storageclass.kubernetes.io/is-default-class: "true"
+    {{- /*
+    StorageClass.parameters is IMMUTABLE: once the class exists, a plain apply of
+    changed parameters (e.g. newly-added tagSpecification_N) is rejected by the API
+    server ("updates to parameters are forbidden"). Replace=true,Force=true makes
+    Argo CD recreate the class (delete + create) so the tagSpecification lands on an
+    ALREADY-INSTALLED cluster too, not only on a fresh install. The recreate does not
+    touch bound PVs/volumes; only PVCs bound AFTER it carry the new tags (volumes
+    provisioned before stay untagged — retag imperatively if needed). The annotation
+    is emitted ONLY when platformTags is non-empty: a cluster that sets no platform
+    tags renders neither a tagSpecification nor this sync-options annotation, so its
+    default StorageClass is unchanged — no diff, no recreate. The one-time delete+create
+    happens only on clusters that actually receive platform tags.
+    */}}
+    {{- if and .Values.platformTags (ne .Values.platformTags "{}") }}
+    argocd.argoproj.io/sync-options: Replace=true,Force=true
+    {{- end }}
 provisioner: {{ .Values.provisioner | default "ebs.csi.eks.amazonaws.com" }}
 volumeBindingMode: {{ .Values.volumeBindingMode | default "WaitForFirstConsumer" }}
 reclaimPolicy: {{ .Values.reclaimPolicy | default "Delete" }}
@@ -11,3 +27,25 @@ allowVolumeExpansion: {{ .Values.allowVolumeExpansion | default true }}
 parameters:
   type: {{ .Values.type | default "gp3" }}
   encrypted: {{ .Values.encrypted | default "true" | quote }}
+  {{- /*
+  Platform-wide AWS tags (SpringClean auto-delete=no, cost, compliance) applied to
+  every dynamically-provisioned EBS volume via the Auto Mode EBS CSI StorageClass
+  tagging knob `tagSpecification_N: "key=value"`. `platformTags` is the compact-JSON
+  string forwarded from the cluster-secret `platform_tags` annotation (see the
+  default-storage-class valuesObject in gitops/addons/registry/core.yaml); parsed
+  with fromJson, same idiom as devlake/templates/rds-ack.yaml. Helm `range` sorts
+  map keys, so the N numbering is deterministic across renders. Empty/absent ->
+  no tagSpecification_N lines (no immutable diff). Custom keys additionally REQUIRE
+  the custom-tag IAM policy on the cluster role (eks/rg-eks.yaml
+  clusterRole.inlinePolicies), else EKS Auto Mode's CreateVolume is DENIED
+  (UnauthorizedOperation) and PVC provisioning breaks.
+  */}}
+  {{- $platformTags := dict }}
+  {{- with .Values.platformTags }}
+  {{-   $platformTags = (. | fromJson) }}
+  {{- end }}
+  {{- $i := 0 }}
+  {{- range $k, $v := $platformTags }}
+  {{-   $i = add $i 1 }}
+  tagSpecification_{{ $i }}: {{ printf "%s=%s" $k $v | quote }}
+  {{- end }}

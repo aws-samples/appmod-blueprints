@@ -1,0 +1,12 @@
+# Default StorageClass for EKS Auto Mode (provisioner ebs.csi.eks.amazonaws.com).
+#
+# platformTags: compact-JSON string of platform-wide AWS tags, forwarded from the
+# cluster-secret `platform_tags` annotation by the default-storage-class valuesObject
+# in gitops/addons/registry/core.yaml. Each key becomes a StorageClass
+# `tagSpecification_N: "key=value"` entry so every dynamically-provisioned EBS volume
+# is tagged (e.g. auto-delete=no for SpringClean retention). "{}" = no extra tags.
+# NOTE: custom tag keys require the custom-tag IAM policy on the cluster role
+# (gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml
+# clusterRole.inlinePolicies), otherwise CreateVolume is denied by the managed
+# AmazonEKSBlockStoragePolicy aws:TagKeys allowlist.
+platformTags: "{}"

@@ -1,10 +1,17 @@
 # Dockerfile for creating a statically-linked Rust application using docker's
 # multi-stage build feature. This also leverages the docker build cache to avoid
 # re-downloading dependencies if they have not changed. 
-FROM rust:1.79-slim AS build
+# Rust 1.85 or newer is required: the patched versions of the crates this
+# image depends on (time >= 0.3.47, rustls >= 0.23.46, ring >= 0.17.12 and the
+# aws-sdk-* line) pull transitive crates declaring `edition = "2024"`, which
+# Cargo only accepts from 1.85 onwards. On rust:1.79 the build fails at
+# resolution with "feature `edition2024` is required".
+FROM rust:1.99-slim AS build
 WORKDIR /usr/app
 
 ENV RUSTFLAGS='-C linker=x86_64-linux-gnu-gcc'
+# Unchanged from before the bump: with the crypto provider pinned to ring there
+# is no C crypto library (aws-lc-sys) left to cross-compile, so clang stays.
 ENV CC_x86_64_unknown_linux_musl=clang
 ENV AR_x86_64_unknown_linux_musl=llvm-ar
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clink-self-contained=yes -Clinker=rust-lld"
@@ -17,12 +24,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy manifests and build dependencies first
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src/api && echo "fn main() {}" > src/api/main.rs && \
-    cargo build --release --bin api --target x86_64-unknown-linux-musl
+    cargo build --locked --release --bin api --target x86_64-unknown-linux-musl
 
 # Copy actual source and build
 COPY src/api/ ./src/api/
 COPY static/ ./static/
-RUN cargo build --release --bin api --target x86_64-unknown-linux-musl && \
+# The copied main.rs can be older than the stub built above, and cargo then keeps
+# the stub binary: touch it so the real application is always compiled.
+RUN touch src/api/main.rs && \
+    cargo build --locked --release --bin api --target x86_64-unknown-linux-musl && \
     cp target/x86_64-unknown-linux-musl/release/api ./api
 
 # Copy the statically-linked binary into a scratch container.
