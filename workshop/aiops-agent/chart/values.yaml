@@ -86,9 +86,10 @@ crdWait:
 # baked in the skills-mcp image but served only when listed here. Allowed names:
 #   bedrock-operation-review, bedrock-adoption-readiness, agentcore-ops-review,
 #   agentcore-observability-setup, sagemaker-ai-ops-review, aiml-access-diagnostics
-# Needs a skills-mcp image built from this repo (skills-overlay/Dockerfile) at or after the change
-# that added them, set in images.skillsMcp.tag. The published tags (v1-v4) do not carry them, so
-# the render fails when opsSkills.enabled is set while images.skillsMcp.tag is one of those.
+# Needs a skills-mcp image built from this repo (workshop/aiops-agent/buildspec.yaml: base from
+# src/skills-mcp + skills-overlay) at or after the change that added them, set in
+# images.skillsMcp.tag. The published tags (v1, v1.1, v2, v3, v4) do not carry them, so the render
+# fails when opsSkills.enabled is set while images.skillsMcp.tag is one of those (also tag@digest).
 # The skills read AWS state through the aws-api tool below; without it they only guide.
 opsSkills:
   enabled: []

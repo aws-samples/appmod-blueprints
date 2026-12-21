@@ -263,10 +263,15 @@ def test_sync_script_is_portable_and_marks_changed_files():
 
 def test_ops_skills_with_a_published_skills_mcp_tag_fail_the_render():
     # The published skills-mcp tags have no /payload/skills-optional: get_skill would reject them.
-    for extra in ([], ["--set-string", "images.skillsMcp.tag=v4"], ["--set-string", "images.skillsMcp.tag="]):
+    digest = "v4@sha256:" + "c" * 64
+    for extra in ([], ["--set-string", "images.skillsMcp.tag=v4"], ["--set-string", "images.skillsMcp.tag="],
+                  ["--set-string", "images.skillsMcp.tag=v1.1"], ["--set-string", f"images.skillsMcp.tag={digest}"]):
         r = helm("--set", "opsSkills.enabled={agentcore-ops-review}", *extra, check=False)
         assert r.returncode != 0 and "carries the ops skills" in r.stderr, extra
+    assert digest in r.stderr  # the message keeps the full value
     assert render(*OPS_IMG, "--set", "opsSkills.enabled={agentcore-ops-review}")
+    assert render("--set-string", "images.skillsMcp.tag=ops1@sha256:" + "c" * 64,
+                  "--set", "opsSkills.enabled={agentcore-ops-review}")  # own build pinned by digest
     assert render()  # off by default: the default tag is fine
 
 

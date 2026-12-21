@@ -299,7 +299,7 @@ awsApiMcp:
   enabled: true
 images:
   awsApiMcp: { tag: "<your tag>" }      # built from src/aws-api-mcp
-  skillsMcp: { tag: "<your tag>" }      # built from skills-overlay/Dockerfile, carries the ops skills
+  skillsMcp: { tag: "<your tag>" }      # built with workshop/aiops-agent/buildspec.yaml, carries the ops skills
 opsSkills:
   enabled: [bedrock-operation-review, agentcore-ops-review, sagemaker-ai-ops-review]
 ```
@@ -311,10 +311,11 @@ at a pinned commit under `ops-skills/` with its Apache-2.0 `LICENSE` and `NOTICE
 sample code**: test them outside production. `ops-skills/UPSTREAM.md` lists the exact edits (two
 tool names renamed) and what was checked. `ops-skills/sync.sh` re-vendors them; the large
 `aws-eks-operations-review` (about 5 MB) is not included. The skills are baked in the image at
-`/payload/skills-optional`, so **the skills-mcp image must be rebuilt** (`skills-overlay/Dockerfile`)
-from this repo before `opsSkills.enabled` has any effect. The render fails when `opsSkills.enabled`
-is set while `images.skillsMcp.tag` is a published tag (v1 to v4), because those images do not
-carry the skills. `list_skills` reads descriptions with a
+`/payload/skills-optional`, so **the skills-mcp image must be rebuilt** from this repo with
+`workshop/aiops-agent/buildspec.yaml` (base from `src/skills-mcp` + `skills-overlay/Dockerfile`)
+before `opsSkills.enabled` has any effect. The render fails when `opsSkills.enabled` is set while
+`images.skillsMcp.tag` is a published tag (v1, v1.1, v2, v3 or v4, also pinned as `tag@sha256:...`),
+because those images do not carry the skills. `list_skills` reads descriptions with a
 YAML parser, so folded (`>`) and multi-line descriptions are no longer cut to `>` or to their first line.
 
 ### The `aws-api-mcp` tool and its role
