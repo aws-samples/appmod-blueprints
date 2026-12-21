@@ -138,7 +138,7 @@ every runtime-generated secret must be pushed to Secrets Manager — via an ESO
 **Worked example — the Langfuse OIDC client secret (verified in the repo).** The
 `LANGFUSE_CLIENT_SECRET` is generated at runtime by Keycloak and harvested by the
 `keycloak-config` Job (`get_client_secret "langfuse"`); it is in neither Git nor an
-`ExternalSecret`, so it is squarely in the gap category. PEEKS closes it the right way:
+`ExternalSecret`, so it is squarely in the gap category. The platform closes it the right way:
 immediately after writing the in-cluster `keycloak-clients` Secret, the same Job does a
 **synchronous push to Secrets Manager** (`<cluster>/keycloak-clients`,
 `put-secret-value`-or-`create-secret`; the Secret even carries
@@ -182,7 +182,7 @@ BackupPolicy CR (claim)
 │  iamRoleARN: <from claim; the platform *AWSBackup* service role, <backup-service-role-arn>>
 │  resources:
 │    - arn:aws:ec2:<region>:<account-id>:volume/*     (EBS volumes ONLY)
-│  conditions: platform.gitops.io/backup-tier + platform.gitops.io/spoke
+│  conditions: platform.gitops.io/backup-tier + eks:eks-cluster-name
 └────
 ```
 
@@ -248,26 +248,33 @@ conditions:
   stringEquals:
     - conditionKey: "aws:ResourceTag/platform.gitops.io/backup-tier"
       conditionValue: <tier>
-    - conditionKey: "aws:ResourceTag/platform.gitops.io/spoke"
-      conditionValue: <spokeName>
+    - conditionKey: "aws:ResourceTag/eks:eks-cluster-name"
+      conditionValue: <clusterName>
 ```
 
-Those two tags are placed on the EBS volume at provision time by the StorageClass
-(next section), so inclusion in a BackupPlan is a direct consequence of *which
-StorageClass a workload picked* — no imperative registration step.
+The tier tag is placed on the EBS volume at provision time by the StorageClass (next
+section). The cluster tag is not injected by the platform at all: EKS Auto Mode already
+stamps `eks:eks-cluster-name=<cluster>` on every volume it provisions (it is the same tag
+Auto Mode requires before it will attach a volume, see
+[the hard part](#the-hard-part-restore-metadata-az-placement-and-the-static-pv-bind)).
+Matching it scopes a selection to one cluster without putting the cluster name into a
+StorageClass. Inclusion in a BackupPlan is therefore a direct consequence of *which
+StorageClass a workload picked* — no imperative registration step. (Confirm on a cluster,
+together with the tag-parameter spelling noted below, that Auto Mode stamps this tag on
+dynamically provisioned volumes in the target Region.)
 
 > **Use `conditions`, not `listOfTags` — the two combine differently.** ACK's
 > `BackupSelection` models both a `conditions` block (used above) and a `listOfTags`
 > block, and they are **not interchangeable**. Multiple keys inside `conditions`
 > (`stringEquals`) are combined with a Boolean **AND** — a volume must match
-> `backup-tier` **and** `spoke` to be selected, which is the intent here. `listOfTags`
+> `backup-tier` **and** `eks:eks-cluster-name` to be selected, which is the intent here. `listOfTags`
 > combines its entries with a Boolean **OR** — a volume matching *either* tag would be
 > selected, which would pull every spoke's volumes of a given tier (or every tier of a
-> given spoke) into one plan. The RGD must express the tier+spoke match through
+> given cluster) into one plan. The RGD must express the tier+spoke match through
 > `conditions`; a future contributor who moves it to `listOfTags` silently widens the
 > selection. This is pinned in the RGD and worth a comment at the point of use.
 
-## Tag propagation & resource adoption (reusing PEEKS platform mechanisms)
+## Tag propagation & resource adoption (reusing platform mechanisms)
 
 Two platform capabilities on `main` carry this design: a way to **propagate tags onto
 ACK objects**, and a way to **adopt pre-existing AWS resources**. The RGDs use both
@@ -275,7 +282,7 @@ directly.
 
 ### Platform tag propagation (`platformTags` → `awsTags` → ACK `spec.tags`)
 
-PEEKS threads a platform-wide tag map through the whole provisioning chain. The two
+The platform threads a platform-wide tag map through the whole provisioning chain. The two
 **ownership** tags — `platform.gitops.io/prefix` and `platform.gitops.io/cluster` — are
 **not** carried inside `awsTags`; they are derived from dedicated schema fields
 (`schema.spec.resourcePrefix` and `schema.spec.name`) and merged as built-ins, with the
@@ -331,14 +338,17 @@ merges `awsTags`:
 
 > **Important distinction.** `awsTags` on the vault/plan (platform ownership /
 > cost / retention tags on the *AWS Backup objects themselves*) is a **different
-> concern** from the `platform.gitops.io/backup-tier` + `platform.gitops.io/spoke` tags on the *EBS
-> volumes* that drive `BackupSelection` matching. The first describes the backup
+> concern** from the `platform.gitops.io/backup-tier` tag (plus the `eks:eks-cluster-name` tag Auto Mode
+> already sets) on the *EBS
+> volumes* that drive `BackupSelection` matching.
+> (`platform.gitops.io/spoke` survives only as a **recovery-point** tag set by the plan, which the
+> restore side queries; it is never stamped on a volume.) The first describes the backup
 > infrastructure; the second is the workload opt-in. Both flow through tag mechanisms,
 > but they tag different resources for different readers — do not conflate them.
 
 ### Resource adoption (`adopt-or-create`)
 
-PEEKS uses ACK's adoption annotations extensively (pod-identity policies/roles,
+The platform uses ACK's adoption annotations extensively (pod-identity policies/roles,
 cicd-pipeline ECR policies, the EKS RGD) to make GitOps **idempotent over
 pre-existing AWS resources** — so re-applying a manifest adopts the live resource
 instead of failing `…AlreadyExists`, and a redeploy of the same stack does not
@@ -399,13 +409,14 @@ the raw id reference.
 ## StorageClass tiers + volume tagging
 
 For `BackupSelection` to have anything to match, the EBS volumes must carry the
-`platform.gitops.io/backup-tier` and `platform.gitops.io/spoke` tags. That is the job of the tiered
-StorageClasses. Each tier StorageClass passes the tags to the EBS CSI driver via its
+`platform.gitops.io/backup-tier` tag (and the `eks:eks-cluster-name` tag that EKS Auto Mode
+sets itself). The tier tag is the job of the tiered StorageClasses. Each tier StorageClass passes the tags to the EBS CSI driver via its
 `tagSpecification_<N>` parameters; the driver stamps them onto every volume it
 dynamically provisions from that class:
 
 ```yaml
-# One StorageClass per tier; the EBS CSI driver copies these tags onto the volume.
+# One StorageClass per tier, with a FIXED name (backup-gold / backup-silver /
+# backup-bronze) identical on every cluster; the EBS CSI driver copies these tags onto the volume.
 # NOTE: the parameter that stamps custom tags under EKS Auto Mode is NOT settled — the
 # Auto Mode StorageClass parameter table documents neither `tagSpecification_<N>` (the
 # self-managed driver's form, shown here) nor a `tags` form. Confirm the exact spelling
@@ -413,7 +424,7 @@ dynamically provisions from that class:
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: <prefix>-<spokeName>-gold          # <prefix>-<spoke>-<tier>, passes name_is_ours
+  name: backup-gold                        # fixed name, same on every cluster
 provisioner: ebs.csi.eks.amazonaws.com
 reclaimPolicy: Retain          # gold = Retain (conditional, see below); silver/bronze = Delete
 volumeBindingMode: WaitForFirstConsumer
@@ -426,11 +437,12 @@ parameters:
   # tag-parameter spelling unconfirmed for Auto Mode — see note above
   tagSpecification_1: "platform.gitops.io/prefix=<prefix>"
   tagSpecification_2: "platform.gitops.io/backup-tier=gold"
-  tagSpecification_3: "platform.gitops.io/spoke=<spokeName>"
 ```
 
-`<spokeName>` is a single top-level value merged into every tier StorageClass as
-`platform.gitops.io/spoke=<spokeName>`, which is what scopes a spoke's backups to that spoke.
+The StorageClass carries **no cluster name**: a StorageClass is cluster-local, so the
+cluster is already implied by where it lives, and the `eks:eks-cluster-name` tag that
+Auto Mode stamps on each volume is what scopes a selection to that cluster. Only AWS
+objects that are unique per account (the `BackupVault`, below) keep the `<prefix>`.
 The `reclaimPolicy` is **not** uniform: `Retain` is **not** a restore precondition —
 recovery points are independent of the source volume and a restore always mints a *new*
 volume (see [The hard part](#the-hard-part-restore-metadata-az-placement-and-the-static-pv-bind)),
@@ -466,20 +478,20 @@ matters for a 1h-RPO tier.
 > therefore kept **only if** it is paired with a cleanup guardrail — the reaper in
 > [Teardown](#teardown--reaping-vaults-recovery-points-replicas-and-retained-volumes)
 > that deletes `Released` PVs whose recovery points are safely captured, scoped by the
-> same `platform.gitops.io/spoke` tag. Without that reaper, gold `Retain` is unbounded
+> same `eks:eks-cluster-name` tag. Without that reaper, gold `Retain` is unbounded
 > orphaned spend — exactly the residue the platform's teardown/cost sweepers exist to
 > catch. **Silver and bronze stay `reclaimPolicy: Delete`** precisely to avoid this.
 
-> **Tag namespace.** `platform.gitops.io/backup-tier` and `platform.gitops.io/spoke`
-> live in the same `platform.gitops.io/*` namespace the platform already stamps on its
+> **Tag namespace.** `platform.gitops.io/backup-tier`
+> lives in the same `platform.gitops.io/*` namespace the platform already stamps on its
 > ACK-created infra (`platform.gitops.io/prefix`, `platform.gitops.io/cluster`) via the
 > `awsTags` merge (see [Tag propagation](#platform-tag-propagation-platformtags--awstags--ack-spectags)).
 > They are applied by a different path, though: the infra keys ride the
-> `awsTags`→`spec.tags` merge onto the AWS Backup objects, whereas these opt-in keys are
+> `awsTags`→`spec.tags` merge onto the AWS Backup objects, whereas this opt-in key is
 > stamped onto the **EBS volumes** by the StorageClass `tagSpecification_<N>` parameter
 > (the EBS CSI path), because `BackupSelection` matches on the volumes, not on
-> namespaces. `<spokeName>` names the spoke and, on a hub, aligns with the
-> `platform.gitops.io/cluster` value the platform already sets.
+> namespaces. The cluster scope comes from `eks:eks-cluster-name`, which EKS Auto Mode
+> sets itself and which is not part of the `platform.gitops.io/*` namespace.
 
 ### StorageClass placement — extending `default-storage-class`
 
@@ -492,13 +504,14 @@ The tiered StorageClasses live alongside the platform's existing storage chart. 
   `storageclass.kubernetes.io/is-default-class: "true"`.
 - It emits **no tags** and has no per-tier variants.
 
-The three tier classes (`<prefix>-<spoke>-gold`, `<prefix>-<spoke>-silver`,
-`<prefix>-<spoke>-bronze`) extend that chart's pattern — same provisioner and binding
+The three tier classes (`backup-gold`, `backup-silver`, `backup-bronze` — fixed names,
+the same on every cluster, so a workload manifest does not change between clusters)
+extend that chart's pattern — same provisioner and binding
 mode — adding the tag parameters and the per-tier reclaim policy. They are rendered by
 the **`default-storage-class` chart**, which runs per spoke, **not** by the hub-side
 `BackupPolicy` RGD: a hub-side RGD cannot place a StorageClass into a spoke. The chart
-gains a `clusterName` entry in its `valuesObject` so it can stamp
-`platform.gitops.io/spoke=<spokeName>` per spoke. The existing single default class
+needs **no** per-cluster value: it does not take a `clusterName`, because nothing in the
+StorageClass depends on which cluster it is rendered into. The existing single default class
 stays the cluster default; the tier classes are additive and non-default, so workloads
 that do not opt into a tier keep the current behaviour unchanged.
 
@@ -511,12 +524,48 @@ Opting a workload into backup is declarative and auditable:
    is **not** what drives selection — nothing reads it for `BackupSelection` — so it may
    be dropped entirely; the real opt-in is the StorageClass a PVC picks (step 2).
 2. The workload's PersistentVolumeClaims reference the matching tier StorageClass
-   (`<prefix>-<spoke>-gold` / `<prefix>-<spoke>-silver` / `<prefix>-<spoke>-bronze`).
-3. The EBS CSI driver stamps `platform.gitops.io/backup-tier` and `platform.gitops.io/spoke` onto each
-   provisioned volume via the StorageClass `tagSpecification_<N>` parameters.
+   (`backup-gold` / `backup-silver` / `backup-bronze` — the same names on every cluster).
+3. The EBS CSI driver stamps `platform.gitops.io/backup-tier` onto each provisioned
+   volume via the StorageClass `tagSpecification_<N>` parameters, and EKS Auto Mode
+   stamps `eks:eks-cluster-name` itself.
 4. The `BackupSelection` for that tier matches those tags
-   (`aws:ResourceTag/platform.gitops.io/backup-tier` + `aws:ResourceTag/platform.gitops.io/spoke`) and the
-   volume is included in the tier's BackupPlan.
+   (`aws:ResourceTag/platform.gitops.io/backup-tier` + `aws:ResourceTag/eks:eks-cluster-name`)
+   and the volume is included in the tier's BackupPlan.
+
+### Who writes the PVC: the `volumes` field on `service-rollout`
+
+Application developers do not write PersistentVolumeClaims; they describe a workload
+through the `service-rollout` component (the `AppmodService` RGD). The opt-in therefore
+needs a place in that interface. The design adds an **optional** `volumes` list, absent
+by default so existing manifests render unchanged:
+
+```yaml
+# proposed AppmodService / service-rollout field (design only)
+spec:
+  volumes:                    # optional
+    - name: data
+      size: 10Gi
+      mountPath: /var/lib/app
+      backupTier: silver      # gold | silver | bronze | none   (default: none)
+```
+
+The component creates the PVC for each entry and sets `storageClassName` from
+`backupTier`: `gold|silver|bronze` select `backup-gold|backup-silver|backup-bronze`, and
+`none` leaves the cluster default class (untagged, so **not** backed up). The developer
+never names a StorageClass, which also keeps the fixed names an implementation detail of
+the platform.
+
+**Workload type constraint.** `service-rollout` renders an Argo Rollout, and an EBS
+volume is `ReadWriteOnce`: it attaches to one node and cannot be shared across the
+replicas of a Rollout. A tiered volume therefore needs a **StatefulSet-style workload**
+(one PVC per replica from `volumeClaimTemplates`, which is also the shape the restore
+sequencing above assumes). The `volumes` field is accepted only on that workload type;
+how `service-rollout` exposes a StatefulSet variant is left to the implementation PR.
+
+**Who uses it in v1.** First the **platform add-ons** that keep state on EBS (Keycloak,
+GitLab, Grafana, Backstage, Ray, Hugging Face model cache), which pick a tier through
+their own chart values and the same StorageClasses. Application developers follow as a
+fast-follow, through the `volumes` field above.
 
 There is **no central ConfigMap** and no platform ticket: the opt-in lives next to the
 workload. But **auditing what is actually backed up must query the volumes, not the
@@ -530,7 +579,7 @@ of coverage. So the authoritative audit is over AWS resources:
 # AUTHORITATIVE: which volumes are actually in a tier's BackupSelection (AWS truth)
 aws ec2 describe-volumes \
   --filters "Name=tag:platform.gitops.io/backup-tier,Values=gold" \
-            "Name=tag:platform.gitops.io/spoke,Values=<spokeName>" \
+            "Name=tag:eks:eks-cluster-name,Values=<clusterName>" \
   --query 'Volumes[].{id:VolumeId,az:AvailabilityZone}'
 
 # INTENT ONLY (not proof of backup): namespaces that asked for a tier
@@ -572,18 +621,18 @@ RestoreSelection CR (claim)
    ▼
 ┌─ a Kubernetes Job (or ACK controller once a RestoreJob CRD exists)
 │  that resolves the recovery point by recoveryPointTags
-│  (platform.gitops.io/spoke + platform.gitops.io/backup-tier, newest ≤ recoveryPointAt)
+│  (platform.gitops.io/spoke + platform.gitops.io/backup-tier recovery-point tags, newest ≤ recoveryPointAt)
 │  then drives the restore in four steps:
 │    1. backup:GetRecoveryPointRestoreMetadata → the required EBS restore metadata
 │    2. backup:StartRestoreJob (returns a RestoreJobId only)
 │    3. poll backup:DescribeRestoreJob → CreatedResourceArn (an ARN; parse the
 │       vol-... volume id out of it — it is NOT a bare volume id)
 │    4. ec2:CreateTags on the new volume:
-│         eks:eks-cluster-name=<target>          → REQUIRED or Auto Mode won't attach it
-│         platform.gitops.io/spoke=<TARGET spoke> → the spoke being restored INTO, not the
-│                                                   source (a source tag would let a
+│         eks:eks-cluster-name=<target>          → REQUIRED or Auto Mode won't attach it,
+│                                                   and it is the TARGET cluster, not the
+│                                                   source (a source value would let a
 │                                                   same-Region blue/green restore be
-│                                                   re-selected by the SOURCE spoke's
+│                                                   re-selected by the SOURCE cluster's
 │                                                   BackupSelection)
 │         platform.gitops.io/backup-tier=<tier>  → so it re-enters its tier's selection
 │         platform.gitops.io/prefix=<prefix>     → REQUIRED so teardown step 5 can find
@@ -643,12 +692,13 @@ with `FailedAttachVolume`. `StartRestoreJob` copies source tags only when
 `CopySourceTagsToRestoredResource` is true, and even then the copied value names the
 **source** cluster — so blue/green, clone and DR restores still fail to attach. The
 orchestrator must therefore `ec2:CreateTags` the new volume with
-`eks:eks-cluster-name=<target-cluster>` **plus** the `platform.gitops.io/backup-tier`,
-the `platform.gitops.io/spoke` of the **target** spoke (the one being restored into —
-using the *source* spoke's value would let a same-Region blue/green restore be picked up
-by the source spoke's `BackupSelection`), and `platform.gitops.io/prefix` (so the
-teardown reaper can later find the detached volume by the prefix tag), so the restored
-volume re-enters the correct tier's `BackupSelection` **before** the pod is scheduled.
+`eks:eks-cluster-name=<target-cluster>` (the cluster being restored **into** — using the
+*source* cluster's value would let a same-Region blue/green restore be picked up by the
+source cluster's `BackupSelection`) **plus** `platform.gitops.io/backup-tier` and
+`platform.gitops.io/prefix` (so the teardown reaper can later find the detached volume
+by the prefix tag). That one cluster tag is also what scopes the volume to the target's
+selection, so the restored volume re-enters the correct tier's `BackupSelection`
+**before** the pod is scheduled.
 
 The restore side of the `<prefix>-cluster-mgmt-backup` controller role is therefore not
 enough on its own — the restore Job needs its own identity with
@@ -692,7 +742,7 @@ spec:
                                                        # Delete for silver/bronze — otherwise the
                                                        # silver/bronze orphan this design avoids
                                                        # comes back for restored volumes
-  storageClassName: <prefix>-<spokeName>-gold          # match the PVC's class, so Argo's
+  storageClassName: backup-gold                         # match the PVC's class (fixed tier name), so Argo's
                                                        # dynamic PVC binds here not to a new disk
   claimRef:                                            # PRE-BIND to the exact PVC → no race
     namespace: <workload-ns>
@@ -717,12 +767,11 @@ scheduler only places the stateful pod on a node in the restored volume's AZ). T
 orchestrator fills `storage`, `<restored-volume-az>`, and `volumeHandle` from the
 restore-job output and the restore metadata. **Before creating this PV**, the
 orchestrator must `ec2:CreateTags` the new volume with `eks:eks-cluster-name=<target>`
-(or Auto Mode never attaches it) **and** the `platform.gitops.io/backup-tier`, the
-`platform.gitops.io/spoke` of the **target** spoke, and the `platform.gitops.io/prefix`
-tags (so the restored volume is re-selectable by the next backup cycle under the correct
-spoke, and findable by the teardown reaper — otherwise the restored data silently falls
-out of its tier's `BackupSelection`, or a source-spoke tag pulls it into the wrong
-selection).
+(or Auto Mode never attaches it) **and** the `platform.gitops.io/backup-tier` and
+`platform.gitops.io/prefix` tags (so the restored volume is re-selectable by the next
+backup cycle under the target cluster, and findable by the teardown reaper — otherwise
+the restored data silently falls out of its tier's `BackupSelection`, or a source-cluster
+tag pulls it into the wrong selection).
 
 > **StatefulSets break the "Argo recreates the PVC empty, then we bind the PV"
 > assumption.** For a standalone PVC the static-PV `claimRef` above wins the race. But a
@@ -741,7 +790,7 @@ selection).
 
 The restore side depends on the backup side having tagged its recovery points. Because
 `BackupPlan.recoveryPointTags` stamps `platform.gitops.io/spoke` and `platform.gitops.io/backup-tier` on
-every recovery point (see [Tag propagation](#tag-propagation--resource-adoption-reusing-peeks-platform-mechanisms)),
+every recovery point (see [Tag propagation](#tag-propagation--resource-adoption-reusing-platform-mechanisms)),
 `RestoreSelection` can resolve "the newest gold recovery point for spoke X at or before
 time T" by tag query, with no out-of-band index. This is why the two tag concerns in
 this design are not optional decoration — the recovery-point tags are the join key the
@@ -766,7 +815,7 @@ point exists there, **but only if the DR vault's key is right**:
 - **Cross-account copy is out of scope for v1.** Cross-account copy with AWS-managed
   keys is not supported for resources that are not fully managed by AWS Backup, and the
   tier StorageClasses use `encrypted: "true"` → the AWS-managed `aws/ebs` key. Copying
-  into a spoke in a *different account* (which PEEKS supports) would require a CMK set in
+  into a spoke in a *different account* (which the platform supports) would require a CMK set in
   the StorageClass `kmsKeyId`, so it is deferred.
 - **Cost note.** An EBS copy into a vault with a *different* key is a **full (not
   incremental)** copy.
@@ -1072,7 +1121,7 @@ stay out of the restore), Argo-owns-Git correctness, and the quota profile. This
 deliberate design choice, not an omission — and it is the one point of this revision
 explicitly left open for the reviewer to disagree with.
 
-## RPO / RTO targets and a learner-visible verify path
+## RPO / RTO targets
 
 The tier table states an RPO and an RTO target per tier. Two caveats make those honest:
 
@@ -1085,26 +1134,38 @@ The tier table states an RPO and an RTO target per tier. Two caveats make those 
   read), and an **archive** restore takes **up to 72h**. The RTO also presumes the
   restore orchestration is in place.
 
-**A learner never sees a scheduled backup**, because silver fires at 02:00 UTC and
-bronze at 03:00 UTC — outside a workshop session. So the design includes an **on-demand
-verify path** that exercises the whole backup→restore loop in-session:
+## Workshop usage (PEEKS)
 
-```bash
-# 1. On-demand backup of a tagged volume (don't wait for the tier schedule).
-aws backup start-backup-job \
-  --backup-vault-name "<prefix>-<spoke>-gold" \
-  --resource-arn "arn:aws:ec2:<region>:<account-id>:volume/<vol-id>" \
-  --iam-role-arn "<backup-service-role-arn>"
+Everything above is platform-generic. This section holds what is specific to running the
+design inside a PEEKS workshop environment.
 
-# 2. Confirm it completed and a recovery point exists.
-aws backup list-backup-jobs --by-state COMPLETED \
-  --query 'BackupJobs[?BackupVaultName==`<prefix>-<spoke>-gold`].RecoveryPointArn'
-aws backup list-recovery-points-by-backup-vault \
-  --backup-vault-name "<prefix>-<spoke>-gold"
+- **Teardown default.** A workshop stack deletes everything on teardown (the reaper in
+  [Teardown](#teardown--reaping-vaults-recovery-points-replicas-and-retained-volumes)), with an
+  explicit **opt-out** for long-lived stacks that must keep their backup history.
+- **Fresh accounts.** `AWSBackupDefaultServiceRole` does not exist in a fresh workshop
+  account (see [the IAM shape](#the-iam-shape-this-design-provisions)); the platform
+  creates its own service role.
+- **On-demand verify path.** A participant never sees a scheduled backup, because silver
+  fires at 02:00 UTC and bronze at 03:00 UTC, outside a workshop session. The design
+  therefore includes an on-demand path that exercises the whole backup→restore loop
+  in-session:
 
-# 3. Restore into a scratch namespace and run a data check (see RestoreSelection),
-#    then delete the scratch namespace and the restored volume.
-```
+  ```bash
+  # 1. On-demand backup of a tagged volume (don't wait for the tier schedule).
+  aws backup start-backup-job \
+    --backup-vault-name "<prefix>-<spoke>-gold" \
+    --resource-arn "arn:aws:ec2:<region>:<account-id>:volume/<vol-id>" \
+    --iam-role-arn "<backup-service-role-arn>"
+
+  # 2. Confirm it completed and a recovery point exists.
+  aws backup list-backup-jobs --by-state COMPLETED \
+    --query 'BackupJobs[?BackupVaultName==`<prefix>-<spoke>-gold`].RecoveryPointArn'
+  aws backup list-recovery-points-by-backup-vault \
+    --backup-vault-name "<prefix>-<spoke>-gold"
+
+  # 3. Restore into a scratch namespace and run a data check (see RestoreSelection),
+  #    then delete the scratch namespace and the restored volume.
+  ```
 
 ## Teardown — reaping vaults, recovery points, replicas and retained volumes
 
@@ -1174,8 +1235,9 @@ Additional teardown facts the reaper must respect:
   the gold warm tier, 120d for the `gold-archive` tier), which would make teardown
   impossible — so v1 uses **no Vault
   Lock**.
-- **Workshop default.** Delete everything on teardown, with an explicit **opt-out** for
-  long-lived stacks that must keep their backup history.
+- **Default.** Delete everything on teardown, with an explicit **opt-out** for
+  long-lived stacks that must keep their backup history (the workshop default is in
+  [Workshop usage](#workshop-usage-peeks)).
 
 This reaper (and the gated-app/RBAC/IAMRoleSelector wiring in [Platform wiring
 required](#platform-wiring-required)) is the natural follow-up PR once this design
@@ -1197,7 +1259,7 @@ rationale for each is the [Recovery responsibility boundary](#recovery-responsib
   workloads need an application-level logical backup (`pg_basebackup` + WAL archiving,
   Kafka tiered storage, etc.) *on top of* the FS snapshot this design provides.
 - **Exposure / ingress** — backup/restore has no public endpoint, so exposure does not
-  feature. Where exposure *is* needed elsewhere, the existing PEEKS platform mechanism
+  feature. Where exposure *is* needed elsewhere, the existing platform mechanism
   is used; inventing an exposure mechanism is out of scope for this document.
 
 ## Platform capability & the IAM this design adds
@@ -1228,7 +1290,7 @@ specific runtime bump as "the latest".
 
 **3. Now — CRDs bundled by the capability.** The managed ACK capability bundles all
 three backup CRDs (`backupplans`, `backupselections`, `backupvaults` under
-`backup.services.k8s.aws`). This was observed on a current PEEKS hub as part of a large
+`backup.services.k8s.aws`). This was observed on a current hub as part of a large
 ACK CRD set across many service groups. **That live count is Region- and capability-
 version-specific** — the exact number of CRDs/groups depends on which Region and
 capability version the hub runs, and the fallback below exists precisely for a Region or
@@ -1244,16 +1306,16 @@ existing provisioning:
 
 | IAM piece | What it is | Where it is added |
 |---|---|---|
-| **Controller role** `<prefix>-cluster-mgmt-backup` | lets the backup controller call `backup:*` to create vaults/plans/selections | the **three** sites that mint the other `cluster-mgmt-*` roles (`scripts/create-cross-account-roles.sh`, `cluster-providers/kind-kro-ack/Taskfile.yaml`, `cluster-providers/kind-crossplane/Taskfile.yaml`) — each `for service in …` loop + policy map gains `backup` — **plus** a `backup-<cluster>` `IAMRoleSelector` in `multi-acct` (without it ACK creates the CR and never reconciles it) |
+| **Controller role** `<prefix>-cluster-mgmt-backup` | lets the backup controller call `backup:*` to create vaults/plans/selections | the **three** sites that mint the other `cluster-mgmt-*` roles (`scripts/create-cross-account-roles.sh`, `cluster-providers/kind-kro-ack/Taskfile.yaml`, `cluster-providers/kind-crossplane/Taskfile.yaml`) — each `for service in …` loop + policy map gains `backup` — **plus** a `backup-<cluster>` `IAMRoleSelector` in **both** selector lists, `multi-acct` (the hub) and `kro-clusters` (the spokes) (without it ACK creates the CR and never reconciles it) |
 | **Backup service role** (platform-created) | the role AWS Backup assumes to act on selected resources and to run restores; `BackupSelection.iamRoleARN` / `RestoreSelection` reference it | platform IAM; its **name must match `*AWSBackup*`** (see PassRole note) and it carries `AWSBackupServiceRolePolicyForBackup` + `AWSBackupServiceRolePolicyForRestores` |
-| **Restore Job role** | Pod Identity role in the cluster where the restore Job runs | platform IAM; permissions below |
+| **Restore Job role** | Pod Identity role in the cluster where the restore Job runs | platform IAM, added to **both** pod-identity charts: `ack-pod-identity` (kind-kro-ack) **and** `crossplane-pod-identity` (kind-crossplane); permissions below |
 | **Cluster IAM Role tag grant** | lets EKS Auto Mode stamp custom `platform.gitops.io/*` tags on provisioned EBS volumes | EKS Cluster IAM Role (already noted in [StorageClass tiers](#storageclass-tiers--volume-tagging)) |
 
 Three facts correct the earlier "ships the one IAM piece" framing:
 
 - **The AWS Backup service role is NOT auto-present.** `AWSBackupDefaultServiceRole` is
   created on **first console use**, or manually via the CLI — it does **not** exist in a
-  fresh workshop account by default. The design must create it (or an equivalent
+  fresh account by default. The design must create it (or an equivalent
   platform-named service role), not assume it exists.
 - **PassRole is name-scoped.** `AWSBackupFullAccess` grants `iam:PassRole` only on role
   names matching `arn:aws:iam::*:role/*AwsBackup*` / `*AWSBackup*` (to
@@ -1297,11 +1359,23 @@ against the repo:
 - **b. RBAC.** The `eks-capabilities-rbac` ClusterRole has **no** `backup.services.k8s.aws`
   rule (and no `storage.k8s.io`), so the kro capability cannot create the CRs as-is. Add
   the rule (same lesson as #1110).
-- **c. IAMRoleSelector.** `multi-acct/iam-role-selectors.yaml` ends at `rds`; without a
-  `backup-<cluster>` selector ACK creates the CR and never reconciles it.
+- **c. IAMRoleSelector.** Two lists carry the per-cluster selectors and **both** end at
+  `rds`: `gitops/addons/charts/multi-acct/templates/iam-role-selectors.yaml` (the hub's
+  own) and `gitops/abstractions/kro/kro-clusters/templates/iam-role-selectors.yaml` (every
+  spoke). Add `backup` to the service list of each, producing a `backup-<cluster>`
+  selector for the `backup.services.k8s.aws` group. A selector maps a **namespace** to
+  the `<prefix>-cluster-mgmt-backup` role, so the `BackupPolicy` instances must live in
+  the namespace named after their cluster (`<clusterName>` — the namespace
+  `namespaceSelector.names` already matches for that cluster's other ACK resources;
+  the hub's own namespace for the hub). A `BackupPolicy` created in any other namespace
+  is not covered, and ACK creates the CR and never reconciles it. The selectors, like
+  the others, must outlive the CRs they cover so teardown does not lose its role
+  mid-delete.
+  TODO: the scope of this wiring on the kind-crossplane provider is an open question,
+  tracked separately from this design.
 - **d. StorageClass home.** A hub-side RGD cannot place StorageClasses into a spoke. The
-  tier classes are rendered by the `default-storage-class` chart (add `clusterName` to
-  its `valuesObject`), **not** by the `BackupPolicy` RGD — and the doc's earlier
+  tier classes are rendered by the `default-storage-class` chart (which needs no
+  per-cluster value, since the class names are fixed), **not** by the `BackupPolicy` RGD — and the doc's earlier
   self-contradiction ("the RGD renders them") is corrected to the chart throughout.
 - **e. `RestoreSelection` is a SPOKE-side object with its own gated app.** The same rule
   as (d) applies to restore: `RestoreSelection` materializes a Kubernetes Job and a
@@ -1357,8 +1431,8 @@ All four PRs are **closed and replaced** by a single consolidated branch and PR
 
 1. Homes the tier StorageClasses on the `default-storage-class` chart pattern (see
    [StorageClass tiers + volume tagging](#storageclass-tiers--volume-tagging)).
-2. Uses the PEEKS tag-propagation and `adopt-or-create` mechanisms (see
-   [Tag propagation & resource adoption](#tag-propagation--resource-adoption-reusing-peeks-platform-mechanisms)) —
+2. Uses the platform tag-propagation and `adopt-or-create` mechanisms (see
+   [Tag propagation & resource adoption](#tag-propagation--resource-adoption-reusing-platform-mechanisms)) —
    `awsTags` on the vault/plan and `adopt-or-create` + `deletion-policy: retain`
    on the vault.
 3. Specifies the **`RestoreSelection` RGD** (see [Restore design](#restore-design--the-restoreselection-rgd))
@@ -1373,7 +1447,7 @@ All four PRs are **closed and replaced** by a single consolidated branch and PR
    workloads depend on (see
    [Cross-region restore & Secrets Manager replication](#cross-region-restore--secrets-manager-replication)),
    so a cross-region restore recovers data *and* the credentials that unlock it.
-6. Carries **no ingress / exposure content** — the PEEKS platform already has a
+6. Carries **no ingress / exposure content** — the platform already has a
    validated exposure mechanism, and backup has no public endpoint regardless.
 
 ## Known limitations (v1)
