@@ -821,7 +821,7 @@ tasks:
         HUB_CLUSTER='{{.HUB_CLUSTER_NAME}}' AWS_REGION='{{.AWS_REGION}}' \
           SCOPED_POLICY_ACCOUNT='{{.AWS_ACCOUNT_ID}}' RESOURCE_PREFIX='{{.RESOURCE_PREFIX}}' \
           sh '{{.ROOT_DIR}}/cluster-providers/common/scripts/iam-role-delete.sh' \
-          {{range $s := list "ec2" "eks" "iam" "ecr" "s3" "dynamodb" "secretsmanager" "rds"}}'{{$.RESOURCE_PREFIX}}-cluster-mgmt-{{$s}}' {{end}} \
+          {{range $s := list "ec2" "eks" "iam" "ecr" "s3" "dynamodb" "secretsmanager" "rds" "sqs"}}'{{$.RESOURCE_PREFIX}}-cluster-mgmt-{{$s}}' {{end}} \
           '{{.RESOURCE_PREFIX}}-model-prestage-role' '{{.RESOURCE_PREFIX}}-ray-worker-role' || RC=1
         exit $RC
 
@@ -880,9 +880,13 @@ tasks:
             dynamodb) echo "arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess";;
             secretsmanager) echo "arn:aws:iam::aws:policy/SecretsManagerReadWrite";;
             rds) echo "arn:aws:iam::aws:policy/AmazonRDSFullAccess arn:aws:iam::aws:policy/SecretsManagerReadWrite";;
+            # sqs: no AWS managed policy (AmazonSQSFullAccess is account-wide). The inline
+            # sqs-dora-queues policy below allows only the <prefix>-dora-* queues the
+            # devlake-spoke-queue addon creates.
+            sqs) echo "";;
           esac
         }
-        for service in ec2 eks iam ecr s3 dynamodb secretsmanager rds; do
+        for service in ec2 eks iam ecr s3 dynamodb secretsmanager rds sqs; do
           ROLE_NAME="{{.RESOURCE_PREFIX}}-cluster-mgmt-${service}"
           if aws iam get-role --role-name "$ROLE_NAME" >/dev/null 2>&1; then
             aws iam update-assume-role-policy --role-name "$ROLE_NAME" --policy-document "$TRUST_POLICY"
@@ -923,6 +927,18 @@ tasks:
             "Effect": "Allow",
             "Action": ["kms:CreateGrant","kms:DescribeKey","kms:GenerateDataKey","kms:GenerateDataKeyWithoutPlaintext","kms:Decrypt","kms:Encrypt","kms:ReEncryptFrom","kms:ReEncryptTo","kms:RetireGrant","kms:ListGrants","kms:ListAliases"],
             "Resource": "*"
+          }]
+        }'
+        # Inline policy for the SQS role: only the DORA rollout-event queues, one per spoke
+        # (devlake-spoke-queue addon). Keep in sync with kind-kro-ack/Taskfile.yaml and
+        # common/scripts/mgmt-roles-verify.sh.
+        SQS_ROLE="{{.RESOURCE_PREFIX}}-cluster-mgmt-sqs"
+        aws iam put-role-policy --role-name "$SQS_ROLE" --policy-name sqs-dora-queues --policy-document '{
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Action": ["sqs:CreateQueue","sqs:DeleteQueue","sqs:GetQueueAttributes","sqs:SetQueueAttributes","sqs:GetQueueUrl","sqs:TagQueue","sqs:UntagQueue","sqs:ListQueueTags"],
+            "Resource": "arn:aws:sqs:*:{{.AWS_ACCOUNT_ID}}:{{.RESOURCE_PREFIX}}-dora-*"
           }]
         }'
         # Allow ACK capability role to assume cluster-mgmt roles. The capability exists only

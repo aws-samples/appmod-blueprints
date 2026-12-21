@@ -113,6 +113,41 @@ spec:
               annotations:
                 summary: "PVC Pending: {{ "{{ $labels.namespace }}" }}/{{ "{{ $labels.persistentvolumeclaim }}" }} on cluster {{ "{{ $labels.cluster }}" }}"
                 description: "PVC has been Pending for >5m — likely a missing/incorrect StorageClass, an unhealthy provisioner, or a capacity limit."
+        {{- if .Values.amp.alerting.doraDeployment.enabled }}
+        # DORA deployment tracking (devlake-spoke-queue). A rollout event the hub's
+        # dora-deployments-<spoke> Sensor could not turn into a dora-record-deployment
+        # Workflow, even after its retries: the SQS message is already deleted, so that
+        # deployment is missing from DevLake. severity=info on purpose: not routed to the
+        # AIOps agent (the AlertManager routes warning|critical), shown as ALERTS in Grafana.
+        # Two cases: the counter grew (a later loss), or the series is new and already
+        # positive. Argo Events creates the series at 1 on the first exhausted retry, and
+        # increase() needs an earlier sample, so the first case alone misses the first loss.
+        - name: peeks-dora-deployment-tracking
+          rules:
+            - alert: DoraDeploymentNotRecorded
+              expr: |
+                (
+                  sum by (cluster, sensor_name) (
+                    increase(argo_events_action_retries_failed_total{sensor_name=~"dora-deployments-.+"}[15m])
+                  ) > 0
+                )
+                or
+                (
+                  sum by (cluster, sensor_name) (
+                    argo_events_action_retries_failed_total{sensor_name=~"dora-deployments-.+"}
+                  ) > 0
+                  unless
+                  sum by (cluster, sensor_name) (
+                    argo_events_action_retries_failed_total{sensor_name=~"dora-deployments-.+"} offset 15m
+                  )
+                )
+              labels:
+                severity: info
+                signal: dora-record-lost
+              annotations:
+                summary: "DORA deployment not recorded: Sensor {{ "{{ $labels.sensor_name }}" }} on cluster {{ "{{ $labels.cluster }}" }}"
+                description: "A rollout event could not be submitted as a dora-record-deployment Workflow after its retries; that deployment is missing from DevLake. Check the Sensor's logs (RBAC, the WorkflowTemplate, the hub API)."
+        {{- end }}
   providerConfigRef:
     name: default
 {{- end }}
