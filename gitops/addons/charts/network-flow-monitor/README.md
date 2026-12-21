@@ -11,6 +11,16 @@ application slowed down".
 Gate: `enable_network_flow_monitor` (default `false`), registry entry
 `network-flow-monitor` in `registry/observability.yaml`.
 
+## Cost
+
+**Amazon CloudWatch Network Flow Monitor is a paid CloudWatch feature.** Enabling
+`enable_network_flow_monitor` installs the agent on every node, and each node running it
+counts as one monitored resource. You are also charged for the CloudWatch metrics the
+service vends for those resources. Pricing varies by Region and changes over time: see
+the *CloudWatch Network Monitoring with flow monitoring* section of the
+[Amazon CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) page (Network
+Monitoring tab) before turning the gate on, especially on large or autoscaling fleets.
+
 ## What it renders
 
 Two ACK CRs, on the **hub**, in a namespace named after the **target** cluster:
