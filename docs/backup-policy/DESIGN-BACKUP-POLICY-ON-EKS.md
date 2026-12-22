@@ -34,7 +34,8 @@ more than a single role: a `<prefix>-cluster-mgmt-backup` controller role (added
 three sites that mint the other `cluster-mgmt-*` roles, plus an `IAMRoleSelector`), a
 platform-created AWS Backup **service role** whose name matches the `*AWSBackup*`
 pattern `AWSBackupFullAccess` scopes `iam:PassRole` to, a separate **restore Job**
-identity, and the **EKS Cluster IAM Role tag grant** already noted. The platform-
+identity. It reuses the **EKS Cluster IAM Role tag grant** that #1350 shipped on
+kind-kro-ack (kind-crossplane still lacks it, see the provider table). The platform-
 capability history that led here and the full IAM table are in
 [Platform capability & the IAM this design adds](#platform-capability--the-iam-this-design-adds).
 
@@ -259,9 +260,10 @@ Auto Mode requires before it will attach a volume, see
 [the hard part](#the-hard-part-restore-metadata-az-placement-and-the-static-pv-bind)).
 Matching it scopes a selection to one cluster without putting the cluster name into a
 StorageClass. Inclusion in a BackupPlan is therefore a direct consequence of *which
-StorageClass a workload picked* — no imperative registration step. (Confirm on a cluster,
-together with the tag-parameter spelling noted below, that Auto Mode stamps this tag on
-dynamically provisioned volumes in the target Region.)
+StorageClass a workload picked* — no imperative registration step. (#1350's
+[live test](https://github.com/aws-samples/appmod-blueprints/pull/1350#issuecomment-7738339186)
+saw both `eks:eks-cluster-name` and a `tagSpecification_<N>` custom tag on a dynamically
+provisioned volume of a kind-kro-ack cluster; re-check in each target Region.)
 
 > **Use `conditions`, not `listOfTags` — the two combine differently.** ACK's
 > `BackupSelection` models both a `conditions` block (used above) and a `listOfTags`
@@ -417,10 +419,8 @@ dynamically provisions from that class:
 ```yaml
 # One StorageClass per tier, with a FIXED name (backup-gold / backup-silver /
 # backup-bronze) identical on every cluster; the EBS CSI driver copies these tags onto the volume.
-# NOTE: the parameter that stamps custom tags under EKS Auto Mode is NOT settled — the
-# Auto Mode StorageClass parameter table documents neither `tagSpecification_<N>` (the
-# self-managed driver's form, shown here) nor a `tags` form. Confirm the exact spelling
-# ON A CLUSTER before authoring the classes.
+# The tag parameter is `tagSpecification_<N>: "key=value"`, the form the platform's default
+# gp3 class already uses on main (#1350, validated on a bound PVC under Auto Mode).
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -434,7 +434,6 @@ parameters:
   iops: "3000"
   throughput: "125"
   encrypted: "true"
-  # tag-parameter spelling unconfirmed for Auto Mode — see note above
   tagSpecification_1: "platform.gitops.io/prefix=<prefix>"
   tagSpecification_2: "platform.gitops.io/backup-tier=gold"
 ```
@@ -452,23 +451,41 @@ its purpose is **not** "needed to restore" but preserving the writes made **sinc
 last recovery point** when a PVC is deleted by mistake — a mistake-deletion window that
 matters for a 1h-RPO tier.
 
-> **Auto Mode custom tags need a Cluster IAM Role grant — otherwise no tag lands and
-> `BackupSelection` matches nothing.** These tier classes use the EKS **Auto Mode**
+> **Auto Mode custom tags need a Cluster IAM Role grant. This design reuses the one
+> #1350 shipped; it does not add a new one.** These tier classes use the EKS **Auto Mode**
 > provisioner (`ebs.csi.eks.amazonaws.com`), not the self-managed `aws-ebs-csi-driver`.
-> Under Auto Mode, `StorageClass` tagging is the supported way to stamp custom tags, but
-> AWS only applies them if the **EKS Cluster IAM Role is granted the matching tag
-> permissions** — custom `StorageClass` tags silently do **not** land otherwise ([Create
-> a storage class — *Custom Tags on Dynamically Provisioned Volumes*](https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html);
+> The managed `AmazonEKSBlockStoragePolicy` allows `ec2:CreateVolume` only when every
+> request tag key is in its allowlist (`eks:*`, `kubernetes.io/*`, `Name`, …), so a
+> custom key such as `platform.gitops.io/backup-tier` makes `CreateVolume` fail with
+> `UnauthorizedOperation` (an implicit deny in #1350's IAM policy simulation) and the PVC
+> stays `Pending` rather than getting an untagged volume ([Create a storage class — *Custom Tags on Dynamically Provisioned Volumes*](https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html);
 > [Custom AWS tags for EKS Auto resources](https://docs.aws.amazon.com/eks/latest/userguide/auto-cluster-iam-role.html#tag-prop)).
-> That makes the Cluster IAM Role tag grant a **second IAM deliverable** alongside the
-> `<prefix>-cluster-mgmt-backup` role (see
-> [Platform capability & the IAM this design adds](#platform-capability--the-iam-this-design-adds)):
-> without it the whole tag-matching contract is a no-op — the volumes carry no
-> `platform.gitops.io/*` tags, so every tier's `BackupSelection` matches zero volumes.
-> (The exact tag-parameter spelling under Auto Mode is unconfirmed: the Auto Mode
-> `StorageClass` parameter table documents **neither** `tagSpecification_<N>` (the
-> self-managed driver's form) **nor** a `tags` form, so the spelling must be settled on a
-> cluster before the classes are authored.)
+> #1350 added that grant to the kro/ACK cluster role: the `AutoModeCustomTags` inline
+> policy on `clusterRole` in `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml`
+> allows `ec2:CreateVolume`/`ec2:CreateSnapshot` when
+> `aws:RequestTag/eks:eks-cluster-name` is this cluster's name, and `ec2:CreateTags`/
+> `ec2:DeleteTags` on volumes and snapshots this cluster owns. It has no `aws:TagKeys`
+> restriction, so it already covers the `platform.gitops.io/*` keys of the tier classes.
+> The same PR made the default `gp3` class emit `tagSpecification_<N>` from `platformTags`,
+> and its [live test on a bound PVC](https://github.com/aws-samples/appmod-blueprints/pull/1350#issuecomment-7738339186)
+> confirmed that `CreateVolume` with the tag specification succeeds and that the
+> volume carries the custom tag and `eks:eks-cluster-name`.
+>
+> The grant exists today only on clusters whose cluster role comes from `rg-eks.yaml`.
+> Both maintained providers must reach parity before the tier classes ship:
+>
+> | Cluster role created by | Custom-tag grant on the cluster role (main) | `platform_tags` reaches `default-storage-class` | Tier classes on such a cluster | Needed for parity |
+> |---|---|---|---|---|
+> | **kind-kro-ack**: hub and kro spokes (`rg-eks.yaml` `clusterRole`) | yes, `AutoModeCustomTags` (#1350) | yes; `registry/core.yaml` forwards it when the cluster label is `provider=kro-ack`, and `hub:seed` writes it from `config.local.yaml` | work (tag path validated on a bound PVC in #1350) | nothing |
+> | **kind-crossplane**: hub and spokes (`cluster-role` in `gitops/abstractions/crossplane/platform-cluster/templates/composition.yaml`) | **no**, the role attaches only managed policies, `AmazonEKSBlockStoragePolicy` included | **no**; `core.yaml` renders `{}` off `kro-ack`, and the provider never writes `platform_tags` (the #1349 gap) | `CreateVolume` denied, PVC `Pending` | add the same two statements as a `RolePolicy` on the composition's cluster role, scoped by the cluster name; then lift the `provider == kro-ack` gate in `core.yaml` and seed `platform_tags` (provider parity, #905) |
+> | **terraform** (`cluster-providers/terraform/iam.tf`) | no, managed policies only | no | not supported | not in the parity pair; the tier classes stay off |
+> | **byoc** | owned by the operator | no | only if the operator adds an equivalent grant | documented prerequisite |
+>
+> The grant follows the template that created the cluster role, not the hub's provider.
+> Until the kind-crossplane row is closed, the implementation must render the tier classes
+> only where the grant exists, with the same `provider == kro-ack` selector that
+> `core.yaml` uses for `platformTags`. A tier class on a cluster without the grant breaks
+> provisioning for every PVC that uses it.
 
 > **`Retain` ≠ backup, and it leaks volumes.** On the **gold** tier `reclaimPolicy:
 > Retain` keeps the source volume alive but it is **not** a backup (a backup is the
@@ -502,7 +519,10 @@ The tiered StorageClasses live alongside the platform's existing storage chart. 
   single default `gp3` StorageClass (`provisioner: ebs.csi.eks.amazonaws.com`,
   `volumeBindingMode: WaitForFirstConsumer`, `encrypted: true`), marked
   `storageclass.kubernetes.io/is-default-class: "true"`.
-- It emits **no tags** and has no per-tier variants.
+- Since #1350 it emits one `tagSpecification_<N>` per `platformTags` entry (only on
+  `provider=kro-ack` clusters, see the table above), with an
+  `argocd.argoproj.io/sync-options: Replace=true,Force=true` annotation because
+  StorageClass parameters are immutable. It has no per-tier variants.
 
 The three tier classes (`backup-gold`, `backup-silver`, `backup-bronze` — fixed names,
 the same on every cluster, so a workload manifest does not change between clusters)
@@ -1267,7 +1287,8 @@ rationale for each is the [Recovery responsibility boundary](#recovery-responsib
 This design has no external blocker: the backup CRDs are present on the current
 platform. But the IAM is **more than one role** — a working end-to-end backup+restore
 needs a controller role at three mint sites, a platform-created AWS Backup **service**
-role, a separate **restore Job** identity, and the EKS Cluster IAM Role tag grant. This
+role and a separate **restore Job** identity, and it reuses the EKS Cluster IAM Role tag
+grant from #1350. This
 section records the capability history (so a reviewer understands why the obsolete
 side-load path exists), then specifies the full IAM shape and the platform wiring the
 RGD needs.
@@ -1309,7 +1330,7 @@ existing provisioning:
 | **Controller role** `<prefix>-cluster-mgmt-backup` | lets the backup controller call `backup:*` to create vaults/plans/selections | the **three** sites that mint the other `cluster-mgmt-*` roles (`scripts/create-cross-account-roles.sh`, `cluster-providers/kind-kro-ack/Taskfile.yaml`, `cluster-providers/kind-crossplane/Taskfile.yaml`) — each `for service in …` loop + policy map gains `backup` — **plus** a `backup-<cluster>` `IAMRoleSelector` in **both** selector lists, `multi-acct` (the hub) and `kro-clusters` (the spokes) (without it ACK creates the CR and never reconciles it) |
 | **Backup service role** (platform-created) | the role AWS Backup assumes to act on selected resources and to run restores; `BackupSelection.iamRoleARN` / `RestoreSelection` reference it | platform IAM; its **name must match `*AWSBackup*`** (see PassRole note) and it carries `AWSBackupServiceRolePolicyForBackup` + `AWSBackupServiceRolePolicyForRestores` |
 | **Restore Job role** | Pod Identity role in the cluster where the restore Job runs | platform IAM, added to **both** pod-identity charts: `ack-pod-identity` (kind-kro-ack) **and** `crossplane-pod-identity` (kind-crossplane); permissions below |
-| **Cluster IAM Role tag grant** | lets EKS Auto Mode stamp custom `platform.gitops.io/*` tags on provisioned EBS volumes | EKS Cluster IAM Role (already noted in [StorageClass tiers](#storageclass-tiers--volume-tagging)) |
+| **Cluster IAM Role tag grant** (reused, not new) | lets EKS Auto Mode create EBS volumes carrying custom `platform.gitops.io/*` tags | already on main for kind-kro-ack (`AutoModeCustomTags` in `rg-eks.yaml`, #1350); missing on the kind-crossplane composition cluster role, a parity gap tracked outside this design (table in [StorageClass tiers](#storageclass-tiers--volume-tagging)) |
 
 Three facts correct the earlier "ships the one IAM piece" framing:
 
@@ -1335,9 +1356,10 @@ Three facts correct the earlier "ships the one IAM piece" framing:
   absence.
 
 > **The Cluster IAM Role tag grant** (row 4) is a prerequisite of the whole tag-matching
-> contract, not an optional extra: without it EKS Auto Mode silently never stamps the
-> `platform.gitops.io/*` tags, so every `BackupSelection` matches zero volumes (see
-> [StorageClass tiers + volume tagging](#storageclass-tiers--volume-tagging)).
+> contract, not an optional extra: without it `CreateVolume` is denied for any PVC of a
+> tier class, so no tagged volume exists for a `BackupSelection` to match (see
+> [StorageClass tiers + volume tagging](#storageclass-tiers--volume-tagging)). The
+> implementation PR reuses the #1350 grant and adds none of its own.
 
 ### Platform wiring required
 
@@ -1440,8 +1462,8 @@ All four PRs are **closed and replaced** by a single consolidated branch and PR
 4. Specifies the full **IAM shape** the implementation needs (see
    [Platform capability & the IAM this design adds](#platform-capability--the-iam-this-design-adds)):
    the `<prefix>-cluster-mgmt-backup` controller role at its three mint sites, the
-   platform-created AWS Backup service role, the restore Job role, and the Cluster IAM
-   Role tag grant. This PR is **docs-only** — it delivers the design and that IAM shape,
+   platform-created AWS Backup service role and the restore Job role, and it reuses the
+   Cluster IAM Role tag grant from #1350. This PR is **docs-only** — it delivers the design and that IAM shape,
    not the IAM itself.
 5. Declares **Secrets Manager cross-region replication** for secrets that DR-region
    workloads depend on (see
