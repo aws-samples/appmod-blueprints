@@ -87,10 +87,15 @@ crossplane-base:
     # only where a managed resource needs it. Evidence (2026-12, one kro-ack hub and its two
     # spokes, read from the clusters): the hub has 0 managed resources and 0 composite
     # resources for dynamodb, rds and kubernetes; the spokes have none for amp, ec2, grafana,
-    # dynamodb, rds, kubernetes and the functions, only iam and eks. On kro-ack the PodIdentity
-    # kind behind the KubeVela trait aws-service-identity comes from kro (resource group
-    # pod-identity), not from the Crossplane composition xpodidentities, so it does not need
-    # the functions.
+    # dynamodb, rds, kubernetes and the functions, only iam and eks.
+    # The two functions stay on, on kro-ack too: the KubeVela trait aws-service-identity emits a
+    # platform.gitops.io/v1alpha1 PodIdentity claim, and only the Crossplane composition
+    # xpodidentities (abstractions/crossplane/pod-identity) serves it, calling
+    # function-environment-configs then function-patch-and-transform. The kro resource group
+    # podidentity.kro.run is another kind (group kro.run, other schema); nothing routes the trait
+    # to it. On kro-ack the trait is used by the aiops-agent (hub) and by the KubeVela path of
+    # the workshop apps (spokes, abstractions: true). The measured clusters had no such
+    # workload yet. Keep both functions until the trait has a kro/ACK backend.
     #   enabled: false       off on the hub and the spokes
     #   spokeEnabled: false  off on the spokes only
     # To bring one back on kro-ack, remove its flag or set it to true in an overrides.yaml
@@ -103,16 +108,12 @@ crossplane-base:
     #   kubernetes       composition xplatformclusters (platform-cluster), provider-kubernetes
     #                    ProviderConfig and its RBAC
     #   celFilter        composition xplatformclusters (platform-cluster)
-    #   environmentConfigs  compositions rds-aurora-mysql and xpodidentities (pod-identity)
-    #   spokes: amp, ec2, grafana (any managed resource of those groups on a spoke), and
-    #                    patchAndTransform (every composition that uses it)
+    #   spokes: amp, ec2, grafana (any managed resource of those groups on a spoke)
     functions:
       patchAndTransform:
         version: "v0.10.0"
-        spokeEnabled: false
       environmentConfigs:
         version: "v0.3.0"
-        enabled: false
       celFilter:
         version: "v0.2.0"
         enabled: false

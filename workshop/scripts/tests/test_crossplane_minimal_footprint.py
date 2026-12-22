@@ -38,9 +38,9 @@ COMPOSITION_CHARTS = [os.path.join(REPO, "gitops", "abstractions", "crossplane",
                       for d in ("aws-resources", "platform-cluster", "pod-identity")]
 CORE_VALUES = os.path.join(REPO, "gitops", "addons", "configs", "crossplane", "values.yaml")
 
-HUB_OFF = {"providers": {"rds", "dynamodb", "kubernetes"}, "functions": {"environmentConfigs", "celFilter"}}
+HUB_OFF = {"providers": {"rds", "dynamodb", "kubernetes"}, "functions": {"celFilter"}}
 SPOKE_OFF = {"providers": {"rds", "dynamodb", "kubernetes", "amp", "ec2", "grafana"},
-             "functions": {"environmentConfigs", "celFilter", "patchAndTransform"}}
+             "functions": {"celFilter"}}
 PROVIDER_PKG = {"family": "upbound-provider-family-aws", "iam": "provider-aws-iam", "ec2": "provider-aws-ec2",
                 "eks": "provider-aws-eks", "rds": "provider-aws-rds", "dynamodb": "provider-aws-dynamodb",
                 "amp": "provider-aws-amp", "grafana": "provider-aws-grafana", "kubernetes": "provider-kubernetes"}
@@ -134,9 +134,10 @@ def test_kro_ack_hub_renders_only_what_the_hub_uses(tmp_path):
 def test_kro_ack_spoke_renders_only_iam_eks_and_family(tmp_path):
     docs = render(tmp_path, registry_values(minimal=True), "spoke")
     assert names(docs, "Provider") == {"upbound-provider-family-aws", "provider-aws-iam", "provider-aws-eks"}
-    assert names(docs, "Function") == set()
+    # the two functions of xpodidentities (aws-service-identity trait) stay on
+    assert names(docs, "Function") == {"function-patch-and-transform", "function-environment-configs"}
     # No runtime config, service account, identity or role is left behind for a disabled provider
-    assert names(docs, "DeploymentRuntimeConfig") == {"iam-drc", "eks-drc"}
+    assert names(docs, "DeploymentRuntimeConfig") == {"iam-drc", "eks-drc", "function-drc"}
     assert names(docs, "PodIdentityAssociation") == set()
     assert names(docs, "ServiceAccount") >= {"provider-aws-iam", "provider-aws-eks"}
     assert not {"provider-aws-ec2", "provider-aws-amp", "provider-aws-grafana", "provider-aws-rds",
@@ -272,14 +273,111 @@ def test_crossplane_compositions_find_their_functions_and_providers(tmp_path):
                 assert PROVIDER_PKG[key] in provs, f"{role}: {name} needs {PROVIDER_PKG[key]}, not rendered"
 
 
+KUBEVELA_CHART = os.path.join(REPO, "gitops", "addons", "charts", "kubevela")
+needs_vela = pytest.mark.skipif(shutil.which("vela") is None, reason="vela not installed")
+
+# A Deployment component, so the trait (appliesToWorkloads deployments.apps) renders offline
+# without the chart's autodetect ComponentDefinitions.
+PROBE_COMPONENT = """
+apiVersion: core.oam.dev/v1beta1
+kind: ComponentDefinition
+metadata: {name: probe-deploy}
+spec:
+  workload:
+    definition: {apiVersion: apps/v1, kind: Deployment}
+  schematic:
+    cue:
+      template: |
+        output: {
+          apiVersion: "apps/v1"
+          kind: "Deployment"
+          metadata: name: context.name
+          spec: {
+            selector: matchLabels: app: context.name
+            template: {
+              metadata: labels: app: context.name
+              spec: containers: [{name: context.name, image: "nginx"}]
+            }
+          }
+        }
+        parameter: {}
+"""
+PROBE_APP = """
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata: {name: probe, namespace: team-x}
+spec:
+  components:
+    - name: web
+      type: probe-deploy
+      traits:
+        - type: aws-service-identity
+"""
+
+
+def trait_claims(tmp_path):
+    """(apiVersion, kind) of the claims the aws-service-identity trait emits, from vela dry-run."""
+    chart = tmp_path / "kubevela"
+    shutil.copytree(KUBEVELA_CHART, chart)
+    meta = load(chart / "Chart.yaml")
+    meta.pop("dependencies", None)  # only the definitions are needed, not the vela-core subchart
+    (chart / "Chart.yaml").write_text(yaml.safe_dump(meta))
+    res = subprocess.run(["helm", "template", "kv", str(chart), "--set", "global.clusterName=c",
+                          "--set", "global.awsRegion=us-west-2"], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    defs = tmp_path / "defs"
+    defs.mkdir()
+    trait = next(d for d in yaml.safe_load_all(res.stdout)
+                 if d and d["kind"] == "TraitDefinition" and d["metadata"]["name"] == "aws-service-identity")
+    (defs / "trait.yaml").write_text(yaml.safe_dump(trait))  # vela reads one definition per file
+    (defs / "probe.yaml").write_text(PROBE_COMPONENT)
+    app = tmp_path / "app.yaml"
+    app.write_text(PROBE_APP)
+    res = subprocess.run(["vela", "dry-run", "--offline", "-d", str(defs), "-f", str(app)],
+                         capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    out = res.stdout[res.stdout.index("---"):] if "---" in res.stdout else res.stdout
+    docs = [d for d in yaml.safe_load_all(out) if isinstance(d, dict) and "kind" in d]
+    return {(d["apiVersion"], d["kind"]) for d in docs if d["kind"] not in
+            ("Deployment", "Role", "RoleBinding", "Policy", "RolePolicyAttachment")}
+
+
+def claim_compositions():
+    """claim (apiVersion, kind) -> functions of the Composition serving it, from the XRDs."""
+    xrds, comps = {}, {}
+    for chart in COMPOSITION_CHARTS:
+        res = subprocess.run(["helm", "template", "x", chart], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        for d in yaml.safe_load_all(res.stdout):
+            if not d:
+                continue
+            if d["kind"] == "CompositeResourceDefinition" and d["spec"].get("claimNames"):
+                for v in d["spec"]["versions"]:
+                    xrds[(f'{d["spec"]["group"]}/{v["name"]}', d["spec"]["claimNames"]["kind"])] = \
+                        (f'{d["spec"]["group"]}/{v["name"]}', d["spec"]["names"]["kind"])
+            elif d["kind"] == "Composition":
+                ref = d["spec"]["compositeTypeRef"]
+                comps[(ref["apiVersion"], ref["kind"])] = {s["functionRef"]["name"]
+                                                           for s in d["spec"].get("pipeline", [])}
+    return {claim: comps[xr] for claim, xr in xrds.items() if xr in comps}
+
+
 @needs_helm
-def test_kro_ack_minimal_footprint_drops_what_xpodidentities_needs(tmp_path):
-    """The other side of the gate: on kro-ack the PodIdentity kind comes from kro, and the
-    Crossplane composition's first function is not rendered (this is why the gate exists)."""
-    deps = {n: f for n, f, _ in composition_dependencies()}
-    fns = names(render(tmp_path, registry_values(minimal=True), "hub"), "Function")
-    assert "function-environment-configs" in deps["xpodidentities"]
-    assert "function-environment-configs" not in fns
+@needs_vela
+@pytest.mark.parametrize("minimal", [False, True])
+@pytest.mark.parametrize("role", ["hub", "spoke"])
+def test_aws_service_identity_claim_finds_its_functions_on_every_provider(tmp_path, minimal, role):
+    """The trait's PodIdentity claim is served only by the Crossplane composition xpodidentities,
+    on kro-ack too (kro's podidentity.kro.run is another group): the functions it calls must be
+    rendered on hubs and spokes whatever the provider."""
+    claims = trait_claims(tmp_path)
+    assert ("platform.gitops.io/v1alpha1", "PodIdentity") in claims, claims
+    served = claim_compositions()
+    fns = names(render(tmp_path, registry_values(minimal=minimal), role), "Function")
+    for claim in claims:
+        assert claim in served, f"no Crossplane composition serves {claim}"
+        assert served[claim], claim
+        assert served[claim] <= fns, f"{role} minimal={minimal}: {claim} needs {served[claim] - fns}"
 
 
 # ---- requests ------------------------------------------------------------------------------
