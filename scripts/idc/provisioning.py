@@ -76,3 +76,171 @@ def decide_provisioning_action(page_text: str, enable_visible: bool) -> tuple[st
         f"no provisioning Enable button found and provisioning method is "
         f"{method!r}, not SCIM: refusing to assume it is already enabled"
     )
+
+
+# --- Multi-IdP console (2026-12) ---------------------------------------------------------
+# Settings > Identity source now lists an "Identity providers (N)" table. The "Change
+# identity source" wizard requires a "Provider name", and automatic provisioning (SCIM)
+# moved from a Settings-level Enable button to the identity provider's own page: an
+# "Automatic provisioning" section with a Status field, an "Access tokens (N)" table and a
+# "Generate token" button. IAM Identity Center allows at most 2 SCIM access tokens.
+
+PROVIDER_NAME = "keycloak"
+MAX_SCIM_TOKENS = 2
+
+# Role and accessible name first, then the placeholder. The old wizard has no such field,
+# so the caller skips the fill when none of these is visible.
+PROVIDER_NAME_INPUT_SELECTORS = [
+    'role=textbox[name="Provider name"]',
+    'input[placeholder="Enter provider name"]',
+]
+GENERATE_TOKEN_SELECTORS = [
+    'role=button[name="Generate token"]',
+    '[data-testid="generate-token"]',
+    'button:has-text("Generate token")',
+]
+
+
+def provider_link_selectors(name: str = PROVIDER_NAME) -> list[str]:
+    """Selectors for the identity provider's link in the "Identity providers" table."""
+    return [
+        f'table >> role=link[name="{name}"]',
+        # Exact text, quoted: the console's link nests its label, which defeats :text-is().
+        f'table a >> text="{name}"',
+    ]
+
+
+_IDP_TABLE_RE = re.compile(r"Identity providers\s*\(\d+\)")
+_TOKENS_RE = re.compile(r"Access tokens\s*\((\d+)\)")
+_REQUIRED_RE = re.compile(r"([A-Z][\w ]{0,60} is required\.)")
+
+
+def is_identity_providers_layout(page_text: str) -> bool:
+    """True on the multi-IdP Settings page (an "Identity providers (N)" table)."""
+    return bool(_IDP_TABLE_RE.search(page_text or ""))
+
+
+EXTERNAL = "external"
+DIRECTORY = "directory"
+
+_OLD_SOURCE_RE = re.compile(
+    r"Identity source\s*\n\s*(External identity provider|Identity Center directory)"
+)
+
+
+def identity_source_state(page_text: str, provider_listed: bool) -> str | None:
+    """What the Identity source tab shows before the wizard is opened.
+
+    * EXTERNAL  — an earlier run already switched to Keycloak: the multi-IdP table lists
+                  the provider (``provider_listed``), or the old layout's "Identity source"
+                  field reads "External identity provider". A retry must not reopen the
+                  Change identity source wizard: it goes straight to SCIM.
+    * DIRECTORY — still the Identity Center directory (or a providers table without our
+                  provider): run the wizard.
+    * None      — the tab has not rendered either signal yet: keep polling.
+    """
+    text = page_text or ""
+    if provider_listed:
+        return EXTERNAL
+    if is_identity_providers_layout(text):
+        return DIRECTORY
+    m = _OLD_SOURCE_RE.search(text)
+    if m:
+        return EXTERNAL if m.group(1) == "External identity provider" else DIRECTORY
+    return None
+
+
+def provider_scim_status(page_text: str) -> str | None:
+    """The "Status" under the provider page's "Automatic provisioning" section, lower-cased."""
+    text = page_text or ""
+    i = text.find("Automatic provisioning")
+    if i < 0:
+        return None
+    m = re.search(r"\nStatus\s*\n\s*([^\n]+)", text[i:])
+    return m.group(1).strip().lower() if m else None
+
+
+def scim_token_count(page_text: str) -> int | None:
+    m = _TOKENS_RE.search(page_text or "")
+    return int(m.group(1)) if m else None
+
+
+def decide_provider_scim_action(page_text: str) -> tuple[str, str]:
+    """Return (action, reason) on the identity provider's page. Both ENABLE and
+    REGENERATE mean "click Generate token"; they only differ in what the page proves.
+
+    * ENABLE     — status Disabled: the first token enables SCIM.
+    * REGENERATE — status Enabled (a re-run): a new token, the old one cannot be read again.
+    * ERROR      — status or token count not on the page, an unknown status, or the
+                   provider already holds the maximum number of tokens (never delete one).
+    """
+    status = provider_scim_status(page_text)
+    count = scim_token_count(page_text)
+    if status is None or count is None:
+        return ERROR, (
+            f"automatic provisioning status ({status!r}) or access token count ({count!r}) "
+            "not found on the identity provider page"
+        )
+    if count >= MAX_SCIM_TOKENS:
+        return ERROR, (
+            f"the identity provider already has {count} SCIM access tokens (maximum "
+            f"{MAX_SCIM_TOKENS}): delete an unused one on its page, then re-run"
+        )
+    if status == "disabled":
+        return ENABLE, f"automatic provisioning disabled, {count} token(s): generate the first one"
+    if status == "enabled":
+        return REGENERATE, f"automatic provisioning enabled, {count} token(s): generate a new one"
+    return ERROR, f"unknown automatic provisioning status {status!r}"
+
+
+def wizard_validation_error(page_text: str) -> str | None:
+    """The first "<Field> is required." message on a console wizard page, or None."""
+    m = _REQUIRED_RE.search(page_text or "")
+    return m.group(1) if m else None
+
+
+def wizard_did_not_advance(page_text: str, button_texts: list[str]) -> str | None:
+    """Why the Change identity source wizard is still on its "Configure external identity
+    provider" step after Next, or None when it moved on.
+
+    Only the last (confirm) step has no Next button, so a visible Next means the click did
+    nothing, whatever validation message the console shows (or does not show).
+    """
+    required = wizard_validation_error(page_text)
+    if required:
+        return required
+    if any((t or "").strip() == "Next" for t in button_texts):
+        return "the Next button is still shown"
+    return None
+
+
+# Text of the page's visible buttons, for wizard_did_not_advance().
+VISIBLE_BUTTON_TEXTS_JS = """() => Array.from(document.querySelectorAll("button"))
+    .filter(b => b.getClientRects().length > 0 && getComputedStyle(b).visibility !== "hidden")
+    .map(b => b.innerText.trim())"""
+
+
+_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=:_\-]{60,}")
+_SHOW_TOKEN_LABELS = ("Show token", "Show access token")
+
+
+def token_dialog_ready(strings: list[str]) -> bool:
+    """True once the SCIM token dialog holds a token-like value or a Show token control.
+
+    The provider page's dialog opens with its title and Close only and fills the token in
+    a few seconds later.
+    """
+    for s in strings:
+        s = (s or "").strip()
+        if _TOKEN_RE.fullmatch(s) or s in _SHOW_TOKEN_LABELS:
+            return True
+    return False
+
+
+# A step-10 failure happens after Generate token (or Enable) was clicked: the new token
+# counts toward the 2-token maximum even though nobody read it.
+UNREAD_TOKEN_HINT = (
+    "a SCIM access token may have been generated but not read: delete it on the identity "
+    "provider page (Access tokens) before re-running, or the next run stops at the "
+    f"{MAX_SCIM_TOKENS}-token maximum"
+)
