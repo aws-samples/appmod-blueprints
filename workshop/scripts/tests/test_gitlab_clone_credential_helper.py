@@ -184,3 +184,44 @@ def test_migration_skipped_when_helper_not_ready(env):
     assert "Retry: task workshop:gitlab:credential-helper" in r.stdout
     assert "remote not rewritten" in r.stdout
     assert SECRET not in r.stdout + r.stderr
+
+
+# --- review r3: readiness means this workshop's username AND credential ------------
+
+def _seed_generic(env, user, password):
+    # An older credential still answering for the host through the inherited generic
+    # helper, as when gitlab:credential-helper failed before resetting this host's list.
+    from urllib.parse import quote
+    env["generic"].write_text("https://%s:%s@%s\n" % (quote(user, safe=""), quote(password, safe=""), DOMAIN))
+
+
+@pytest.mark.parametrize("user,password", [
+    ("olduser", SECRET),           # another username, same credential
+    (USER, "stale-password"),      # the workshop username, an outdated credential
+    ("olduser", "stale-password"),
+])
+def test_migration_skipped_when_helper_answers_another_credential(env, user, password):
+    home = env["home"]
+    old = "https://%s:pw@%s/%s/java.git" % (USER, DOMAIN, USER)
+    dest = _clone_with_origin(home, "java", old)
+    _seed_generic(env, user, password)
+    r = _run(_render(_block("gitlab:clone-repos")), env["env"])
+    assert r.returncode == 0, r.stderr
+    assert _origin(dest) == old
+    assert "credential helper is not ready" in r.stdout
+    assert "remote not rewritten" in r.stdout
+    out = r.stdout + r.stderr
+    assert SECRET not in out and "stale-password" not in out and "olduser" not in out
+
+
+def test_migration_runs_when_generic_helper_answers_the_workshop_credential(env):
+    # Control for the test above: the same path with the expected answer rewrites.
+    home = env["home"]
+    old = "https://%s:pw@%s/%s/java.git" % (USER, DOMAIN, USER)
+    dest = _clone_with_origin(home, "java", old)
+    _seed_generic(env, USER, SECRET)
+    r = _run(_render(_block("gitlab:clone-repos")), env["env"])
+    assert r.returncode == 0, r.stderr
+    assert _origin(dest) == "https://%s/%s/java.git" % (DOMAIN, USER)
+    assert "credential helper is not ready" not in r.stdout
+    assert SECRET not in r.stdout + r.stderr
