@@ -29,6 +29,9 @@
 #     and a displaced original is moved back if its replacement rename fails.
 #     A lock left by a crashed run is never removed automatically: the script
 #     refuses and names the lock, and removing it is a manual recovery step.
+#   - A crashed run's staging dir that holds the only copy of a skill is kept,
+#     and every refresh refuses (non-zero, nothing changed) until it is
+#     restored by hand, so a retry can never sweep that copy away.
 #   - PEEKS-local edits to vendored files survive a refresh: each patch under
 #     scripts/apex-patches/<skill>/ is re-applied to the staged copy, and a
 #     patch that no longer applies aborts the run with the vendored tree
@@ -284,7 +287,14 @@ fi
 # touched: a symlink, a directory owned by another user, and a directory that
 # holds a displaced original whose live path is empty. That last one is the
 # only copy of a skill (a run that crashed between its two renames, or whose
-# restore failed), so it is kept and reported.
+# restore failed), so it is kept and reported, and the refresh then stops.
+#
+# Stopping matters: installing the replacement would give that skill a live
+# path again, so the NEXT sweep would no longer see an orphan and would delete
+# the leftover, i.e. the only copy of the original. So the run exits non-zero
+# while any orphan is waiting, before anything is staged or swapped, and keeps
+# refusing until the operator has restored or removed it.
+orphans=0
 for stale in "$(dirname "$SKILLS_DIR")"/.apex-staging-*; do
   # The glob is literal when nothing matches, hence the -e test.
   if [ ! -e "$stale" ] || [ -L "$stale" ] || [ ! -O "$stale" ]; then continue; fi
@@ -295,10 +305,15 @@ for stale in "$(dirname "$SKILLS_DIR")"/.apex-staging-*; do
   done
   if [ -n "$orphan" ]; then
     err "keeping $stale: it holds the only copy of a skill ($orphan) — restore it by hand"
+    orphans=$((orphans + 1))
     continue
   fi
   rm -rf "$stale" 2>/dev/null || true
 done
+if [ "$orphans" -ne 0 ]; then
+  err "refresh stopped, nothing changed: move each displaced skill above back into $SKILLS_DIR (or remove its staging dir if it is not wanted), then retry"
+  exit 1
+fi
 
 # A fresh, uniquely named staging directory. Its name does not come from the
 # PID, so a recycled PID can never point this run at a crashed run's leftover

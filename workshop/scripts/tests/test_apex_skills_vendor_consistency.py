@@ -446,9 +446,47 @@ def test_sweep_keeps_a_stale_stage_holding_the_only_copy(tmp_path):
     (stale / f".replaced-{victim}").mkdir(parents=True)
     (stale / f".replaced-{victim}" / "SKILL.md").write_text("ONLY COPY\n")
     shutil.rmtree(skills / victim)
-    _run(repo, env)
+    r = _run(repo, env)
     assert (stale / f".replaced-{victim}" / "SKILL.md").read_text() == "ONLY COPY\n", (
         "the sweep deleted the only remaining copy of a displaced skill")
+    assert r.returncode != 0, "the refresh went ahead while an orphan was waiting"
+
+
+def test_two_consecutive_retries_keep_the_only_copy(tmp_path):
+    """Retrying while an orphan waits must refuse every time, not install.
+
+    Before the fix the first retry reported the orphan but still installed the
+    replacement; that gave the skill a live path again, so the second retry no
+    longer saw an orphan, exited 0 and swept the only copy of the original.
+    """
+    repo, skills, names, env = _make_checkout(tmp_path)
+    victim = names[0]
+    kiro = repo / ".kiro"
+    stale = kiro / ".apex-staging-Crash1"
+    (stale / f".replaced-{victim}").mkdir(parents=True)
+    (stale / f".replaced-{victim}" / "SKILL.md").write_text("ONLY COPY\n")
+    shutil.rmtree(skills / victim)
+    for attempt in (1, 2):
+        r = _run(repo, env)
+        assert r.returncode != 0, f"retry {attempt} exited 0 with an orphan waiting"
+        assert "refresh stopped" in r.stderr, r.stderr
+        assert (stale / f".replaced-{victim}" / "SKILL.md").read_text() == "ONLY COPY\n", (
+            f"retry {attempt} deleted the only copy of {victim}:\n{r.stderr}")
+        assert not (skills / victim).exists(), (
+            f"retry {attempt} installed {victim}'s replacement over a waiting orphan")
+        for n in names[1:]:
+            assert (skills / n / "SKILL.md").read_text() == f"OLD {n}\n"
+        assert not (skills / "APEX_VERSION").exists()
+        assert not (kiro / ".apex-sync.lock").exists(), "lock not released"
+        assert not [d for d in kiro.glob(".apex-staging-*") if d != stale], (
+            "a refused run left a new staging dir behind")
+    # Manual recovery as the refusal asks, then the next run converges.
+    (stale / f".replaced-{victim}").rename(skills / victim)
+    r = _run(repo, env)
+    assert r.returncode == 0, r.stderr
+    for n in names:
+        assert (skills / n / "SKILL.md").read_text() == f"NEW {n}\n"
+    assert not stale.exists(), "the emptied leftover was not swept"
 
 
 def test_concurrent_stale_lock_recovery_keeps_the_new_holders_lock(tmp_path):
