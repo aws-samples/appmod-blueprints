@@ -11,7 +11,7 @@ spec:
     source: PodIdentity
 {{- end }}
 {{- range $name, $provider := .Values.providers }}
-{{- if and $provider.version $provider.serviceAccount }}
+{{- if and (include "crossplane-base.on" (dict "root" $ "item" $provider)) $provider.serviceAccount }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -51,7 +51,7 @@ spec:
             # and rationale there), overridden key by key by providers.<name>.resources.
             # hasKey (not `| default`) so an explicit "" is honoured: for goMemLimit/goGC
             # it means "do not set the env var".
-            {{- $r := dict "cpuRequest" "250m" "memoryRequest" "320Mi" "memoryLimit" "512Mi" "goGC" "50" }}
+            {{- $r := dict "cpuRequest" "100m" "memoryRequest" "384Mi" "memoryLimit" "512Mi" "goGC" "50" }}
             {{- range $k, $v := ($.Values.providerResources | default dict) }}{{ $_ := set $r $k $v }}{{ end }}
             {{- range $k, $v := ($provider.resources | default dict) }}{{ $_ := set $r $k $v }}{{ end }}
             {{- /* GOMEMLIMIT defaults to 90% of the memory limit (Go GC guide: 5-10% headroom

@@ -22,6 +22,22 @@ providerConfig:
   enabled: true
   name: default
 
+# Where a provider or function runs is decided by a `version` (empty = off) and, only when
+# minimalFootprint is true, by the optional flags below, which switch one off without losing
+# its version.
+#   enabled: false        off on every cluster (absent = on).
+#   spokeEnabled: <bool>  overrides `enabled` on spoke clusters only (absent = follows `enabled`).
+# clusterRole is "hub" unless the registry sets it from the cluster secret (fleet_member label).
+# Switching a flag back to true renders exactly what a missing flag renders: that is the
+# one-line way to bring a provider back.
+# minimalFootprint: false (the default) ignores the flags, so every provider and function with
+# a version renders. The registry (addons/registry/platform.yaml, crossplane-base) sets it to
+# true only on clusters labelled provider=kro-ack, where kro and ACK own the platform
+# abstractions; a direct render (kind-crossplane bootstrap) and every other provider keep the
+# full set that their Crossplane compositions depend on.
+minimalFootprint: false
+clusterRole: hub
+
 # All functions disabled by default. Set version to enable.
 functions:
   patchAndTransform:
@@ -30,6 +46,13 @@ functions:
     version: ""
   celFilter:
     version: ""
+
+# Requests for the function pods (shared function-drc DeploymentRuntimeConfig). Observed
+# use on a hub at rest is 0-1m CPU and 6-23Mi memory per function. No limit: there is no
+# peak measurement under composition load to size one from.
+functionResources:
+  cpuRequest: 10m
+  memoryRequest: 32Mi
 
 # All providers disabled by default. Set version to enable.
 # Each enabled provider (except family) gets its own SA, DRC, IAM role, and pod identity.
@@ -68,9 +91,9 @@ providers:
     policyArns:
       - arn:aws:iam::aws:policy/AmazonEC2FullAccess
     # ec2 holds the most (live heap ~203MB, ~5k goroutines, highest fragmentation), so it
-    # gets more room than the default. Any key of providerResources can be set here.
+    # gets a larger limit (and GOMEMLIMIT, 90% of it) than the default. Any key of
+    # providerResources can be set here.
     resources:
-      memoryRequest: 384Mi
       memoryLimit: 640Mi
   eks:
     version: ""
@@ -236,12 +259,23 @@ providerDefaults:
 #   memoryLimit 512Mi  OOM safety. Startup peaks at ~190MB live; 256Mi was OOMKilled even with
 #                    GOMEMLIMIT, 288Mi was the smallest that survived. On Auto Mode the limit
 #                    costs nothing; only the request reserves capacity.
-#   memoryRequest 320Mi  expected steady usage with GOGC=50 (to be confirmed on a cluster).
+#   memoryRequest    see the measurements below.
 #
 # Raise these if a provider is OOMKilled or its usage stays above its request.
+#
+# Requests, from a 25 min sample (n=50) of a hub at rest, working set (kubectl top):
+#   memoryRequest 384Mi  p95 of the AWS providers is 304-367Mi (max 368, grafana); 384Mi is above
+#                    all of them. Measured. Was 320Mi, which grafana, iam, family, dynamodb
+#                    and rds exceeded. The 25 min window does not contain the install-time peak.
+#   cpuRequest 100m  p95 is 8-21m and the highest sample 37m (rds); 100m is about 5x the
+#                    p95 and 2.7x the max. Inferred, not 25m: nothing was measured during the
+#                    first sync, when many managed resources are created at once, and CPU
+#                    weight under contention follows the request. Was 250m.
+# The limits and GOMEMLIMIT are unchanged: no provider restarted and none passed 368Mi
+# against a 512Mi limit and a 460MiB GOMEMLIMIT.
 providerResources:
-  cpuRequest: 250m
-  memoryRequest: 320Mi
+  cpuRequest: 100m
+  memoryRequest: 384Mi
   memoryLimit: 512Mi
   goGC: "50"
 

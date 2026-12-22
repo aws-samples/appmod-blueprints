@@ -16,6 +16,19 @@ crossplane:
         values: ['true']
   valuesObject:
     args: []
+    # The crossplane core pod (leader and standby share one spec) on the hub. The spec in
+    # configs/crossplane/values.yaml (request 640Mi, limit 1024Mi) fits a spoke, whose leader
+    # recommendation is 550Mi. On a hub the leader holds more: 656Mi at rest on a fresh
+    # kro-ack hub with the minimal footprint (above the 640Mi request), 712Mi at install, and
+    # a recommendation of 1100Mi request / 1800Mi limit (2026-12, one event, two hubs, 22 h).
+    # Helm merges this over the values file, so only these two keys change, on every hub
+    # (fleet_member control-plane), whatever its provider.
+    # The chart sets the pod's GOMEMLIMIT from the limit, so it follows.
+    resourcesCrossplane:
+      requests:
+        memory: '{{ if eq (index .metadata.labels "fleet_member") "control-plane" }}1100Mi{{ else }}640Mi{{ end }}'
+      limits:
+        memory: '{{ if eq (index .metadata.labels "fleet_member") "control-plane" }}1800Mi{{ else }}1024Mi{{ end }}'
     # Default ManagedResourceActivationPolicy (Crossplane v2). The chart default is ["*"],
     # which makes every provider install BOTH CRD variants of every managed resource:
     # the cluster-scoped `<kind>.<svc>.aws.upbound.io` and the namespaced
@@ -58,6 +71,48 @@ crossplane-base:
       region: '{{.metadata.annotations.aws_region}}'
       clusterName: '{{.metadata.annotations.aws_cluster_name}}'
       accountId: '{{.metadata.annotations.aws_account_id}}'
+    # "hub" for the control-plane cluster, "spoke" for the others (fleet_member label); read by
+    # the spokeEnabled flags below.
+    clusterRole: '{{ if eq (index .metadata.labels "fleet_member") "control-plane" }}hub{{ else }}spoke{{ end }}'
+    # "true" only on clusters labelled provider=kro-ack (the hub's cluster secret gets it from
+    # cluster-providers/kind-kro-ack, kro spokes from the EksclusterWithVpc RGD); same test as
+    # identityBackend in security.yaml. The enabled/spokeEnabled flags below apply only when it
+    # is "true": every other install (kind-crossplane, terraform, bring-your-own cluster) ignores
+    # them and renders every provider and function listed here, which its Crossplane
+    # compositions need (xpodidentities calls function-environment-configs then
+    # function-patch-and-transform; xplatformclusters needs function-cel-filter and
+    # provider-kubernetes). The requests in the chart apply on every install.
+    minimalFootprint: '{{ if eq (index .metadata.labels "provider" | default "") "kro-ack" }}true{{ else }}false{{ end }}'
+    # Minimal footprint on kro-ack. Crossplane is on its way to kro/ACK there, so a provider runs
+    # only where a managed resource needs it. Evidence (2026-12, one kro-ack hub and its two
+    # spokes, read from the clusters): the hub has 0 managed resources and 0 composite
+    # resources for dynamodb, rds and kubernetes; the spokes have none for amp, ec2, grafana,
+    # dynamodb, rds, kubernetes and the functions, only iam and eks.
+    # The two functions stay on, on kro-ack too: the KubeVela trait aws-service-identity emits a
+    # platform.gitops.io/v1alpha1 PodIdentity claim, and only the Crossplane composition
+    # xpodidentities (abstractions/crossplane/pod-identity) serves it, calling
+    # function-environment-configs then function-patch-and-transform. The kro resource group
+    # podidentity.kro.run is another kind (group kro.run, other schema); nothing routes the trait
+    # to it. On kro-ack the trait is used by the aiops-agent (hub) and by the KubeVela path of
+    # the workshop apps (spokes, abstractions: true). The measured clusters had no such
+    # workload yet. Keep both functions until the trait has a kro/ACK backend. For the same
+    # reason provider-aws-dynamodb stays on the spokes: the rust app's KubeVela manifest
+    # (applications/rust/deployment/templates/kubevela) uses the dynamodb-table component,
+    # which emits a dynamodb.aws.upbound.io Table there.
+    #   enabled: false       off on the hub and the spokes
+    #   spokeEnabled: false  off on the spokes only
+    #   spokeEnabled: true   with enabled: false, on the spokes only
+    # To bring one back on kro-ack, remove its flag or set it to true in an overrides.yaml
+    # (overlays/environments/<env>/ or overlays/clusters/<cluster>/) under
+    # crossplane-base.valuesObject. What stops working on kro-ack while a flag is off:
+    #   dynamodb         (hub only) KubeVela component dynamodb-table (ddbtable-component),
+    #                    composition dynamodb-table-composition
+    #   rds              KubeVela components rds-cluster and rds-cluster-mysql, the Backstage
+    #                    rds-cluster template, composition rds-aurora-mysql
+    #   kubernetes       composition xplatformclusters (platform-cluster), provider-kubernetes
+    #                    ProviderConfig and its RBAC
+    #   celFilter        composition xplatformclusters (platform-cluster)
+    #   spokes: amp, ec2, grafana (any managed resource of those groups on a spoke)
     functions:
       patchAndTransform:
         version: "v0.10.0"
@@ -65,6 +120,7 @@ crossplane-base:
         version: "v0.3.0"
       celFilter:
         version: "v0.2.0"
+        enabled: false
     providers:
       family:
         version: "v2.7.0"
@@ -74,23 +130,30 @@ crossplane-base:
       ec2:
         version: "v2.7.0"
         createIdentity: true
+        spokeEnabled: false
       eks:
         version: "v2.7.0"
         createIdentity: false
       rds:
         version: "v2.7.0"
         createIdentity: true
+        enabled: false
       dynamodb:
         version: "v2.7.0"
         createIdentity: true
+        enabled: false
+        spokeEnabled: true
       amp:
         version: "v2.7.0"
         createIdentity: true
+        spokeEnabled: false
       grafana:
         version: "v2.7.0"
         createIdentity: true
+        spokeEnabled: false
       kubernetes:
         version: "v1.2.1"
+        enabled: false
   ignoreDifferences:
     - group: pkg.crossplane.io
       kind: Provider

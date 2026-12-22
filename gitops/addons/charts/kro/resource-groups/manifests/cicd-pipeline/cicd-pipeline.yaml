@@ -2902,6 +2902,14 @@ spec:
              app.kubernetes.io/component: cicd-pipeline
              app.kubernetes.io/managed-by: kro
        spec:
+          # Requests only for the EventSource pod (Argo Events sets none, so it is
+          # BestEffort). Observed ~1m CPU / ~19Mi on an idle pipeline.
+          template:
+             container:
+                resources:
+                   requests:
+                      cpu: 10m
+                      memory: 32Mi
           # No spec.service: Argo Events would copy this EventSource's labels, including kro's
           # applyset part-of label, onto the Service it generates, and kro would prune that
           # Service on every reconcile ("cluster mutated"). The kro-owned webhookservice below
@@ -2956,6 +2964,13 @@ spec:
        spec:
           template:
              serviceAccountName: ${serviceaccount.metadata.name}
+             # Requests only for the Sensor pod (Argo Events sets none, so it is
+             # BestEffort). Observed ~6m CPU / ~24Mi on an idle pipeline.
+             container:
+                resources:
+                   requests:
+                      cpu: 10m
+                      memory: 48Mi
           dependencies:
              - name: incident-webhook
                eventSourceName: ${eventsource.metadata.name}
