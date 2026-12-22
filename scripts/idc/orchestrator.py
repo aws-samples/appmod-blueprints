@@ -38,6 +38,7 @@ from .evidence import should_take_error_screenshot
 from .keycloak import create_keycloak_saml_client
 from .provisioning import (
     ENABLE,
+    EXTERNAL,
     GENERATE_TOKEN_SELECTORS,
     PROVIDER_NAME,
     PROVIDER_NAME_INPUT_SELECTORS,
@@ -47,6 +48,7 @@ from .provisioning import (
     decide_provider_scim_action,
     decide_provisioning_action,
     enable_button_xpath,
+    identity_source_state,
     is_identity_providers_layout,
     provider_link_selectors,
     token_dialog_ready,
@@ -54,6 +56,19 @@ from .provisioning import (
 )
 from .resilience import poll_until
 from .scim import export_to_aws_scim, verify_federation_active
+
+
+# AWS SAML metadata download link: the wizard's step 5, and the Identity source tab when
+# a retry skips the wizard.
+METADATA_DOWNLOAD_SELECTORS = [
+    '[data-testid="saml-metadata"]',
+    'a:has-text("Download metadata file")',
+    'button:has-text("Download metadata file")',
+    'a:has-text("Download metadata")',
+    'button:has-text("Download metadata")',
+    'a:has-text("Download")',
+    'a[href*="metadata"]',
+]
 
 
 async def configure_identity_center(
@@ -144,205 +159,240 @@ async def configure_identity_center(
             await wait_for_stable(page)
             await screenshot(page, "/tmp/step2.png", debug)
 
-            # --- Step 3: Actions → Change identity source ---
-            print("Opening 'Change identity source'...", file=sys.stderr)
-            await click_first_visible(
-                page,
-                [
-                    '[data-testid="identity-source-actions"]',
-                    'button:has-text("Actions")',
-                ],
-                description="Actions button",
-            )
-            await page.wait_for_timeout(1000)
-            await click_first_visible(
-                page,
-                [
-                    '[data-testid="CHANGE_IDENTITY_SOURCE"]',
-                    'li:has-text("Change identity source")',
-                    'a:has-text("Change identity source")',
-                    '[role="menuitem"]:has-text("Change identity source")',
-                    'button:has-text("Change identity source")',
-                ],
-                description="Change identity source menu item",
-            )
-            await wait_for_stable(page)
-            await screenshot(page, "/tmp/step3.png", debug)
-
-            # --- Step 4: Select "External identity provider" → Next ---
-            print("Selecting 'External identity provider'...", file=sys.stderr)
-            # Click the radio/card for external IdP — try multiple patterns
-            await click_first_visible(
-                page,
-                [
-                    'text="External identity provider"',
-                    ':has-text("External identity provider") >> input[type="radio"]',
-                    'label:has-text("External identity provider")',
-                    '[class*="card"]:has-text("External identity provider")',
-                ],
-                description="External identity provider option",
-            )
-            await page.wait_for_timeout(500)
-            # Click Next — avoid tutorial overlay "Next" by targeting the wizard/form area
-            await click_first_visible(
-                page,
-                [
-                    '[data-testid="wizard-next-button"]',
-                    'main button:has-text("Next")',
-                    '[class*="wizard"] button:has-text("Next")',
-                    'form button:has-text("Next")',
-                    'button:has-text("Next")',
-                ],
-                description="Next button",
-            )
-            await wait_for_stable(page)
-            await screenshot(page, "/tmp/step4.png", debug)
-
-            # --- Step 5: Download AWS SAML metadata ---
-            print("Downloading AWS SAML metadata...", file=sys.stderr)
-            download_btn = await find_first_visible(
-                page,
-                [
-                    '[data-testid="saml-metadata"]',
-                    'a:has-text("Download metadata file")',
-                    'button:has-text("Download metadata file")',
-                    'a:has-text("Download metadata")',
-                    'button:has-text("Download metadata")',
-                    'a:has-text("Download")',
-                    'a[href*="metadata"]',
-                ],
-                timeout=10000,
-            )
-            if not download_btn:
-                await screenshot(page, "/tmp/step5_fail.png", debug)
-                raise RuntimeError("Could not find AWS metadata download button")
-            async with page.expect_download() as dl:
-                await download_btn.click()
-            await (await dl.value).save_as(AWS_METADATA_FILE)
-            print(f"Saved AWS metadata to {AWS_METADATA_FILE}", file=sys.stderr)
-            await screenshot(page, "/tmp/step5.png", debug)
-
-            # --- Step 6: Wait for Keycloak SAML descriptor ---
-            print("Waiting for Keycloak SAML descriptor...", file=sys.stderr)
-            saml_url = (
-                f"https://{keycloak_dns}/keycloak/realms/platform/protocol/saml/descriptor"
-            )
-
-            # 5 min is ample: the caller (task idc:configure) already waits for the
-            # SAML descriptor (HTTP 200) before invoking this script, so the realm
-            # exists and the descriptor responds in seconds. Fail fast otherwise
-            # (was 1800s / 30 min — a 30-minute hang on failure, see #821/#856).
-            def _fetch_saml_descriptor():
-                resp = requests.get(saml_url, verify=False, timeout=10)
-                if resp.status_code == 200 and "EntityDescriptor" in resp.text:
-                    return resp.text
-                return None
-
-            descriptor = poll_until(
-                _fetch_saml_descriptor,
-                timeout=300,
-                interval=30,
-                retry_on=(requests.RequestException,),
-                description="Keycloak SAML endpoint",
-            )
-            with open(KEYCLOAK_SAML_FILE, "w") as f:
-                f.write(descriptor)
-            print(f"Saved Keycloak SAML descriptor to {KEYCLOAK_SAML_FILE}", file=sys.stderr)
-
-            # --- Step 7: Upload Keycloak SAML metadata → Next ---
-            print("Uploading Keycloak SAML metadata...", file=sys.stderr)
-            file_input = await find_first_visible(
-                page,
-                [
-                    'input[type="file"]',
-                ],
-                timeout=10000,
-            )
-            if not file_input:
-                # Sometimes the file input is hidden; find it without visibility check
-                file_input = await page.query_selector('input[type="file"]')
-            if file_input:
-                await file_input.set_input_files(KEYCLOAK_SAML_FILE)
-            else:
-                raise RuntimeError("Could not find file upload input")
-            await page.wait_for_timeout(2000)
-            # The multi-IdP wizard requires a "Provider name" before Next; the old wizard
-            # has no such field, so skip it there.
-            provider_name_input = await find_first_visible(
-                page, PROVIDER_NAME_INPUT_SELECTORS, timeout=5000
-            )
-            if provider_name_input:
-                await provider_name_input.fill(PROVIDER_NAME)
-            await click_first_visible(
-                page,
-                [
-                    '[data-testid="wizard-next-button"]',
-                    'main button:has-text("Next")',
-                    '[class*="wizard"] button:has-text("Next")',
-                    'button:has-text("Next")',
-                ],
-                description="Next button after upload",
-            )
-            await wait_for_stable(page)
-            await screenshot(page, "/tmp/step7.png", debug)
-
-            # --- Step 8: Confirm — type ACCEPT and click confirm button ---
-            print("Confirming identity source change...", file=sys.stderr)
-            # Find the ACCEPT text input — try multiple selectors
-            accept_input = await find_first_visible(
-                page,
-                [
-                    'input[placeholder*="ACCEPT"]',
-                    'input[placeholder*="accept"]',
-                    'input[placeholder*="CONFIRM"]',
-                ],
-                timeout=5000,
-            )
-            # Only the confirmation field: a generic text input may be another field of a
-            # wizard step that did not advance (e.g. Provider name). When the field is
-            # missing, a wizard that refused Next stays on its page, with "<Field> is
-            # required." or with any other message, and still shows Next: say so.
-            if not accept_input:
-                stuck = wizard_did_not_advance(
-                    await page.evaluate("() => document.body.innerText"),
-                    await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),
+            # --- Step 2b: identity source already switched by an earlier run? ---
+            # A retry of task install (or of idc:configure) must not reopen the Change
+            # identity source wizard once a first pass has switched to Keycloak: resume at
+            # SCIM instead. The providers table may render after the tab, so poll.
+            source = None
+            for _ in range(10):
+                tab_text = await page.evaluate("() => document.body.innerText")
+                provider_listed = is_identity_providers_layout(tab_text) and (
+                    await find_first_visible(
+                        page, provider_link_selectors(PROVIDER_NAME), timeout=2000
+                    )
+                    is not None
                 )
-                if stuck:
-                    raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")
-                raise RuntimeError("Could not find the ACCEPT confirmation input")
-            await accept_input.fill("ACCEPT")
-
-            await page.wait_for_timeout(500)
-            # Click the confirm button — try many variations
-            await click_first_visible(
-                page,
-                [
-                    'button:has-text("Change identity source")',
-                    'button:has-text("Confirm")',
-                    'button:has-text("Submit")',
-                    '[data-testid="wizard-submit-button"]',
-                    'main button.awsui-button--primary:not(:has-text("Cancel")):not(:has-text("Previous"))',
-                    'button.awsui-button--primary',
-                ],
-                timeout=15000,
-                description="Change identity source confirm button",
-            )
-            await wait_for_stable(page)
-            await page.wait_for_timeout(3000)
-            await screenshot(page, "/tmp/step8.png", debug)
-
-            # Verify success — look for success banner or check we're back on settings
-            page_text = await page.evaluate("() => document.body.innerText")
-            if (
-                "successfully changed" in page_text.lower()
-                or "external identity provider" in page_text.lower()
-            ):
-                print("Identity source change confirmed!", file=sys.stderr)
-            else:
+                source = identity_source_state(tab_text, provider_listed)
+                if source is not None:
+                    break
+                await page.wait_for_timeout(1000)
+            already_external = source == EXTERNAL
+            if already_external:
                 print(
-                    f"WARNING: Could not confirm success. Page text snippet: {page_text[:200]}",
+                    "Identity source already set to the external identity provider "
+                    f"'{PROVIDER_NAME}' (earlier run): skipping the Change identity source "
+                    "wizard, resuming at automatic provisioning.",
                     file=sys.stderr,
                 )
+                # Step 11 needs the AWS SAML metadata the wizard downloads. A retry on a
+                # fresh host (new CodeBuild build) no longer has it: download it from the
+                # Identity source tab, and fail now, before a SCIM token is generated
+                # (IDC allows at most 2), when the page offers no link.
+                if not os.path.exists(AWS_METADATA_FILE):
+                    download_btn = await find_first_visible(
+                        page, METADATA_DOWNLOAD_SELECTORS, timeout=10000
+                    )
+                    if not download_btn:
+                        raise RuntimeError(
+                            f"Identity source already switched, but {AWS_METADATA_FILE} from "
+                            "the earlier run is missing and the Identity source page shows no "
+                            "metadata download link"
+                        )
+                    async with page.expect_download() as dl:
+                        await download_btn.click()
+                    await (await dl.value).save_as(AWS_METADATA_FILE)
+                    print(f"Saved AWS metadata to {AWS_METADATA_FILE}", file=sys.stderr)
+
+            if not already_external:
+                # --- Step 3: Actions → Change identity source ---
+                print("Opening 'Change identity source'...", file=sys.stderr)
+                await click_first_visible(
+                    page,
+                    [
+                        '[data-testid="identity-source-actions"]',
+                        'button:has-text("Actions")',
+                    ],
+                    description="Actions button",
+                )
+                await page.wait_for_timeout(1000)
+                await click_first_visible(
+                    page,
+                    [
+                        '[data-testid="CHANGE_IDENTITY_SOURCE"]',
+                        'li:has-text("Change identity source")',
+                        'a:has-text("Change identity source")',
+                        '[role="menuitem"]:has-text("Change identity source")',
+                        'button:has-text("Change identity source")',
+                    ],
+                    description="Change identity source menu item",
+                )
+                await wait_for_stable(page)
+                await screenshot(page, "/tmp/step3.png", debug)
+
+                # --- Step 4: Select "External identity provider" → Next ---
+                print("Selecting 'External identity provider'...", file=sys.stderr)
+                # Click the radio/card for external IdP — try multiple patterns
+                await click_first_visible(
+                    page,
+                    [
+                        'text="External identity provider"',
+                        ':has-text("External identity provider") >> input[type="radio"]',
+                        'label:has-text("External identity provider")',
+                        '[class*="card"]:has-text("External identity provider")',
+                    ],
+                    description="External identity provider option",
+                )
+                await page.wait_for_timeout(500)
+                # Click Next — avoid tutorial overlay "Next" by targeting the wizard/form area
+                await click_first_visible(
+                    page,
+                    [
+                        '[data-testid="wizard-next-button"]',
+                        'main button:has-text("Next")',
+                        '[class*="wizard"] button:has-text("Next")',
+                        'form button:has-text("Next")',
+                        'button:has-text("Next")',
+                    ],
+                    description="Next button",
+                )
+                await wait_for_stable(page)
+                await screenshot(page, "/tmp/step4.png", debug)
+
+                # --- Step 5: Download AWS SAML metadata ---
+                print("Downloading AWS SAML metadata...", file=sys.stderr)
+                download_btn = await find_first_visible(
+                    page, METADATA_DOWNLOAD_SELECTORS, timeout=10000
+                )
+                if not download_btn:
+                    await screenshot(page, "/tmp/step5_fail.png", debug)
+                    raise RuntimeError("Could not find AWS metadata download button")
+                async with page.expect_download() as dl:
+                    await download_btn.click()
+                await (await dl.value).save_as(AWS_METADATA_FILE)
+                print(f"Saved AWS metadata to {AWS_METADATA_FILE}", file=sys.stderr)
+                await screenshot(page, "/tmp/step5.png", debug)
+
+                # --- Step 6: Wait for Keycloak SAML descriptor ---
+                print("Waiting for Keycloak SAML descriptor...", file=sys.stderr)
+                saml_url = (
+                    f"https://{keycloak_dns}/keycloak/realms/platform/protocol/saml/descriptor"
+                )
+
+                # 5 min is ample: the caller (task idc:configure) already waits for the
+                # SAML descriptor (HTTP 200) before invoking this script, so the realm
+                # exists and the descriptor responds in seconds. Fail fast otherwise
+                # (was 1800s / 30 min — a 30-minute hang on failure, see #821/#856).
+                def _fetch_saml_descriptor():
+                    resp = requests.get(saml_url, verify=False, timeout=10)
+                    if resp.status_code == 200 and "EntityDescriptor" in resp.text:
+                        return resp.text
+                    return None
+
+                descriptor = poll_until(
+                    _fetch_saml_descriptor,
+                    timeout=300,
+                    interval=30,
+                    retry_on=(requests.RequestException,),
+                    description="Keycloak SAML endpoint",
+                )
+                with open(KEYCLOAK_SAML_FILE, "w") as f:
+                    f.write(descriptor)
+                print(f"Saved Keycloak SAML descriptor to {KEYCLOAK_SAML_FILE}", file=sys.stderr)
+
+                # --- Step 7: Upload Keycloak SAML metadata → Next ---
+                print("Uploading Keycloak SAML metadata...", file=sys.stderr)
+                file_input = await find_first_visible(
+                    page,
+                    [
+                        'input[type="file"]',
+                    ],
+                    timeout=10000,
+                )
+                if not file_input:
+                    # Sometimes the file input is hidden; find it without visibility check
+                    file_input = await page.query_selector('input[type="file"]')
+                if file_input:
+                    await file_input.set_input_files(KEYCLOAK_SAML_FILE)
+                else:
+                    raise RuntimeError("Could not find file upload input")
+                await page.wait_for_timeout(2000)
+                # The multi-IdP wizard requires a "Provider name" before Next; the old wizard
+                # has no such field, so skip it there.
+                provider_name_input = await find_first_visible(
+                    page, PROVIDER_NAME_INPUT_SELECTORS, timeout=5000
+                )
+                if provider_name_input:
+                    await provider_name_input.fill(PROVIDER_NAME)
+                await click_first_visible(
+                    page,
+                    [
+                        '[data-testid="wizard-next-button"]',
+                        'main button:has-text("Next")',
+                        '[class*="wizard"] button:has-text("Next")',
+                        'button:has-text("Next")',
+                    ],
+                    description="Next button after upload",
+                )
+                await wait_for_stable(page)
+                await screenshot(page, "/tmp/step7.png", debug)
+
+                # --- Step 8: Confirm — type ACCEPT and click confirm button ---
+                print("Confirming identity source change...", file=sys.stderr)
+                # Find the ACCEPT text input — try multiple selectors
+                accept_input = await find_first_visible(
+                    page,
+                    [
+                        'input[placeholder*="ACCEPT"]',
+                        'input[placeholder*="accept"]',
+                        'input[placeholder*="CONFIRM"]',
+                    ],
+                    timeout=5000,
+                )
+                # Only the confirmation field: a generic text input may be another field of a
+                # wizard step that did not advance (e.g. Provider name). When the field is
+                # missing, a wizard that refused Next stays on its page, with "<Field> is
+                # required." or with any other message, and still shows Next: say so.
+                if not accept_input:
+                    stuck = wizard_did_not_advance(
+                        await page.evaluate("() => document.body.innerText"),
+                        await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),
+                    )
+                    if stuck:
+                        raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")
+                    raise RuntimeError("Could not find the ACCEPT confirmation input")
+                await accept_input.fill("ACCEPT")
+
+                await page.wait_for_timeout(500)
+                # Click the confirm button — try many variations
+                await click_first_visible(
+                    page,
+                    [
+                        'button:has-text("Change identity source")',
+                        'button:has-text("Confirm")',
+                        'button:has-text("Submit")',
+                        '[data-testid="wizard-submit-button"]',
+                        'main button.awsui-button--primary:not(:has-text("Cancel")):not(:has-text("Previous"))',
+                        'button.awsui-button--primary',
+                    ],
+                    timeout=15000,
+                    description="Change identity source confirm button",
+                )
+                await wait_for_stable(page)
+                await page.wait_for_timeout(3000)
+                await screenshot(page, "/tmp/step8.png", debug)
+
+                # Verify success — look for success banner or check we're back on settings
+                page_text = await page.evaluate("() => document.body.innerText")
+                if (
+                    "successfully changed" in page_text.lower()
+                    or "external identity provider" in page_text.lower()
+                ):
+                    print("Identity source change confirmed!", file=sys.stderr)
+                else:
+                    print(
+                        f"WARNING: Could not confirm success. Page text snippet: {page_text[:200]}",
+                        file=sys.stderr,
+                    )
 
             # --- Step 9: Enable automatic provisioning ---
             print("Enabling automatic provisioning...", file=sys.stderr)
