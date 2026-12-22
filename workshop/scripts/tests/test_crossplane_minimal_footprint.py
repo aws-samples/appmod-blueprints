@@ -21,6 +21,7 @@ minimalFootprint true or unset.
 Run:  python -m pytest workshop/scripts/tests/test_crossplane_minimal_footprint.py -q
 """
 import copy
+import glob
 import os
 import re
 import shutil
@@ -39,7 +40,7 @@ COMPOSITION_CHARTS = [os.path.join(REPO, "gitops", "abstractions", "crossplane",
 CORE_VALUES = os.path.join(REPO, "gitops", "addons", "configs", "crossplane", "values.yaml")
 
 HUB_OFF = {"providers": {"rds", "dynamodb", "kubernetes"}, "functions": {"celFilter"}}
-SPOKE_OFF = {"providers": {"rds", "dynamodb", "kubernetes", "amp", "ec2", "grafana"},
+SPOKE_OFF = {"providers": {"rds", "kubernetes", "amp", "ec2", "grafana"},
              "functions": {"celFilter"}}
 PROVIDER_PKG = {"family": "upbound-provider-family-aws", "iam": "provider-aws-iam", "ec2": "provider-aws-ec2",
                 "eks": "provider-aws-eks", "rds": "provider-aws-rds", "dynamodb": "provider-aws-dynamodb",
@@ -112,9 +113,9 @@ def test_registry_flags_are_the_measured_set():
     v = load(REGISTRY)["crossplane-base"]["valuesObject"]
     for sec, key in (("providers", "providers"), ("functions", "functions")):
         everywhere = {k for k, p in v[sec].items() if p.get("enabled") is False}
-        spokes = {k for k, p in v[sec].items() if p.get("spokeEnabled") is False}
+        spokes = {k for k, p in v[sec].items() if p.get("spokeEnabled", p.get("enabled")) is False}
         assert everywhere == HUB_OFF[key], f"{sec} off on the hub: {everywhere}"
-        assert everywhere | spokes == SPOKE_OFF[key], f"{sec} off on the spokes: {everywhere | spokes}"
+        assert spokes == SPOKE_OFF[key], f"{sec} off on the spokes: {spokes}"
     assert "fleet_member" in v["clusterRole"] and "control-plane" in v["clusterRole"]
 
 
@@ -131,17 +132,18 @@ def test_kro_ack_hub_renders_only_what_the_hub_uses(tmp_path):
 
 
 @needs_helm
-def test_kro_ack_spoke_renders_only_iam_eks_and_family(tmp_path):
+def test_kro_ack_spoke_renders_only_iam_eks_dynamodb_and_family(tmp_path):
     docs = render(tmp_path, registry_values(minimal=True), "spoke")
-    assert names(docs, "Provider") == {"upbound-provider-family-aws", "provider-aws-iam", "provider-aws-eks"}
+    assert names(docs, "Provider") == {"upbound-provider-family-aws", "provider-aws-iam", "provider-aws-eks",
+                                       "provider-aws-dynamodb"}
     # the two functions of xpodidentities (aws-service-identity trait) stay on
     assert names(docs, "Function") == {"function-patch-and-transform", "function-environment-configs"}
     # No runtime config, service account, identity or role is left behind for a disabled provider
-    assert names(docs, "DeploymentRuntimeConfig") == {"iam-drc", "eks-drc", "function-drc"}
-    assert names(docs, "PodIdentityAssociation") == set()
-    assert names(docs, "ServiceAccount") >= {"provider-aws-iam", "provider-aws-eks"}
+    assert names(docs, "DeploymentRuntimeConfig") == {"iam-drc", "eks-drc", "dynamodb-drc", "function-drc"}
+    assert names(docs, "PodIdentityAssociation") == {"dynamodb-provider-pod-identity"}
+    assert names(docs, "ServiceAccount") >= {"provider-aws-iam", "provider-aws-eks", "provider-aws-dynamodb"}
     assert not {"provider-aws-ec2", "provider-aws-amp", "provider-aws-grafana", "provider-aws-rds",
-                "provider-aws-dynamodb", "provider-kubernetes"} & names(docs, "ServiceAccount")
+                "provider-kubernetes"} & names(docs, "ServiceAccount")
 
 
 @needs_helm
@@ -378,6 +380,41 @@ def test_aws_service_identity_claim_finds_its_functions_on_every_provider(tmp_pa
         assert claim in served, f"no Crossplane composition serves {claim}"
         assert served[claim], claim
         assert served[claim] <= fns, f"{role} minimal={minimal}: {claim} needs {served[claim] - fns}"
+
+
+KUBEVELA_DEFS = os.path.join(KUBEVELA_CHART, "templates")
+WORKSHOP_KUBEVELA_APPS = os.path.join(REPO, "applications", "*", "deployment", "templates", "kubevela", "*.yaml")
+
+
+def kubevela_definitions():
+    """definition name -> raw text, for every ComponentDefinition and TraitDefinition."""
+    out = {}
+    for f in glob.glob(os.path.join(KUBEVELA_DEFS, "*", "*.yaml")):
+        text = open(f).read()
+        out[yaml.safe_load(text)["metadata"]["name"]] = text
+    return out
+
+
+@needs_helm
+@pytest.mark.parametrize("minimal", [False, True])
+def test_workshop_kubevela_apps_find_their_providers_on_a_spoke(tmp_path, minimal):
+    """The workshop apps' KubeVela manifests run on spokes: every Crossplane provider their
+    components and traits emit managed resources for must render there, kro-ack included."""
+    defs = kubevela_definitions()
+    provs = names(render(tmp_path, registry_values(minimal=minimal), "spoke"), "Provider")
+    apps = glob.glob(WORKSHOP_KUBEVELA_APPS)
+    assert any("rust" in a for a in apps)
+    for app in apps:
+        types = set()
+        for d in yaml.safe_load_all(open(app)):
+            for c in (d or {}).get("spec", {}).get("components", []):
+                types.add(c["type"])
+                types |= {t["type"] for t in c.get("traits", [])}
+        for t in types:
+            assert t in defs, f"{app}: no definition for {t}"
+            for g in set(re.findall(r'"([a-z0-9.-]+\.aws\.upbound\.io)/v', defs[t])):
+                assert PROVIDER_PKG[GROUP_PROVIDER[g]] in provs, \
+                    f"minimal={minimal}: {os.path.relpath(app, REPO)} {t} needs {GROUP_PROVIDER[g]} on spokes"
 
 
 # ---- requests ------------------------------------------------------------------------------

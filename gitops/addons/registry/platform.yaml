@@ -95,14 +95,18 @@ crossplane-base:
     # podidentity.kro.run is another kind (group kro.run, other schema); nothing routes the trait
     # to it. On kro-ack the trait is used by the aiops-agent (hub) and by the KubeVela path of
     # the workshop apps (spokes, abstractions: true). The measured clusters had no such
-    # workload yet. Keep both functions until the trait has a kro/ACK backend.
+    # workload yet. Keep both functions until the trait has a kro/ACK backend. For the same
+    # reason provider-aws-dynamodb stays on the spokes: the rust app's KubeVela manifest
+    # (applications/rust/deployment/templates/kubevela) uses the dynamodb-table component,
+    # which emits a dynamodb.aws.upbound.io Table there.
     #   enabled: false       off on the hub and the spokes
     #   spokeEnabled: false  off on the spokes only
+    #   spokeEnabled: true   with enabled: false, on the spokes only
     # To bring one back on kro-ack, remove its flag or set it to true in an overrides.yaml
     # (overlays/environments/<env>/ or overlays/clusters/<cluster>/) under
     # crossplane-base.valuesObject. What stops working on kro-ack while a flag is off:
-    #   dynamodb         KubeVela component dynamodb-table (ddbtable-component), composition
-    #                    dynamodb-table-composition
+    #   dynamodb         (hub only) KubeVela component dynamodb-table (ddbtable-component),
+    #                    composition dynamodb-table-composition
     #   rds              KubeVela components rds-cluster and rds-cluster-mysql, the Backstage
     #                    rds-cluster template, composition rds-aurora-mysql
     #   kubernetes       composition xplatformclusters (platform-cluster), provider-kubernetes
@@ -138,6 +142,7 @@ crossplane-base:
         version: "v2.7.0"
         createIdentity: true
         enabled: false
+        spokeEnabled: true
       amp:
         version: "v2.7.0"
         createIdentity: true
