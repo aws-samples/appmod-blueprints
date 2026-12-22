@@ -120,6 +120,36 @@ def is_identity_providers_layout(page_text: str) -> bool:
     return bool(_IDP_TABLE_RE.search(page_text or ""))
 
 
+EXTERNAL = "external"
+DIRECTORY = "directory"
+
+_OLD_SOURCE_RE = re.compile(
+    r"Identity source\s*\n\s*(External identity provider|Identity Center directory)"
+)
+
+
+def identity_source_state(page_text: str, provider_listed: bool) -> str | None:
+    """What the Identity source tab shows before the wizard is opened.
+
+    * EXTERNAL  — an earlier run already switched to Keycloak: the multi-IdP table lists
+                  the provider (``provider_listed``), or the old layout's "Identity source"
+                  field reads "External identity provider". A retry must not reopen the
+                  Change identity source wizard: it goes straight to SCIM.
+    * DIRECTORY — still the Identity Center directory (or a providers table without our
+                  provider): run the wizard.
+    * None      — the tab has not rendered either signal yet: keep polling.
+    """
+    text = page_text or ""
+    if provider_listed:
+        return EXTERNAL
+    if is_identity_providers_layout(text):
+        return DIRECTORY
+    m = _OLD_SOURCE_RE.search(text)
+    if m:
+        return EXTERNAL if m.group(1) == "External identity provider" else DIRECTORY
+    return None
+
+
 def provider_scim_status(page_text: str) -> str | None:
     """The "Status" under the provider page's "Automatic provisioning" section, lower-cased."""
     text = page_text or ""

@@ -241,7 +241,7 @@ def test_orchestrator_fills_provider_name_before_the_next_click():
     fill = src.index("await provider_name_input.fill(PROVIDER_NAME)")
     nxt = src.index('description="Next button after upload"')
     assert upload < fill < nxt
-    assert "find_first_visible(\n                page, PROVIDER_NAME_INPUT_SELECTORS" in src
+    assert "find_first_visible(\n                    page, PROVIDER_NAME_INPUT_SELECTORS" in src
 
 
 def test_orchestrator_fails_on_a_wizard_that_did_not_advance():
@@ -261,15 +261,15 @@ def test_orchestrator_fails_on_a_wizard_that_did_not_advance():
     # Fed with the page text and the visible buttons, not with a constant, and both
     # outcomes raise before ACCEPT is typed.
     assert (
-        "            if not accept_input:\n"
-        "                stuck = wizard_did_not_advance(\n"
-        '                    await page.evaluate("() => document.body.innerText"),\n'
-        "                    await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),\n"
-        "                )\n"
-        "                if stuck:\n"
-        '                    raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")\n'
-        '                raise RuntimeError("Could not find the ACCEPT confirmation input")\n'
-        '            await accept_input.fill("ACCEPT")'
+        "                if not accept_input:\n"
+        "                    stuck = wizard_did_not_advance(\n"
+        '                        await page.evaluate("() => document.body.innerText"),\n'
+        "                        await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),\n"
+        "                    )\n"
+        "                    if stuck:\n"
+        '                        raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")\n'
+        '                    raise RuntimeError("Could not find the ACCEPT confirmation input")\n'
+        '                await accept_input.fill("ACCEPT")'
     ) in src
 
 
@@ -285,7 +285,7 @@ def test_orchestrator_types_accept_only_into_the_confirmation_field():
 
 def test_orchestrator_waits_for_the_providers_table_before_the_old_path():
     src = _orch_src()
-    loop = src.index("for _ in range(10):")
+    loop = src.index("for _ in range(10):", src.index("providers_layout = False"))
     end = src.index("if providers_layout:", loop)
     # Only the poll loop itself: a later sleep (step 10) must not satisfy the checks.
     poll = src[loop:end]
@@ -294,7 +294,8 @@ def test_orchestrator_waits_for_the_providers_table_before_the_old_path():
     brk = poll.index("break", flag)
     sleep = poll.index("await page.wait_for_timeout(1000)")
     assert check < flag < brk < sleep
-    assert end < src.index("provider_link_selectors(PROVIDER_NAME)")
+    # rindex: the step-9 provider click (step 2b also looks for the link)
+    assert end < src.rindex("provider_link_selectors(PROVIDER_NAME)")
 
 
 def test_orchestrator_adds_the_unread_token_hint_to_every_step10_failure():
