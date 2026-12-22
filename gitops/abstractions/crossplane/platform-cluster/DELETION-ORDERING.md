@@ -28,7 +28,7 @@ Add a `Usage` resource to the composition that declares "NATGateway uses EIP", b
 - name: natgw-uses-eip
   base:
     apiVersion: protection.crossplane.io/v1beta1
-    kind: Usage
+    kind: ClusterUsage
     spec:
       replayDeletion: true
       of:
