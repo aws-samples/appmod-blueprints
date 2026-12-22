@@ -1,4 +1,4 @@
-{{- if .Values.functions.patchAndTransform.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.functions.patchAndTransform)) }}
 apiVersion: pkg.crossplane.io/v1
 kind: Function
 metadata:
@@ -11,7 +11,7 @@ spec:
   runtimeConfigRef:
     name: function-drc
 {{- end }}
-{{- if .Values.functions.environmentConfigs.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.functions.environmentConfigs)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Function
@@ -25,7 +25,7 @@ spec:
   runtimeConfigRef:
     name: function-drc
 {{- end }}
-{{- if .Values.functions.celFilter.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.functions.celFilter)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Function
@@ -39,7 +39,7 @@ spec:
   runtimeConfigRef:
     name: function-drc
 {{- end }}
-{{- if or .Values.functions.patchAndTransform.version .Values.functions.environmentConfigs.version .Values.functions.celFilter.version }}
+{{- if or (include "crossplane-base.on" (dict "root" $ "item" .Values.functions.patchAndTransform)) (include "crossplane-base.on" (dict "root" $ "item" .Values.functions.environmentConfigs)) (include "crossplane-base.on" (dict "root" $ "item" .Values.functions.celFilter)) }}
 ---
 # Shared runtime config for the composition functions. Without it they use the empty
 # "default" DeploymentRuntimeConfig, so their pods have no requests (BestEffort): the
