@@ -3,8 +3,8 @@ use aws_config::default_provider::credentials::DefaultCredentialsChain;
 use aws_config::{Region, SdkConfig};
 use aws_sdk_dynamodb::Client;
 use image::{GenericImageView, ImageBuffer, Rgb};
-use rand::seq::SliceRandom;
-use rand::{thread_rng, Rng};
+use rand::seq::IndexedRandom;
+use rand::{rng, RngExt};
 use rocket::fs::relative;
 use serde::Deserialize;
 use serde_dynamo::to_item;
@@ -138,7 +138,7 @@ pub async fn setup(config: SdkConfig, table_name: String) {
     }
 
     let front_page_products: Vec<Product> = products
-        .choose_multiple(&mut thread_rng(), 3)
+        .sample(&mut rng(), 3)
         .cloned()
         .collect();
 
@@ -247,7 +247,7 @@ fn csv_to_data() -> (Vec<Product>, HashMap<String, Category>) {
             id: Uuid::new_v4().to_string(),
             name: csv_product.name.clone(),
             description: csv_product.name.clone(),
-            inventory: rand::thread_rng().gen_range(1..=1000),
+            inventory: rand::rng().random_range(1..=1000),
             options: options,
             variants: variants,
             images: {
@@ -272,7 +272,7 @@ fn csv_to_data() -> (Vec<Product>, HashMap<String, Category>) {
                     })
                     .collect()
             },
-            price: rand::thread_rng().gen_range(1..=100).to_string(),
+            price: rand::rng().random_range(1..=100).to_string(),
         };
 
         match categories.get_mut(&csv_product.category) {
@@ -419,7 +419,7 @@ fn build_variants(csv_options: &Vec<CSVOptions>) -> HashMap<String, Vec<ProductV
                     var.push(ProductVariant {
                         id: variant.variant_name.clone(),
                         title: variant.variant_name.clone(),
-                        price: rand::thread_rng().gen_range(1..=100).to_string(),
+                        price: rand::rng().random_range(1..=100).to_string(),
                     });
                 }
             }
@@ -429,7 +429,7 @@ fn build_variants(csv_options: &Vec<CSVOptions>) -> HashMap<String, Vec<ProductV
                     vec![ProductVariant {
                         id: variant.variant_name.clone(),
                         title: variant.variant_name.clone(),
-                        price: rand::thread_rng().gen_range(1..=100).to_string(),
+                        price: rand::rng().random_range(1..=100).to_string(),
                     }],
                 );
             }
