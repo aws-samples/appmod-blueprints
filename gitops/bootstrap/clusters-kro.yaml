@@ -141,8 +141,9 @@ spec:
                 resourcePrefix: '{{ .metadata.annotations.resource_prefix }}'
                 # Inherit the hub's insecure flag so a KRO spoke of an insecure
                 # (no-cert, plain-HTTP-behind-CloudFront) hub install is insecure
-                # too. Spokes get no domain of their own, so there is nothing to
-                # get an ACM cert for; without this, addon charts that special-case
+                # too. On such a hub a spoke has no domain of its own (spokeDomains
+                # needs insecure: false), so there is nothing to get an ACM cert
+                # for; without this, addon charts that special-case
                 # "insecure" default to secure/HTTPS on the spoke and request an
                 # HTTPS listener with no certificate, crashing the AWS Load
                 # Balancer Controller. Per-cluster kro-clusters/values.yaml can
