@@ -52,6 +52,7 @@ from .provisioning import (
     is_identity_providers_layout,
     provider_link_selectors,
     token_dialog_ready,
+    undecided_source_error,
     wizard_did_not_advance,
 )
 from .resilience import poll_until
@@ -176,6 +177,10 @@ async def configure_identity_center(
                 if source is not None:
                     break
                 await page.wait_for_timeout(1000)
+            if source is None:
+                # Fail closed: an undecided tab (a providers table whose rows never showed
+                # our provider, or no known signal) must not reopen the wizard.
+                raise RuntimeError(undecided_source_error(tab_text, PROVIDER_NAME))
             already_external = source == EXTERNAL
             if already_external:
                 print(
