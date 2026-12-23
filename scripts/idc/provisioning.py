@@ -132,6 +132,20 @@ DIRECTORY = "directory"
 _OLD_SOURCE_RE = re.compile(
     r"Identity source\s*\n\s*(External identity provider|Identity Center directory)"
 )
+_LOADING_RE = re.compile(r"\bLoading\b")
+
+
+def providers_table_loading(page_text: str) -> bool:
+    """True while the multi-IdP providers table still shows its loading row.
+
+    The header and its count can render before the rows, so "(0)" alone is not proof
+    of an empty table.
+    """
+    text = page_text or ""
+    if "Loading identity providers" in text:
+        return True
+    m = _IDP_TABLE_RE.search(text)
+    return bool(m and _LOADING_RE.search(text, m.end()))
 
 
 def identity_source_state(page_text: str, provider_listed: bool) -> str | None:
@@ -141,8 +155,8 @@ def identity_source_state(page_text: str, provider_listed: bool) -> str | None:
                   the provider (``provider_listed``), or the old layout's "Identity source"
                   field reads "External identity provider". A retry must not reopen the
                   Change identity source wizard: it goes straight to SCIM.
-    * DIRECTORY — still the Identity Center directory: an empty providers table
-                  ("Identity providers (0)"), or the old layout's field reads "Identity
+    * DIRECTORY — still the Identity Center directory: an empty providers table that
+                  has finished loading ("Identity providers (0)"), or the old layout's field reads "Identity
                   Center directory". Run the wizard.
     * None      — undecided, keep polling: the tab has not rendered either signal yet, or
                   the table counts providers but our provider's link is not there. The
@@ -153,6 +167,8 @@ def identity_source_state(page_text: str, provider_listed: bool) -> str | None:
     text = page_text or ""
     if provider_listed:
         return EXTERNAL
+    if providers_table_loading(text):
+        return None
     count = identity_providers_count(text)
     if count is not None:
         return DIRECTORY if count == 0 else None
@@ -162,6 +178,23 @@ def identity_source_state(page_text: str, provider_listed: bool) -> str | None:
     return None
 
 
+_MASKS = (
+    (re.compile(r"ssoins-[0-9A-Za-z]+"), "ssoins-<id>"),
+    (re.compile(r"\bd-[0-9A-Za-z]{10}\b"), "d-<id>"),
+    (re.compile(r"\b\d{12}\b"), "<account-id>"),
+)
+
+
+def page_excerpt(page_text: str, limit: int = 200) -> str:
+    """Up to ``limit`` characters from "Identity source" on, one line, ids masked."""
+    text = page_text or ""
+    i = text.find("Identity source")
+    text = " ".join(text[i if i >= 0 else 0 :].split())
+    for rx, repl in _MASKS:
+        text = rx.sub(repl, text)
+    return text[:limit]
+
+
 def undecided_source_error(page_text: str, name: str = PROVIDER_NAME) -> str:
     """Why the Identity source tab stayed undecided, for the error raised at timeout.
 
@@ -169,17 +202,24 @@ def undecided_source_error(page_text: str, name: str = PROVIDER_NAME) -> str:
     instance an earlier pass already switched, the wizard would add a second provider.
     """
     count = identity_providers_count(page_text)
-    if count:
-        return (
+    if providers_table_loading(page_text):
+        cause = (
+            "Identity source tab's identity providers table was still loading: "
+            "refusing to open the Change identity source wizard"
+        )
+    elif count:
+        cause = (
             f"Identity source tab lists {count} identity provider(s) but no '{name}' "
             "provider link appeared (table still loading, or another provider is "
             "configured): refusing to open the Change identity source wizard"
         )
-    return (
-        "Identity source tab showed neither an 'Identity providers (N)' table nor the "
-        "Identity source field: refusing to open the Change identity source wizard "
-        "on an unknown source"
-    )
+    else:
+        cause = (
+            "Identity source tab showed neither an 'Identity providers (N)' table nor "
+            "the Identity source field: refusing to open the Change identity source "
+            "wizard on an unknown source"
+        )
+    return f"{cause}. Page: {page_excerpt(page_text)!r}"
 
 
 def provider_scim_status(page_text: str) -> str | None:
