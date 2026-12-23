@@ -1183,14 +1183,9 @@ spec:
                   vpcConfig:
                     endpointPrivateAccess: true
                     endpointPublicAccess: true
-                    # Private subnets only, like the kro EksCluster (rg-eks-vpc.yaml
-                    # controlplane = private subnets) and the managed node group below.
-                    # Auto Mode's default NodeClass places nodes in the cluster subnets:
-                    # with the public ones included, nodes got a public IP and egressed
-                    # through the internet gateway instead of the NAT gateway, so the hub's
-                    # own pods were outside a source-IP allowlist (albInboundCidrs) that
-                    # lists the NAT. Internet-facing load balancers still find the public
-                    # subnets by their kubernetes.io/role/elb tag.
+                    # Private subnets only (as the kro EksCluster and the node group below):
+                    # Auto Mode places nodes in the cluster subnets, and public ones bypass the NAT.
+                    # An existing cluster keeps its cached subnetIds: clear them on the Cluster MR to move it.
                     subnetIdSelector:
                       matchControllerRef: true
                       matchLabels:
@@ -1406,6 +1401,9 @@ spec:
                   kind: Subnet
                   resourceSelector:
                     matchControllerRef: true
+                    # the subnets the cluster uses (its control-plane ENIs sit there)
+                    matchLabels:
+                      access: private
                 by:
                   apiVersion: eks.aws.upbound.io/v1beta2
                   kind: Cluster

@@ -77,3 +77,20 @@ def test_parity_with_the_kro_eks_cluster_subnets():
     block = text[text.index("controlplane:"):text.index("workers:")]
     assert "privateSubnet1ID" in block and "privateSubnet2ID" in block
     assert "public" not in block.lower()
+
+
+def test_selector_has_no_resolve_always_policy():
+    # shortcut: no policy.resolve: Always on purpose. It would move the control-plane ENIs of
+    # every live cluster at the next reconcile, which is not tested live. Without it the
+    # provider keeps the cached subnetIds, so an existing cluster is unchanged until its
+    # Cluster MR's subnetIds and subnetIdRefs are removed. Revisit once tested on a live hub.
+    res = _resources()
+    sel = res["eks-cluster"]["spec"]["forProvider"]["vpcConfig"]["subnetIdSelector"]
+    assert "policy" not in sel
+
+
+def test_cluster_usage_protects_the_private_subnets():
+    # The Usage that blocks Subnet deletion must select a subnet the cluster uses.
+    res = _resources()
+    sel = res["cluster-uses-subnets"]["spec"]["of"]["resourceSelector"]
+    assert _selected(res, sel) == ["private-subnet-a", "private-subnet-b"]
