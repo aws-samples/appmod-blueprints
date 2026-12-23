@@ -15,13 +15,16 @@ Related design: [#1348](https://github.com/aws-samples/appmod-blueprints/pull/13
 switching and rollback, and the workshop overlays. This document does not replace it. It
 sets the **per-provider rule**: which providers may take the ACK backend at all, and the
 provider label it is computed from. On `kind-kro-ack`, the effective backend of a batch is
-"this rule says ACK **and** the #1348 batch flag is set"; the migration detail stays in
-that PR.
+"this rule says ACK **and** the #1348 batch flag is set" (section 4); the migration detail
+stays in that PR. Every appmod change below belongs to a #1348 batch and stays behind its
+flag (section 13).
 
 A companion design on the OAP side covers the OAP charts (identities in bifrost, langfuse,
-otel-collector, agent-gateway, the AgentCore claims and the guardrails). Link to be added
-once it is published. This document covers the appmod side: the backend rule, the provider
-label, the KubeVela traits and components, the Backstage templates, RDS, and #1393.
+otel-collector, agent-gateway, the AgentCore claims and the guardrails), with the same rule:
+allowlist **and** #1348 batch flag, fresh-install switching only.
+Companion OAP design PR: link added when opened. This document covers the appmod side: the
+backend rule, the provider label, the KubeVela traits and components, the Backstage
+templates, RDS, and #1393.
 
 Legend: **measured** = read in the code on `main`, in an ACK CRD, or on a test cluster;
 **inferred** = deduction; **to verify** = must be checked before the code is written.
@@ -31,16 +34,19 @@ Legend: **measured** = read in the code on `main`, in an ACK CRD, or on a test c
 1. **Crossplane is the default backend only on the `kind-crossplane` provider.** That
    provider keeps every Crossplane feature it has today, unchanged.
 2. **On a provider that has the ACK controllers (`kind-kro-ack` today) the backend is ACK
-   wherever ACK covers the resource.** Crossplane stays only for the real ACK gaps
-   (section 3), and only when the feature that needs it is enabled.
+   wherever ACK covers the resource**, batch by batch as each #1348 flag is set. Crossplane
+   stays only for the real ACK gaps (section 3), and only when the feature that needs it
+   is enabled.
 3. `terraform` and `byoc` follow the same rule once their ACK prerequisites exist. Until
    then they render Crossplane: without an ACK controller, ACK covers nothing on them.
-4. The choice is one value, `awsBackend: ack|crossplane` (OAP) and `identityBackend`
-   (appmod, already present), computed from the `provider` label of the cluster secret
-   with an allowlist of the providers that have ACK: `[kro-ack]` today (section 4). An
-   absent, empty or unknown label means `crossplane`. The backend selectors and values
-   therefore render as on `main` on every existing install; appmod-0 changes one label
-   value on some kro spokes (section 5.2).
+4. The choice is one value per batch, `awsBackend: ack|crossplane`, computed in the
+   registry entry from the `provider` label of the cluster secret with an allowlist of the
+   providers that have ACK (`[kro-ack]` today) **and** the #1348 flag of the batch
+   (section 4). An absent, empty or unknown label, or an unset flag, means `crossplane`.
+   The backend values therefore render as on `main` on every existing install and on every
+   new `kind-kro-ack` install until its batch flag is set; appmod-0 changes one label value
+   on some kro spokes (section 5.2). Keycloak's existing `identityBackend` (allowlist only)
+   is not reused for the traits and components.
 5. Today only `kind-kro-ack` writes a `provider` label. A small first PR (appmod-0) makes
    every provider write its own name. The PR that adds the ACK prerequisites of
    `terraform` (then `byoc`) adds its value to the allowlist, in the same PR (section 5).
@@ -51,10 +57,12 @@ Legend: **measured** = read in the code on `main`, in an ACK CRD, or on a test c
 ## 2. Rule
 
 - `awsBackend=ack` only when the `provider` label is in the allowlist of providers that
-  have the ACK controllers. Today the list is `[kro-ack]`.
-- `awsBackend=crossplane` for every other value: `kind-crossplane`, an absent or empty
-  label (every non-kro-ack install today), an unknown value or a typo, and `terraform` and
-  `byoc` until their ACK prerequisites land.
+  have the ACK controllers (today `[kro-ack]`) **and** the #1348 flag of the batch is set
+  on the cluster. The flag defaults to unset, so a new `kind-kro-ack` install stays on
+  Crossplane until the batch is validated (#1348 goal 4).
+- `awsBackend=crossplane` for every other case: `kind-crossplane`, an absent or empty
+  label (every non-kro-ack install today), an unknown value or a typo, `terraform` and
+  `byoc` until their ACK prerequisites land, and `kro-ack` with the batch flag unset.
 - `terraform` and `byoc` move to ACK when the PR that creates their ACK prerequisites
   (section 5.3) also adds `terraform` (or `byoc`) to the allowlist. The rule is "Crossplane
   only where ACK does not cover"; without an ACK controller on the cluster, ACK covers
@@ -93,44 +101,64 @@ associations.
 ## 4. The `awsBackend` expression
 
 ```yaml
-# ack only for providers that have the ACK controllers; crossplane for every other value
-# (kind-crossplane, absent, empty, unknown). A provider joins the list in the same PR that
-# adds its ACK prerequisites.
-awsBackend: '{{$p := index .metadata.labels "provider" | default ""}}{{if has $p (list "kro-ack")}}ack{{else}}crossplane{{end}}'
+# ack only for providers that have the ACK controllers AND when the #1348 flag of the batch
+# is set; crossplane otherwise (kind-crossplane, absent, empty, unknown, flag unset). A
+# provider joins the list in the same PR that adds its ACK prerequisites.
+# Example: KubeVela entry, #1348 batch L5 (flag key proposed below).
+awsBackend: '{{$p := index .metadata.labels "provider" | default ""}}{{$f := index .metadata.labels "enable_appmod_oam_ack" | default ""}}{{if and (has $p (list "kro-ack")) (eq $f "true")}}ack{{else}}crossplane{{end}}'
 ```
+
+This is the "Effective backend" form of #1348
+(`and (eq provider "kro-ack") (eq enable_<flag> "true")`), with the provider test written
+as an allowlist so that `terraform` and `byoc` can join it later. The flag comes from a key
+in a fleet-config `enabled-addons.yaml` or `addon-overrides.yaml` overlay, turned into the
+`enable_<key>` label by the fleet-secret chart, as #1348 describes. One flag per batch:
+
+| Batch (#1348) | Flag key | appmod values that read it |
+|---|---|---|
+| L3 | `karpenter_ack` (#1348) | `karpenter` registry entry |
+| L4 | `observability_ack` (#1348) | `observability-aws` registry entry; `kro-manifests` entry for the Grafana RGD exclusion (appmod-2b) |
+| L5 | `appmod_oam_ack` (proposed here: #1348 lists L5 flags in L9 but names no key) | `kubevela` registry entry (traits, components, RDS wiring) and the Backstage catalog entry (template visibility) |
+
+Keycloak's `identityBackend` (`gitops/addons/registry/security.yaml:59`) is the allowlist
+alone and already renders `ack` on every `kro-ack` cluster on `main`. It is **not** reused
+for the traits and components: doing so would switch every new `kind-kro-ack` install as
+soon as appmod-1 merges, before validation.
 
 - `index` instead of field access, so the expression is safe under both
   `missingkey=zero` (the registry ApplicationSets, for example
   `gitops/addons/registry/core.yaml:16`) and `missingkey=error`
   (`gitops/bootstrap/abstractions.yaml:13`). Under `missingkey=zero` a missing key read
   by field access renders `<no value>`, which is not empty.
-- This is the same form as appmod's `identityBackend`
+- The provider test is the same as appmod's `identityBackend`
   (`gitops/addons/registry/security.yaml:59`), which already returns `ack` only for
-  `kro-ack`. The two stay equal: `identityBackend` takes the list form when `terraform` is
-  added, in the same PR.
+  `kro-ack`. Both take the list form when `terraform` is added, in the same PR.
 - `has` is case-sensitive and exact: `Kind-Crossplane`, `kind-kro-ack` or a typo select
   `crossplane`, the path that works everywhere.
-- The KubeVela entry of `gitops/addons/registry/platform.yaml` passes the same value to the
-  traits and components (section 8).
-- OAP computes `awsBackend` in its own registry from the same cluster-secret label; appmod
-  does not need to push a value to OAP.
+- The KubeVela entry of `gitops/addons/registry/platform.yaml` computes this value with the
+  L5 flag and passes it to the traits and components (sections 7 and 8).
+- OAP computes `awsBackend` in its own registry from the same cluster-secret label and its
+  own #1348 flags (`oap_ack_identities` for L2, `oap_ack_agentcore` for L7); appmod does not
+  need to push a value to OAP.
 
 Offline render (measured): Go `text/template` with sprig v3.3.0, as the ApplicationSet
 controller renders, under `missingkey=error` and `missingkey=zero` (same result for both).
 
-| `provider` label | `awsBackend` (allowlist `[kro-ack]`) | `identityBackend` (`main`) |
-|---|---|---|
-| absent | crossplane | crossplane |
-| present, empty | crossplane | crossplane |
-| `kind-crossplane` | crossplane | crossplane |
-| `kro-ack` | ack | ack |
-| `terraform` | crossplane | crossplane |
-| `byoc` | crossplane | crossplane |
-| typo (`kind-crosplane`) | crossplane | crossplane |
-| `kind-kro-ack` | crossplane | crossplane |
+| `provider` label | `awsBackend`, flag absent | `awsBackend`, flag `"true"` | `awsBackend`, flag `"false"` | `identityBackend` (`main`, no flag) |
+|---|---|---|---|---|
+| absent | crossplane | crossplane | crossplane | crossplane |
+| present, empty | crossplane | crossplane | crossplane | crossplane |
+| `kind-crossplane` | crossplane | crossplane | crossplane | crossplane |
+| `kro-ack` | crossplane | **ack** | crossplane | ack |
+| `terraform` | crossplane | crossplane | crossplane | crossplane |
+| `byoc` | crossplane | crossplane | crossplane | crossplane |
+| typo (`kind-crosplane`) | crossplane | crossplane | crossplane | crossplane |
+| `kind-kro-ack` | crossplane | crossplane | crossplane | crossplane |
 
-Once a prerequisite PR extends the list to `(list "kro-ack" "terraform")`, only the
-`terraform` row changes, to `ack`.
+A flag set by mistake on a `kind-crossplane`, `terraform` or `byoc` cluster changes nothing
+(#1348 flag requirement 2). Once a prerequisite PR extends the list to
+`(list "kro-ack" "terraform")`, only the `terraform` row with the flag `"true"` changes, to
+`ack`.
 
 ## 5. Provider prerequisites
 
@@ -155,16 +183,18 @@ Each provider writes `provider: <name>` in `addons` (hub seed and `<cluster>/con
 `kind-crossplane`, `terraform`, `byoc`.
 
 Consumers of the `provider` label on `main` (measured). All of them compare to `kro-ack`,
-so the new values give the same result as an absent label:
+so the new values give the same result as an absent label. Consumer 5 reads the label
+without `| default ""`; a missing label there renders `<no value>` (or nil), whose
+comparison with `"kro-ack"` is false, so it stays correct for the new values:
 
 | # | Consumer | Where | Effect of the new values |
 |---|---|---|---|
 | 1 | `platformTags` value | `gitops/addons/registry/core.yaml:39` | same (`{}`) |
-| 2 | `pod_identities` NotIn and `ack_pod_identities` In selectors | `gitops/addons/registry/core.yaml:120`, `:229` | same selection |
+| 2 | `pod_identities` NotIn and `ack_pod_identities` In selectors | `gitops/addons/registry/core.yaml:119-121`, `:228-230` | same selection |
 | 3 | `ops_agent_space` In selector | `gitops/addons/registry/platform.yaml:902` | same selection |
 | 4 | Keycloak `identityBackend` | `gitops/addons/registry/security.yaml:59` | same (`crossplane`) |
 | 5 | Argo CD capability role name for spokes | `gitops/bootstrap/clusters-kro.yaml:95-96` | same name |
-| 6 | Relay of the hub value to kro spokes, then the bridge CEL condition | `gitops/bootstrap/clusters-kro.yaml:106` (`global.provider`) → `gitops/abstractions/kro/kro-clusters/templates/clusters.yaml:90` (spoke `spec.provider`, default `""`) → `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml:549` and `:771` (spoke cluster secret) → `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml:1765` | **changed on purpose**: kro spokes of a `kind-crossplane`, `terraform` or `byoc` hub carry the hub value instead of `""`, so their backend follows the hub |
+| 6 | Relay of the hub value to kro spokes, then the bridge CEL condition | `gitops/bootstrap/clusters-kro.yaml:106` (`global.provider`) → `gitops/abstractions/kro/kro-clusters/templates/clusters.yaml:90` (`EksclusterWithVpc` `spec.provider`, default `""`) → `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks-vpc.yaml:249` (`provider: ${schema.spec.provider}`) → `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml:771` (`addons` JSON of the default fleet path) or `:549` (label of the fallback `argocdSecret`) → the bridge condition at `rg-eks.yaml:1765`, `:1800`, `:1843` and `:1879` (one per bridge resource) | **changed on purpose**: kro spokes of a `kind-crossplane`, `terraform` or `byoc` hub carry the hub value instead of `""`, so their backend follows the hub |
 
 Consumer 6 is a render change of `kro-clusters` and of the spoke cluster secrets on those
 hubs. The new value then reaches consumers 1 to 5 on the spoke, where it gives the same
@@ -180,7 +210,7 @@ of section 4. Until that PR, the provider renders Crossplane.
 | kind-kro-ack | yes, managed ACK capability on hub and spokes | none |
 | kind-crossplane | managed capabilities exist on the hub, but the backend stays Crossplane by decision | label only (5.2) |
 | terraform | **no**: only the `ARGOCD` capability is created (`cluster-providers/terraform/argocd-capability.tf:6`); `cluster-providers/terraform/helm.tf` installs Crossplane and its providers | create the `ACK` capability (and `KRO` if the AgentCore RGDs are used) with its role, the `cluster-mgmt-*` roles and the IAMRoleSelectors, as `kind-kro-ack` does |
-| byoc | **unknown**: the cluster and Argo CD are supplied by the user (`cluster-providers/byoc/README.md`) | document that the cluster needs the ACK (and KRO) capability or the needed ACK controllers with their roles and selectors. Because the backend comes from the label, a byoc install cannot opt out per cluster once `byoc` is in the allowlist: the prerequisite PR either checks the required CRDs at `task install` and stops with a clear error, or keeps `byoc` out of the list and documents a separate opt-in value (open point 2) |
+| byoc | **unknown**: the cluster and Argo CD are supplied by the user (`cluster-providers/byoc/README.md`) | document that the cluster needs the ACK (and KRO) capability or the needed ACK controllers with their roles and selectors. Because the backend comes from the label, a byoc install cannot opt out per cluster once `byoc` is in the allowlist. Decided in the byoc PR; recommendation: refuse the install (`task install` stops with a clear error) when the required CRDs are missing (open point 2) |
 
 The self-managed ACK controllers already in the registry
 (`gitops/addons/registry/platform.yaml`, opt-in `enable_ack_<svc>` for `iam`, `eks`, `ec2`,
@@ -217,7 +247,7 @@ the claim. Out of scope here.
 | `podidentity-pod-restart` lookup of upbound `PodIdentityAssociation` | `gitops/addons/charts/podidentity-pod-restart/templates/cronjob.yaml:20` | RBAC rule and a runtime lookup that skips missing CRDs; no upbound object; keep |
 | Backstage `rds-cluster`, `s3-bucket` (OAM) templates | `platform/backstage/templates/rds-cluster/skeleton/manifests/rds-crossplane.yaml`, `platform/backstage/templates/s3-bucket/skeleton/manifests/oam-s3-bucket.yaml` | section 9 |
 | Grafana workspace RGD shipped to spokes by `kro-manifests` | `gitops/addons/charts/kro/resource-groups/manifests/grafana/amg-workspace-rgd.yaml`; `kro-manifests` at `gitops/addons/registry/platform.yaml:220` excludes `amp-incident/**` but not `grafana/**` | real gap; excluded from kro-ack spokes after a live check (appmod-2b) |
-| Crossplane provider bootstrap Pod Identity ("TEMPORARY BRIDGE") | `rg-eks.yaml:1749`, condition at `:1765` | removed only **after** Crossplane is gone from the cluster (#1393) |
+| Crossplane provider bootstrap Pod Identity ("TEMPORARY BRIDGE") | `rg-eks.yaml:1749`, condition at `:1765` and the three bridge resources after it (`:1800`, `:1843`, `:1879`) | removed only **after** Crossplane is gone from the cluster (#1393) |
 
 Already ACK on kro-ack (measured): platform identities (`ack_pod_identities` in
 `gitops/addons/registry/core.yaml`), kro spokes (`kro-clusters`), and the client
@@ -238,7 +268,8 @@ RDS is not a coverage gap. appmod already ships an ACK path:
 
 Missing wiring, for the KubeVela components and the Backstage template to use it:
 
-1. A CUE output `kro.run/v1alpha1` `RelationalDatabase` on `identityBackend=ack` in
+1. A CUE output `kro.run/v1alpha1` `RelationalDatabase` when the KubeVela `awsBackend`
+   (allowlist and L5 flag, section 4) is `ack`, in
    `rds-cluster` and `rds-cluster-mysql`, with the RGD fields (`databaseName`, `region`,
    `vpcId`, `privateSubnetIds`, `resourcePrefix`, …). This covers both shapes on `main`:
    upbound managed resources in `rds-cluster`, and a claim `awsblueprints.io/v1alpha1`
@@ -256,7 +287,9 @@ namespace.
 
 ## 8. KubeVela traits
 
-On `identityBackend=ack`, `aws-service-identity` emits, in the application namespace:
+When the KubeVela `awsBackend` is `ack` (allowlist **and** the #1348 L5 flag, section 4;
+not Keycloak's `identityBackend`), `aws-service-identity` emits, in the application
+namespace:
 
 ```yaml
 apiVersion: iam.services.k8s.aws/v1alpha1
@@ -314,13 +347,37 @@ hiding them off `kind-crossplane` matters as much as adding the ACK twins.
 - `crossplane` and `crossplane-base` select only on `enable_crossplane In [true]`
   (selectors at `gitops/addons/registry/platform.yaml:14` and `:53`), with no `provider`
   term.
-- For kro spokes the label is stamped by the EksCluster RGD (`gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml:164-165` schema,
-  `:576-577` cluster secret). The switch therefore lives in the RGD or in the
-  `kro-clusters` values, not in the environment overlays.
+- Where the label comes from on kro spokes (measured on `main`):
+  - **Default path** (`createArgocdClusterSecret: "false"`, the default at
+    `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml:73` and
+    `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks-vpc.yaml:56`): the RGD
+    writes only identity labels (`clusterConfigK8sSecretFleet`, `rg-eks.yaml:753`; comment
+    at `:751`). `enable_*` labels come from the fleet-secret chart, which merges
+    `enabledAddons` from the overlays (`gitops/bootstrap/fleet-secrets.yaml:119-121` for the
+    base tree, `:127-129` for the fleet-config overlay, merged last). The shared
+    `gitops/overlays/environments/dev/enabled-addons.yaml:27` and
+    `gitops/overlays/environments/prod/enabled-addons.yaml:22` set `crossplane: true`.
+  - **Fallback path** (`createArgocdClusterSecret: "true"`): the `argocdSecret` resource
+    (`rg-eks.yaml:530`, `includeWhen` at `:536`) stamps `enable_crossplane` from the RGD
+    schema (`:164-165`, labels at `:576-577`; default `"true"` at `rg-eks-vpc.yaml:150-151`).
+- The switch is #1348 batch **L9**: `crossplane: false`, `crossplane_aws: false`,
+  `abstractions: false` and the L2/L3/L5 flags `true` (L2 is `oap_ack_identities`, read by
+  OAP) in the workshop overlay
+  `workshop/overlay/overlays/environments/{dev,prod}/enabled-addons.yaml`, which the
+  fleet-config side merges last for spokes. The shared `gitops/overlays/environments/*`
+  files are not changed, so `kind-crossplane` spokes that read them keep
+  `crossplane: true`. As #1348 notes, the workshop overlay applies to every workshop
+  install; that is acceptable while the workshop ships `kind-kro-ack` only. If the workshop
+  ever ships another provider, the switch moves to a provider-keyed override (for example
+  `overlays/clusters/<spoke>/addon-overrides.yaml` written by the `kind-kro-ack` install).
+  On the fallback path, the same values are set in the `kro-clusters` claim for kro-ack
+  spokes.
 - Order on a kro-ack spoke: no `*.upbound.io` CR left (`kubectl get managed -A` empty),
-  then stop stamping `enable_crossplane`, then remove the bridge Pod Identity
-  (`rg-eks.yaml:1749`). Removing the bridge first would leave the still-installed
-  providers without credentials.
+  then `crossplane: false` in the overlay (L9), then remove the bridge Pod Identity
+  (`rg-eks.yaml:1749`) by setting `enable_crossplane_aws: "false"` in the spoke claim, which
+  is what the bridge condition reads (`rg-eks-vpc.yaml:151`, relayed at `:328`). Removing
+  the bridge first would leave the still-installed providers without credentials. #1348
+  lists the bridge as "cut last"; this document keeps that order.
 - Removal gate: Crossplane is removed from a cluster only when **no enabled addon on that
   cluster renders a `*.upbound.io` object**. This is wider than the real gaps of section 3:
   `karpenter` and `observability-aws` are covered by ACK in principle but have no ACK
@@ -337,18 +394,22 @@ hiding them off `kind-crossplane` matters as much as adding the ACK twins.
 ### 11.1 Contract
 
 1. For every label value outside the allowlist (`kind-crossplane`, absent, empty,
-   `terraform` and `byoc` before their prerequisite PR), the helm and CUE render of every
-   touched chart and definition is byte-identical to `main`.
-2. With `provider=kro-ack` (and with `terraform` or `byoc` once their prerequisite PR has
-   added them to the allowlist), the render is the ACK render. Only the objects of the
-   real gaps may stay upbound, and a test lists exactly which.
+   `terraform` and `byoc` before their prerequisite PR), with or without the batch flag,
+   the helm and CUE render of every touched chart and definition is byte-identical to
+   `main`.
+2. With `provider=kro-ack` **and the #1348 batch flag set** (and with `terraform` or
+   `byoc` once their prerequisite PR has added them to the allowlist), the render is the
+   ACK render. Only the objects of the real gaps may stay upbound, and a test lists exactly
+   which. With `provider=kro-ack` and the flag unset, the render is identical to `main`.
 3. Every PR carries render tests of both backends for each chart it touches, with six
-   label values: `kind-crossplane`, absent, present and empty, `kro-ack`, `terraform`,
-   `byoc`. The empty value is what kro spokes of an unlabelled hub carry today
+   label values (`kind-crossplane`, absent, present and empty, `kro-ack`, `terraform`,
+   `byoc`), each with the batch flag absent and set (the #1348 L1 matrix, extended to the
+   six values). The empty value is what kro spokes of an unlabelled hub carry today
    (`gitops/abstractions/kro/kro-clusters/templates/clusters.yaml:90`).
 4. Mutations that break one path must fail at least one test: inverted condition, upbound
    object removed, ACK object removed, AWS name changed, `terraform` or `byoc` sent to ACK
-   before their prerequisites, `kind-crossplane` sent to ACK. The PR body lists the
+   before their prerequisites, `kind-crossplane` sent to ACK, `kro-ack` sent to ACK with
+   the flag unset. The PR body lists the
    mutations tried.
 5. The PR body states the tested scope per provider: `kind-kro-ack` and `kind-crossplane`
    live; `terraform` and `byoc` by render only until their prerequisites exist.
@@ -358,11 +419,11 @@ hiding them off `kind-crossplane` matters as much as adding the ACK twins.
 | PR | Tests |
 |---|---|
 | appmod-0 | each of the six consumers of section 5.2 gives the same result for the six values; the `kro-clusters` render of a spoke without `provider` carries the hub value; mutations: writing `kro-ack` on `kind-crossplane` fails, dropping the relay at `gitops/bootstrap/clusters-kro.yaml:106` fails |
-| appmod-1 (traits) | CUE render of both backends; `crossplane` render identical to `main` (claim + `RolePolicyAttachment`); mutation: dropping `policyRefs` fails the test that compares with `accessFor`; dropping the claim on `crossplane` fails |
+| appmod-1 (traits) | CUE render of both backends; `crossplane` render identical to `main` (claim + `RolePolicyAttachment`), including `kro-ack` with the L5 flag unset; mutation: computing the value from `identityBackend` (no flag) fails; mutation: dropping `policyRefs` fails the test that compares with `accessFor`; dropping the claim on `crossplane` fails |
 | appmod-1b (components, templates, RDS) | definitions and Backstage catalog rendered with the six values; `kind-crossplane` identical to `main`; mutation: RDS ACK output without a namespace selector fails; hiding a template on `kind-crossplane` too fails |
 | appmod-2 (selectors, AgentCore management role) | no (namespace, API group) pair covered twice (#813); no new selector rendered on `kind-crossplane` |
 | appmod-2b (Grafana RGD exclusion) | kro-ack spoke without `grafana/**`, hub and `kind-crossplane` unchanged; mutation: exclusion applied to the hub fails |
-| appmod-3 (#1393) | registry and RGD rendered with and without `provider=kro-ack`; test that pins `enable_crossplane: "true"` on `kind-crossplane` and on a cluster without label; test that renders every addon enabled for a kro-ack spoke and asserts zero objects with a `*.upbound.io` `apiVersion`; mutations: removing `enable_crossplane` on `kind-crossplane` fails, enabling `karpenter` on the spoke without its ACK branch fails the zero-upbound test |
+| appmod-3 (#1393, #1348 L9) | fleet-secret render of a spoke with the shared `gitops/overlays/environments/*` alone (keeps `enable_crossplane`) and with the workshop overlay on top (no `enable_crossplane`); `kro-clusters` claim with and without `enable_crossplane_aws: "false"` (bridge resources present or absent); test that pins `enable_crossplane: "true"` on `kind-crossplane` and on a cluster without label; test that renders every addon enabled for a kro-ack spoke and asserts zero objects with a `*.upbound.io` `apiVersion`; mutations: removing `enable_crossplane` on `kind-crossplane` fails, enabling `karpenter` on the spoke without its ACK branch fails the zero-upbound test |
 
 ### 11.3 Live test plan
 
@@ -418,16 +479,17 @@ are opt-in on spokes too, so the removal gate of section 10 applies to them ther
 
 Order:
 
-| # | Repo | Content | Depends on |
-|---|---|---|---|
-| appmod-0 | appmod | every provider writes `provider: <name>` | none |
-| OAP-1..3 | OAP | identities, OAM CUE and AgentCore on ACK behind `awsBackend` and the #1348 batch flags (companion design) | appmod-0 for the six-value tests |
-| appmod-1 | appmod | `aws-service-identity` and `component-policy` on `identityBackend`; init container on the ACK condition; `service-account` refused on ACK | appmod-0 |
-| appmod-1b | appmod | Crossplane KubeVela components and Backstage templates refused, hidden or redirected off `kind-crossplane`; RDS wiring (section 7) | appmod-1, appmod-2 for the selectors |
-| appmod-2 | appmod | label-based IAMRoleSelectors (hub, spokes); `cluster-mgmt-bedrockagentcorecontrol` role created by kro/ACK | appmod-1 |
-| appmod-2b | appmod | `grafana/**` excluded from `kro-manifests` on kro-ack spokes | live check |
-| appmod-3 | appmod | #1393: no `enable_crossplane` on kro-ack spokes, then the bridge removal | all the above, workshop gate |
-| later | appmod | `terraform`, then `byoc`, ACK prerequisites (section 5.3); the same PR adds the value to the allowlist of `awsBackend` (OAP) and `identityBackend` (appmod) | appmod-0 |
+| # | Repo | #1348 batch and flag | Content | Depends on |
+|---|---|---|---|---|
+| appmod-0 | appmod | none (outside #1348; extends the L1 matrix to the six label values) | every provider writes `provider: <name>` | none |
+| OAP-1..3 | OAP | L2 `oap_ack_identities`, L7 `oap_ack_agentcore` | identities, OAM CUE and AgentCore on ACK; `awsBackend` = allowlist **and** the batch flag; fresh-install switching only (companion design) | appmod-0 for the six-value tests |
+| appmod-1 | appmod | L5 `appmod_oam_ack` (key proposed, section 4) | `aws-service-identity` and `component-policy` on the KubeVela `awsBackend` (allowlist and L5 flag); init container on the ACK condition; `service-account` refused on ACK | appmod-0, #1348 L1 |
+| appmod-1b | appmod | L5 `appmod_oam_ack` | Crossplane KubeVela components and Backstage templates refused, hidden or redirected on the ACK backend; RDS wiring (section 7) | appmod-1, appmod-2 for the selectors |
+| appmod-2 | appmod | L1b (management roles and selectors; local selectors in L5) | label-based IAMRoleSelectors (hub, spokes); `cluster-mgmt-bedrockagentcorecontrol` role (#1348 L1b proposes the Taskfile path; choice in review) | appmod-1 |
+| appmod-2b | appmod | L4 `observability_ack` (no #1348 batch names this exclusion; proposed under L4) | `grafana/**` excluded from `kro-manifests` on kro-ack spokes with the flag | live check |
+| (in #1348) | appmod | L3 `karpenter_ack`, L4 `observability_ack` | ACK branches of `karpenter` and `observability-aws` (section 6), designed in #1348 | #1348 L1 |
+| appmod-3 | appmod | L9 (workshop overlay, section 10), then the bridge removal | #1393: `crossplane: false` on kro-ack spokes of workshop installs, then `enable_crossplane_aws: "false"` to remove the bridge. Differs from #1348 L9 only by the zero-upbound render test and the explicit bridge step (section 11.2) | L3, L5, appmod-2 (and L2; L7 for OAP installs), workshop gate |
+| later | appmod | none | `terraform`, then `byoc`, ACK prerequisites (section 5.3); the same PR adds the value to the allowlist in every computed `awsBackend` (OAP and appmod) and in `identityBackend` | appmod-0 |
 
 ## 14. Risks
 
@@ -443,21 +505,26 @@ Order:
 - **In-place switch of a live cluster**: not supported (#1348, "Switching on and rolling
   back"): OAP applications prune, so a switch would delete the Crossplane-managed IAM role
   while ACK recreates it. Switching is done on a fresh install, and rollback restores the
-  previous revision and reinstalls. If an in-place switch is ever added, it needs
-  `Observe` and `deletionPolicy: Orphan` on the upbound objects before ACK adopts, and the
-  AgentCore ids for adoption (AgentCore resources are identified by id, not name).
+  previous revision and reinstalls. The companion OAP design uses the same model. An
+  in-place handover (`Observe` and `deletionPolicy: Orphan` on the upbound objects before
+  ACK adopts, plus the AgentCore ids for adoption, since AgentCore resources are identified
+  by id, not name) is a possible future option, not designed here.
+- **Switching before validation**: reusing the flag-less `identityBackend` for a batch
+  would switch every new `kind-kro-ack` install when the PR merges. Every computed
+  `awsBackend` reads its #1348 batch flag, and a render test with `kro-ack` and the flag
+  unset pins the `main` render.
 - **Backstage templates** break silently on a cluster without Crossplane; hiding them is
   part of the same PR as the ACK twins.
 - **Removing the bridge too early** leaves the Crossplane providers without credentials.
 
 ## 15. Open points
 
-1. Settled: `awsBackend` uses the allowlist `[kro-ack]` (section 4). A provider joins the
-   list in the PR that adds its ACK prerequisites.
-2. `byoc`: once `byoc` is in the list, every byoc install takes ACK. Either the install
-   checks the required CRDs and stops with a clear error, or byoc keeps Crossplane and
-   users opt in with a distinct label value (for example `byoc-ack`). To decide in the
-   byoc prerequisite PR.
+1. Settled: `awsBackend` uses the allowlist `[kro-ack]` **and** the #1348 batch flag
+   (section 4). A provider joins the list in the PR that adds its ACK prerequisites. The
+   L5 flag key (`appmod_oam_ack`) is a proposal, like the other #1348 flag names.
+2. `byoc`: once `byoc` is in the list, every byoc install takes ACK. Decided in the byoc
+   PR; recommendation: refuse the install when the required CRDs are missing. The
+   companion OAP design states the same.
 3. Behaviour of the RDS RGD in an application namespace (only exercised through devlake).
 4. Live state of the `amg-workspace` RGD and the `kro-manifests` application on a kro-ack
    spoke.
