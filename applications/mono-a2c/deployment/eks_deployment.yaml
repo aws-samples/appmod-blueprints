@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
       - name: java-tomcat-b96247b3
-        image: 547544589874.dkr.ecr.us-west-2.amazonaws.com/java-tomcat-b96247b3:latest
+        image: <account-id>.dkr.ecr.<region>.amazonaws.com/java-tomcat-b96247b3:latest
         ports:
         - containerPort: 8080
         - containerPort: 8005
