@@ -110,7 +110,7 @@ def provider_link_selectors(name: str = PROVIDER_NAME) -> list[str]:
     ]
 
 
-_IDP_TABLE_RE = re.compile(r"Identity providers\s*\(\d+\)")
+_IDP_TABLE_RE = re.compile(r"Identity providers\s*\((\d+)\)")
 _TOKENS_RE = re.compile(r"Access tokens\s*\((\d+)\)")
 _REQUIRED_RE = re.compile(r"([A-Z][\w ]{0,60} is required\.)")
 
@@ -118,6 +118,12 @@ _REQUIRED_RE = re.compile(r"([A-Z][\w ]{0,60} is required\.)")
 def is_identity_providers_layout(page_text: str) -> bool:
     """True on the multi-IdP Settings page (an "Identity providers (N)" table)."""
     return bool(_IDP_TABLE_RE.search(page_text or ""))
+
+
+def identity_providers_count(page_text: str) -> int | None:
+    """N from the multi-IdP "Identity providers (N)" header, None when it is absent."""
+    m = _IDP_TABLE_RE.search(page_text or "")
+    return int(m.group(1)) if m else None
 
 
 EXTERNAL = "external"
@@ -135,19 +141,45 @@ def identity_source_state(page_text: str, provider_listed: bool) -> str | None:
                   the provider (``provider_listed``), or the old layout's "Identity source"
                   field reads "External identity provider". A retry must not reopen the
                   Change identity source wizard: it goes straight to SCIM.
-    * DIRECTORY — still the Identity Center directory (or a providers table without our
-                  provider): run the wizard.
-    * None      — the tab has not rendered either signal yet: keep polling.
+    * DIRECTORY — still the Identity Center directory: an empty providers table
+                  ("Identity providers (0)"), or the old layout's field reads "Identity
+                  Center directory". Run the wizard.
+    * None      — undecided, keep polling: the tab has not rendered either signal yet, or
+                  the table counts providers but our provider's link is not there. The
+                  header and its count render before the rows, so a table still loading
+                  must not be read as the directory (that would reopen the wizard on an
+                  instance already switched). The caller stops at timeout.
     """
     text = page_text or ""
     if provider_listed:
         return EXTERNAL
-    if is_identity_providers_layout(text):
-        return DIRECTORY
+    count = identity_providers_count(text)
+    if count is not None:
+        return DIRECTORY if count == 0 else None
     m = _OLD_SOURCE_RE.search(text)
     if m:
         return EXTERNAL if m.group(1) == "External identity provider" else DIRECTORY
     return None
+
+
+def undecided_source_error(page_text: str, name: str = PROVIDER_NAME) -> str:
+    """Why the Identity source tab stayed undecided, for the error raised at timeout.
+
+    The run stops there instead of opening the Change identity source wizard: on an
+    instance an earlier pass already switched, the wizard would add a second provider.
+    """
+    count = identity_providers_count(page_text)
+    if count:
+        return (
+            f"Identity source tab lists {count} identity provider(s) but no '{name}' "
+            "provider link appeared (table still loading, or another provider is "
+            "configured): refusing to open the Change identity source wizard"
+        )
+    return (
+        "Identity source tab showed neither an 'Identity providers (N)' table nor the "
+        "Identity source field: refusing to open the Change identity source wizard "
+        "on an unknown source"
+    )
 
 
 def provider_scim_status(page_text: str) -> str | None:
