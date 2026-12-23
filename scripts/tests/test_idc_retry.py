@@ -13,6 +13,7 @@ from idc.provisioning import (
     DIRECTORY,
     EXTERNAL,
     identity_source_state,
+    undecided_source_error,
 )
 
 MULTI_IDP_SWITCHED = """Settings
@@ -49,10 +50,34 @@ def test_multi_idp_table_listing_our_provider_is_external():
     assert identity_source_state(MULTI_IDP_SWITCHED, provider_listed=True) == EXTERNAL
 
 
-def test_multi_idp_table_without_our_provider_runs_the_wizard():
-    # The page text alone (here even naming "keycloak") does not count: only the link.
-    assert identity_source_state(MULTI_IDP_SWITCHED, provider_listed=False) == DIRECTORY
+def test_empty_multi_idp_table_runs_the_wizard():
     assert identity_source_state(MULTI_IDP_FRESH, provider_listed=False) == DIRECTORY
+
+
+# Header and count rendered, rows not yet (the console's loading state).
+MULTI_IDP_LOADING = """Settings
+Identity source
+Identity providers (1)
+Loading identity providers
+"""
+
+
+def test_counted_table_without_our_provider_link_is_undecided():
+    # Review on c1dfabfab: a still-loading "Identity providers (1)" table was read as the
+    # directory on the first poll, so a retry reopened the wizard. The page text alone
+    # (even naming "keycloak") does not count: only the link does, else keep polling.
+    assert identity_source_state(MULTI_IDP_LOADING, provider_listed=False) is None
+    assert identity_source_state(MULTI_IDP_SWITCHED, provider_listed=False) is None
+    assert identity_source_state(MULTI_IDP_LOADING, provider_listed=True) == EXTERNAL
+
+
+def test_undecided_error_names_the_cause():
+    msg = undecided_source_error(MULTI_IDP_LOADING, "keycloak")
+    assert "lists 1 identity provider(s) but no 'keycloak' provider link" in msg
+    assert "refusing to open the Change identity source wizard" in msg
+    msg = undecided_source_error("Loading", "keycloak")
+    assert "neither an 'Identity providers (N)' table" in msg
+    assert "refusing to open the Change identity source wizard" in msg
 
 
 def test_old_layout_reads_the_identity_source_field():
@@ -153,6 +178,36 @@ def test_detection_runs_before_the_wizard_and_sets_the_guard():
         "                    )\n"
         "                    is not None"
     ) in src[detect - 600 : detect]
+
+
+def test_undecided_tab_at_timeout_stops_before_the_wizard():
+    # After the poll, an undecided source raises; it never falls through to the wizard
+    # (already_external would be False and steps 3-8 would run).
+    src, fn = _orch()
+    loop = src.index("for _ in range(10):", src.index("# --- Step 2b:"))
+    stop = src.index(
+        "            if source is None:\n"
+        "                # Fail closed",
+        loop,
+    )
+    raise_at = src.index(
+        "raise RuntimeError(undecided_source_error(tab_text, PROVIDER_NAME))", stop
+    )
+    flag = src.index("already_external = source == EXTERNAL")
+    guard = src.index("            if not already_external:\n")
+    assert loop < stop < raise_at < flag < guard
+    # The raise sits directly in the `if source is None:` block, not behind another test.
+    ifs = [
+        n
+        for n in ast.walk(fn)
+        if isinstance(n, ast.If)
+        and isinstance(n.test, ast.Compare)
+        and isinstance(n.test.left, ast.Name)
+        and n.test.left.id == "source"
+        and isinstance(n.test.ops[0], ast.Is)
+    ]
+    assert len(ifs) == 1
+    assert isinstance(ifs[0].body[0], ast.Raise)
 
 
 def test_retry_on_a_fresh_host_gets_the_metadata_before_any_token():
