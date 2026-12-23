@@ -1247,6 +1247,9 @@ spec:
           # patched from status.oidcIssuer (published by eks-cluster above); Required
           # holds creation until the issuer is known. Mirrors the ACK EksCluster RGD
           # (rg-eks.yaml) and replaces the former hub-side register-oidc-providers task.
+          # No `common` PatchSet: IAM is global, so OpenIDConnectProvider has no
+          # spec.forProvider.region and the apply fails with "field not declared in
+          # schema" (same as the IAM Roles above, which only take `tags`).
           - name: oidc-provider
             base:
               apiVersion: iam.aws.upbound.io/v1beta1
@@ -1258,8 +1261,6 @@ spec:
                   thumbprintList:
                     - "9e99a48a9960b14926bb7f3b02e22da2b0ab7280"
             patches:
-              - type: PatchSet
-                patchSetName: common
               - type: PatchSet
                 patchSetName: tags
               - type: FromCompositeFieldPath
@@ -1347,7 +1348,11 @@ spec:
           # provider (secretless ServiceAccount-token auth). Same Observe+Update
           # pattern as the VPC annotation; the Secret is created by the
           # fleet-secret Helm chart and patched here via Server-Side Apply.
+          # readinessCheck: none, for the same reason as the VPC annotation: the
+          # argocd namespace only exists after the XR is Ready.
           - name: cluster-secret-oidc-annotation
+            readinessChecks:
+              - type: None
             base:
               apiVersion: kubernetes.crossplane.io/v1alpha2
               kind: Object
