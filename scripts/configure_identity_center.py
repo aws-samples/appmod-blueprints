@@ -65,6 +65,11 @@ def main():
     parser.add_argument("--scim-only", action="store_true")
     parser.add_argument("--keycloak-client-only", action="store_true")
     parser.add_argument(
+        "--skip-identity-source",
+        action="store_true",
+        help="Skip the Change identity source wizard (already done); start at provisioning.",
+    )
+    parser.add_argument(
         "--verify-username",
         default="user1",
         help="Username expected to be SCIM-provisioned; used for the post-config federation assertion.",
@@ -96,6 +101,7 @@ def main():
             scim_only=args.scim_only,
             keycloak_client_only=args.keycloak_client_only,
             verify_username=args.verify_username,
+            skip_identity_source=args.skip_identity_source,
         )
     )
 
