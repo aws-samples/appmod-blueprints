@@ -349,19 +349,22 @@ spec:
 | Template | `kind-crossplane` | ACK path |
 |---|---|---|
 | `s3-bucket` (OAM Application with the `s3-bucket` component) | unchanged | unchanged skeleton; the component's ACK branch (#1348 L5) creates an ACK `Bucket`. appmod-1b updates the template description (`platform/backstage/templates/s3-bucket/template.yaml:6`, "Create S3 bucket using OAM and CrossPlane") to say the backend follows the target cluster; the template name `s3-bucket-template-crossplane` (`:4`) stays, to keep catalog references. `s3-bucket-ack-kro` / `s3-bucket-ack-kubevela` stay as they are |
-| `rds-cluster` (`rds.aws.upbound.io` objects in `platform/backstage/templates/rds-cluster/skeleton/manifests/rds-crossplane.yaml`) | OAM skeleton; the component's Crossplane branch renders the same `rds.aws.upbound.io` objects as the skeleton does today. Today they differ (measured): the skeleton names `<name>-rds-subnetgroup`, `<name>-rds-cluster`, `<name>-rds-clusterinstance` and writes `<name>-rds-cluster-password` and `<name>-rds-cluster-secret` in the template's `namespace`; the component (`gitops/addons/charts/kubevela/templates/components/rds-cluster.yaml`) names `<name>-subnetgroup`, `<name>-cluster`, `<name>-clusterinstance` and writes `<name>-cluster-password` and `<name>-cluster-connection` in `vela-system`. appmod-1b therefore adds optional parameters to the `rds-cluster` component: `secretNamespace` (default `vela-system`), a name prefix inserted before `subnetgroup`, `cluster` and `clusterinstance` (default empty) and `connectionSecretName` (default `<name>-cluster-connection`). With the defaults the component's `crossplane` render is identical to `main`; the new skeleton passes `rds-`, the template's `namespace` and `<name>-rds-cluster-secret`, which reproduce today's object names, secret names and secret namespace | appmod-1b replaces the skeleton with an OAM Application that uses the `rds-cluster` component, as `s3-bucket` does, passing the template's `name`, `region` and `subnetIds` (the component's parameters `region` and `subnetIds`); the component's ACK branch (#1348 L5) renders the `RelationalDatabase` instance (section 7) |
+| `rds-cluster` (`rds.aws.upbound.io` objects in `platform/backstage/templates/rds-cluster/skeleton/manifests/rds-crossplane.yaml`) | OAM skeleton; the component's Crossplane branch renders the same `rds.aws.upbound.io` objects as the skeleton does today. Today they differ (measured): the skeleton names `<name>-rds-subnetgroup`, `<name>-rds-cluster`, `<name>-rds-clusterinstance` and writes `<name>-rds-cluster-password` and `<name>-rds-cluster-secret` in the template's `namespace`; the component (`gitops/addons/charts/kubevela/templates/components/rds-cluster.yaml`) names `<name>-subnetgroup`, `<name>-cluster`, `<name>-clusterinstance` and writes `<name>-cluster-password` and `<name>-cluster-connection` in `vela-system`. appmod-1b therefore adds optional parameters to the `rds-cluster` component: `secretNamespace` (default `vela-system`), a name prefix inserted before `subnetgroup`, `cluster`, `clusterinstance` and `cluster-password`, and in the two refs (`dbSubnetGroupNameRef`, `clusterIdentifierRef`) (default empty) and `connectionSecretName` (default `<name>-cluster-connection`). With the defaults the component's `crossplane` render is identical to `main`; the new skeleton passes `rds-`, the template's `namespace` and `<name>-rds-cluster-secret`, which reproduce today's object names, secret names and secret namespace | appmod-1b replaces the skeleton with an OAM Application that uses the `rds-cluster` component, as `s3-bucket` does, passing the template's `name`, `region` and `subnetIds` (the component's parameters `region` and `subnetIds`); the component's ACK branch (#1348 L5) renders the `RelationalDatabase` instance (section 7). The ACK branch ignores the three new parameters (`secretNamespace`, the name prefix, `connectionSecretName`): the RGD names its objects and its `ExternalSecret` from its own fields |
 | `eks-cluster-template` (merges a spoke entry into `fleet/spoke-values/tenants/<tenant>/kro-clusters/values.yaml`) | unchanged | appmod-3 writes `enable_crossplane_aws: "false"` for kro-ack spokes (section 10) |
 | `platform/backstage/customtemplates/ddb-table` | unchanged | already renders a `kro.run` resource; its `type: dynamodb-table` is the Backstage catalog type, not the OAM component |
 
 Templates that go through an OAM component follow the component's backend on the target
 cluster, so the catalog needs no backend flag. Templates that emit `*.upbound.io` objects
 themselves go through the OAM component instead: `rds-cluster` is the only one today.
+The OAM skeleton is the L5 step; #1348 L11d later moves the template to an RGD.
 The Argo CD apps of both templates target the hub (`destination.name` is the System entity's
 `hub_cluster_name`, `platform/backstage/templates/rds-cluster/template.yaml:78,104` and
 `platform/backstage/templates/s3-bucket/template.yaml:91,120`), so the ACK branch applies
 only on a hub that carries the L5 flag (`control-plane` or `overlays/clusters/<hub>`, the
 places where #1348 sets flags). A workshop hub after L9 has no L5 flag (section 10), so these templates
-keep Crossplane there, which works because the hub keeps Crossplane (section 12).
+keep Crossplane there: `rds-cluster` works because the hub keeps the Crossplane `rds`
+provider (section 12); `s3-bucket` stays unreconciled, as today, because no Crossplane S3
+provider is installed (#1348 inventory), until the hub carries the L5 flag.
 
 ## 10. #1393: stop installing Crossplane on kro-ack spokes
 
@@ -587,3 +590,5 @@ Order:
 9. Whether a trait or component can emit a scoped `IAMRoleSelector` safely: the object is
    cluster-scoped, and two applications of one namespace could collide on its name. Follows
    #1348 open question 6; sections 7 and 8 assume the answer is yes.
+10. Whether the workshop hub should carry `appmod_oam_ack`, so that the `s3-bucket`
+    template is reconciled there (section 9).
