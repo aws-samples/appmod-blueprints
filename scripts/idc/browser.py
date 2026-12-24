@@ -234,12 +234,22 @@ async def download_metadata(page, path, timeout=10000, download_timeout=10000):
     A control that starts no download within ``download_timeout`` (another "Download"
     on the page, a help link) is skipped, and when it navigated away the page is brought
     back. Returns True once ``path`` is saved, False when no control downloaded.
+
+    The controls are looked up again before each click: a navigation (and the go_back)
+    replaces the document, so a handle taken before it is detached and its click raises.
+    The i-th control of the fresh lookup is the next one, and the first lookup bounds the
+    number of clicks.
     """
-    for el in await visible_candidates(page, selectors_for("metadata_download"), timeout):
+    selectors = selectors_for("metadata_download")
+    count = len(await visible_candidates(page, selectors, timeout))
+    for i in range(count):
+        candidates = await visible_candidates(page, selectors, timeout)
+        if i >= len(candidates):
+            break
         url = page.url
         try:
             async with page.expect_download(timeout=download_timeout) as dl:
-                await el.click()
+                await candidates[i].click()
             await (await dl.value).save_as(path)
             return True
         except PlaywrightTimeoutError:

@@ -291,3 +291,49 @@ def test_a_dead_control_is_skipped_for_the_next_one_on_the_same_tab(tmp_path, mo
     assert result == "Identity source tab", result
     assert log["downloaded"] and not log["provider_opened"]
     assert content == METADATA
+
+
+# --- r7: a control that navigates away must not leave the next one detached ----------
+# Pre-review r6 point 3: the candidates were looked up once; after go_back the next handle
+# belonged to the replaced document and its click raised a Playwright Error (not a
+# timeout), so the run ended instead of trying that control.
+
+
+def test_the_control_after_one_that_navigated_away_is_looked_up_again(tmp_path, monkeypatch):
+    # The first control (a button, so the semantic button selector puts it first) opens a
+    # documentation page and starts no download; the second one, a link, downloads.
+    settings = SETTINGS_OLD_WITH_DOWNLOAD.replace(
+        '<a href="/aws-id.xml">',
+        "<button onclick=\"location.href='/docs/saml-metadata'\">Download metadata file</button>"
+        '<a href="/aws-id.xml">',
+    )
+    result, log, content = _run_r4(settings, PROVIDER_WITHOUT_DOWNLOAD, tmp_path, monkeypatch)
+    assert result == "Identity source tab", result
+    assert log["docs_opened"] and log["downloaded"] and not log["provider_opened"]
+    assert content == METADATA
+
+
+# r6 point 4: a control labelled only "Download" is the last fallback.
+SETTINGS_OLD_BARE_DOWNLOAD = SETTINGS_OLD_NO_DOWNLOAD.replace(
+    "<h2>Provisioning</h2>",
+    "<button>Download CSV</button>"
+    "<button onclick=\"location.href='/aws-id.xml'\">Download</button><h2>Provisioning</h2>",
+)
+
+
+def test_a_control_labelled_only_download_is_the_last_fallback(tmp_path, monkeypatch):
+    result, log, content = _run_r4(SETTINGS_OLD_BARE_DOWNLOAD, PROVIDER_WITHOUT_DOWNLOAD, tmp_path, monkeypatch)
+    assert result == "Identity source tab", result
+    assert log["downloaded"] and not log["provider_opened"]
+    assert content == METADATA
+
+
+def test_the_known_label_still_wins_over_a_bare_download(tmp_path, monkeypatch):
+    # A bare "Download" placed first in the page that would start the wrong file: the
+    # "Download metadata file" control is still clicked first.
+    settings = SETTINGS_OLD_WITH_DOWNLOAD.replace(
+        '<a href="/aws-id.xml">', '<a href="/other.csv">Download</a><a href="/aws-id.xml">'
+    )
+    result, log, content = _run_r4(settings, PROVIDER_WITHOUT_DOWNLOAD, tmp_path, monkeypatch)
+    assert result == "Identity source tab", result
+    assert content == METADATA

@@ -80,9 +80,11 @@ STEPS: dict[str, dict[str, list[str]]] = {
             'button:has-text("Next")',
         ],
     },
-    # Step 5 (wizard) and a retry: the AWS SAML metadata download. Only controls that say
-    # "Download metadata": a bare "Download" link may be another download on the same
-    # page, and a control that starts no download is skipped (see download_metadata).
+    # Step 5 (wizard) and a retry: the AWS SAML metadata download. Controls that say
+    # "Download metadata" first. A control labelled exactly "Download" comes last, as a
+    # fallback for a relabelled control: it may be another download on the same page, so
+    # it is tried only after every metadata control, and a control that starts no
+    # download is skipped (see download_metadata).
     "metadata_download": {
         "semantic": [
             'role=button[name=/^Download metadata( file)?$/i]',
@@ -95,6 +97,8 @@ STEPS: dict[str, dict[str, list[str]]] = {
             'a:has-text("Download metadata")',
             'button:has-text("Download metadata")',
             'a[href*="metadata"]',
+            'button:text-is("Download")',
+            'a:text-is("Download")',
         ],
     },
     # Step 7: upload of the Keycloak SAML descriptor.

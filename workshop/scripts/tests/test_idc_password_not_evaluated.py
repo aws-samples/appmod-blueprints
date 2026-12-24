@@ -124,6 +124,9 @@ def _real_script(tmp_path, env_pw, flag_pw=None):
     (d / "idc" / "__init__.py").write_text("")
     (d / "idc" / "constants.py").write_text("SCIM_DATA_FILE = '/nonexistent'\n")
     (d / "idc" / "orchestrator.py").write_text(FAKE_ORCH)
+    # The script imports idc.errors (exit code 3); it is stdlib-only, so the real one keeps
+    # the stand-in package hermetic.
+    shutil.copy(os.path.join(REPO, "scripts", "idc", "errors.py"), d / "idc" / "errors.py")
     out = tmp_path / "kw.json"
     env = {k: v for k, v in os.environ.items() if k != "KC_ADMIN_PASSWORD"}
     env["FAKE_ORCH_OUT"] = str(out)

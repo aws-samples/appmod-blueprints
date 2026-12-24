@@ -446,7 +446,8 @@ def test_the_browser_path_uses_the_api_checks():
     calls = [
         ast.unparse(n.func) for n in ast.walk(fn) if isinstance(n, ast.Call)
     ]
-    assert calls.count("export_and_verify") == 2  # --scim-only and step 12
+    assert calls.count("export_and_verify") == 1  # --scim-only
+    assert calls.count("finish_federation") == 2  # a resumed retry and steps 11-13
     assert calls.count("persist_scim_data") == 1  # step 10
     assert calls.count("find_instance") == 1
     assert "export_to_aws_scim" not in calls and "verify_federation_active" not in calls

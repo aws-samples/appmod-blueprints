@@ -233,6 +233,41 @@ def export_and_verify(region, instance_id, keycloak_dns, keycloak_password, data
     verify_federation_active(region, expected_username=verify_username)
 
 
+def finish_federation(region, instance_id, keycloak_dns, keycloak_password, data, verify_username):
+    """Steps 11-13: the Keycloak SAML client, then the SCIM export and the API checks."""
+    create_keycloak_saml_client(keycloak_dns, keycloak_password, open(AWS_METADATA_FILE).read())
+    export_and_verify(region, instance_id, keycloak_dns, keycloak_password, data, verify_username)
+
+
+def resume_scim_data(path=None, verify=None):
+    """The endpoint and token an earlier run checked and saved, still valid, or None.
+
+    A run that failed after its token was checked (Keycloak client, SCIM export, users or
+    federation check) saved it with ``"verified": true``. A full re-run would generate
+    another token, and IDC allows only MAX_SCIM_TOKENS: finish with the saved one instead.
+    Only a file marked verified is taken, and its token is checked again by API, since it
+    may have been deleted on the provider page or belong to an earlier instance. Any doubt
+    gives None, and the run generates a token as before. A file saved unverified is left
+    to --scim-only (see saved_token_hint).
+    """
+    path = path or SCIM_DATA_FILE
+    try:
+        with open(path) as f:
+            saved = json.load(f)
+        if saved.get("verified") is not True:
+            return None
+        data = {"endpoint": saved["endpoint"], "token": saved["token"]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    try:
+        (verify or verify_scim_token)(data["endpoint"], data["token"])
+    except (RuntimeError, requests.RequestException) as e:
+        print(f"The SCIM token saved in {path} no longer works ({e}): generating a new one.",
+              file=sys.stderr)
+        return None
+    return data
+
+
 async def configure_identity_center(
     region: str,
     keycloak_dns: str,
@@ -336,6 +371,21 @@ async def configure_identity_center(
                 # no page offers it.
                 if not os.path.exists(AWS_METADATA_FILE):
                     await download_retry_metadata(page, AWS_METADATA_FILE)
+                # A run that failed after its token was checked: finish with that token
+                # (steps 11-13), do not generate another one.
+                resumed = resume_scim_data()
+                if resumed:
+                    print(
+                        f"Using the SCIM token checked by an earlier run ({SCIM_DATA_FILE}): "
+                        "skipping automatic provisioning, resuming at the Keycloak SAML client.",
+                        file=sys.stderr,
+                    )
+                    step = "keycloak saml client"
+                    finish_federation(
+                        region, instance_id, keycloak_dns, keycloak_admin_password, resumed,
+                        verify_username,
+                    )
+                    return resumed
 
             if not already_external:
                 # --- Step 3: Actions → Change identity source ---
@@ -730,20 +780,15 @@ async def configure_identity_center(
             print(f"SCIM data saved to {SCIM_DATA_FILE}", file=sys.stderr)
 
             # --- Step 11: Create Keycloak SAML client ---
-            step = "keycloak saml client"
-            print("Creating Keycloak SAML client...", file=sys.stderr)
-            create_keycloak_saml_client(
-                keycloak_dns, keycloak_admin_password, open(AWS_METADATA_FILE).read()
-            )
-
             # --- Step 12: Export users and groups via SCIM ---
             # --- Step 13: Verify by API: every user present, federation active ---
             # The steps above can each "succeed" in the browser while IDC silently
             # ends up unfederated (identity source reverted, SCIM not provisioning).
             # Assert against AWS state so a broken SSO never ships as success.
-            step = "scim export"
-            print("Exporting users and groups to AWS IAM Identity Center...", file=sys.stderr)
-            export_and_verify(
+            step = "keycloak saml client"
+            print("Creating the Keycloak SAML client, then exporting users and groups to "
+                  "AWS IAM Identity Center...", file=sys.stderr)
+            finish_federation(
                 region, instance_id, keycloak_dns, keycloak_admin_password, scim_data,
                 verify_username,
             )

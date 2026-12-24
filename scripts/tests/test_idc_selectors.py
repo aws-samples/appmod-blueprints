@@ -50,11 +50,15 @@ def test_semantic_selectors_come_first_without_duplicates():
             assert all(s.split(" >> ")[-1].startswith("role=") for s in groups["semantic"]), step
 
 
-def test_metadata_download_never_matches_a_bare_download_link():
-    # Pre-review r3 nit: 'a:has-text("Download")' took any download on the tab and the
-    # click then timed out instead of moving on to the provider page.
-    for s in selectors_for("metadata_download"):
-        assert "Download metadata" in s or "metadata" in s, s
+def test_metadata_download_tries_a_bare_download_only_last_and_by_exact_text():
+    # Pre-review r3 nit: 'a:has-text("Download")' took any download on the tab first. r6
+    # point 4: a control relabelled "Download" must still be found. So the bare form is the
+    # exact text only ("Download CSV" never matches), after every metadata selector.
+    sels = selectors_for("metadata_download")
+    bare = [s for s in sels if "metadata" not in s]
+    assert bare == ['button:text-is("Download")', 'a:text-is("Download")'], bare
+    assert sels[-len(bare):] == bare
+    assert sels[0].startswith("role=button[name=/^Download metadata")
 
 
 # --- no selector outside idc/selectors.py ---------------------------------------------
@@ -121,14 +125,11 @@ def test_fixtures_cover_both_layouts_of_the_changed_steps():
 
 
 async def _first_visible_id(page, sels):
-    """Like browser.find_first_visible: the first selector with a visible match wins."""
-    for s in sels:
-        loc = page.locator(s)
-        for i in range(await loc.count()):
-            el = loc.nth(i)
-            if await el.is_visible():
-                return await el.evaluate("e => e.id || e.tagName")
-    return None
+    """The element the production lookup (``browser.first_visible``) picks, by id."""
+    from idc.browser import first_visible  # needs Playwright: imported once it is known present
+
+    el = await first_visible(page, sels, timeout=0)
+    return await el.evaluate("e => e.id || e.tagName") if el else None
 
 
 @pytest.mark.parametrize("step,path", _fixtures())
@@ -161,3 +162,31 @@ def test_provider_names_reexported_from_provisioning():
     assert provisioning.GENERATE_TOKEN_SELECTORS == selectors_for("generate_token")
     assert provisioning.PROVIDER_NAME_INPUT_SELECTORS == selectors_for("provider_name_input")
     assert provisioning.provider_link_selectors is selectors.provider_link_selectors
+
+
+def test_the_fixture_helper_is_the_production_lookup():
+    # Pre-review r6 point 5: the helper scanned every match of a selector, while
+    # production first_visible takes only the first DOM match and drops it when hidden.
+    # On a page whose first "Next" is hidden the two differ; the fixtures must test the
+    # real lookup.
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        pytest.skip("playwright not installed")
+    html = '<main><button style="display:none">Next</button><button id="target">Next</button></main>'
+
+    async def run():
+        async with async_playwright() as p:
+            try:
+                browser = await p.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"chromium not available: {e}")
+            page = await browser.new_page()
+            await page.set_content(html)
+            css_only = await _first_visible_id(page, ['button:has-text("Next")'])
+            full = await _first_visible_id(page, selectors_for("wizard_next"))
+            await browser.close()
+            return css_only, full
+
+    # the CSS form sees only the hidden first match; the role selector finds the visible one
+    assert asyncio.run(run()) == (None, "target")
