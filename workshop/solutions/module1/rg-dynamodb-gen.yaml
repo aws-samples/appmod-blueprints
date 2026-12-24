@@ -14,6 +14,9 @@ spec:
       accountId: string
       attributeName: string
       attributeType: string | default="S"
+      # Prefix of the platform's AWS resources ($RESOURCE_PREFIX). Selects the
+      # <prefix>-cluster-mgmt-dynamodb ACK workload role, like rg-s3-bucket.yaml.
+      resourcePrefix: string | default="peeks"
       # Optional extra AWS tags applied to the DynamoDB Table (SpringClean
       # auto-delete=no, cost, compliance). Same {key,value} idiom as the
       # EksCluster/VPC/RDS RGDs. Absent -> {} -> Table keeps only its Name tag.
@@ -28,7 +31,7 @@ spec:
       metadata:
         name: ${schema.metadata.name}-dynamodb
       spec:
-        arn: arn:aws:iam::${schema.spec.accountId}:role/peeks-cluster-mgmt-dynamodb
+        arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-dynamodb
         namespaceSelector:
           names:
             - ${schema.metadata.namespace}

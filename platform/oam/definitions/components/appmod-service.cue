@@ -288,14 +288,14 @@ template: {
 					{
 						secretKey: "amp-workspace-url"
 						remoteRef: {
-							key:      "peeks/platform/amp"
+							key:      "{{ .Values.global.resourcePrefix }}/platform/amp"
 							property: "amp-workspace"
 						}
 					},
 					{
 						secretKey: "amp-workspace-region"
 						remoteRef: {
-							key:      "peeks/platform/amp"
+							key:      "{{ .Values.global.resourcePrefix }}/platform/amp"
 							property: "amp-region"
 						}
 					},
