@@ -7,6 +7,7 @@
   ],
   "enabledManagers": [
     "custom.regex",
+    "dockerfile",
     "github-actions",
     "npm"
   ],
@@ -137,6 +138,17 @@
       "depNameTemplate": "{{{path}}}/{{{chart}}}",
       "registryUrlTemplate": "https://{{{host}}}",
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the corepack pin in the next-js Dockerfile",
+      "managerFilePatterns": [
+        "/^applications/next-js/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=npm depName=(?<depName>[^\\s]+)\\s+RUN npm install --global corepack@(?<currentValue>[0-9][^\\s]*)"
+      ],
+      "datasourceTemplate": "npm"
     }
   ],
   "hostRules": [
@@ -308,6 +320,27 @@
       ],
       "automerge": true,
       "automergeType": "pr"
+    },
+    {
+      "description": "Dockerfile base images: off by default. Most Dockerfiles here are built ad hoc and several track floating tags, so repo-wide updates would be noise.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "next-js is published for participants to pull, so its base must stay patched. A digest pin reproduces the base but does not move it; this is what moves it.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "applications/next-js/Dockerfile"
+      ],
+      "enabled": true,
+      "groupName": "next-js base image",
+      "prTitle": "{{{commitMessagePrefix}}} {{{commitMessageAction}}} {{{commitMessageTopic}}}",
+      "commitMessageTopic": "the next-js base image",
+      "commitMessageExtra": "{{#if newVersion}}to {{newVersion}}{{#if newDigestShort}} ({{newDigestShort}}){{/if}}{{else}}to digest {{newDigestShort}}{{/if}}"
     }
   ],
   "prConcurrentLimit": 5,
