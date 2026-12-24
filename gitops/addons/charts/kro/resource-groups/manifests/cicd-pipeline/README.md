@@ -14,26 +14,27 @@ The `CICDPipeline` custom resource creates **22+ Kubernetes and AWS resources** 
 
 ## Quick Start
 
-### 1. Apply the ResourceGraphDefinition
+### 1. Check the definition on the hub
 
 ```bash
-kubectl apply -f cicd-pipeline.yaml
+kubectl get resourcegraphdefinition cicdpipeline.kro.run
 ```
 
-### 2. Create a CICDPipeline Instance
+### 2. Create a pipeline for an application
 
-```bash
-kubectl apply -f test-cicd-pipeline-instance.yaml
-```
+In Backstage, open **Create → Deploy CI/CD Pipeline (GitOps)** and enter the name of
+an existing application source repository, for example `java`. Backstage publishes
+the pipeline manifests to `java-cicd`. Argo CD syncs the `CICDPipeline` and its
+Argo Events `EventBus` into `team-java`. See the [Backstage template](../../../../../../../platform/backstage/templates/cicd-pipeline/template-cicd-pipeline.yaml).
 
 ### 3. Verify Resources
 
 ```bash
 # Check the CICDPipeline status
-kubectl get cicdpipeline test-cicd-pipeline -n default
+kubectl get cicdpipeline java-cicd-pipeline -n team-java
 
-# View all created resources
-kubectl get all,secrets,configmaps,roles,rolebindings,serviceaccounts -n test-cicd-pipeline
+# Inspect the initial build and event resources
+kubectl get workflows,eventbus,eventsource,sensor -n team-java
 ```
 
 ## Resources Created
@@ -148,7 +149,7 @@ spec:
 The CICDPipeline provides status information about created resources:
 
 ```bash
- kubectl get cicdpipeline test-cicd-pipeline -n default -o yaml 
+kubectl get cicdpipeline java-cicd-pipeline -n team-java -o yaml
 ```
 
 **Status Fields:**
@@ -189,7 +190,7 @@ Removes test resources and cleans up the cluster.
 kubectl get cicdpipeline -A
 
 # Check specific instance
-kubectl describe cicdpipeline my-pipeline -n default
+kubectl describe cicdpipeline java-cicd-pipeline -n team-java
 ```
 
 ### Monitor AWS Resources
@@ -207,34 +208,34 @@ kubectl get podidentityassociation -A
 ### Monitor Kubernetes Resources
 ```bash
 # All resources in pipeline namespace
-kubectl get all -n my-pipeline-ns
+kubectl get all -n team-java
 
 # Secrets and configs
-kubectl get secrets,configmaps -n my-pipeline-ns
+kubectl get secrets,configmaps -n team-java
 
 # RBAC resources
-kubectl get roles,rolebindings,serviceaccounts -n my-pipeline-ns
+kubectl get roles,rolebindings,serviceaccounts -n team-java
 ```
 
 ### Monitor Workflows
 ```bash
 # Workflow templates
-kubectl get workflowtemplate -n my-pipeline-ns
+kubectl get workflowtemplate -n team-java
 
 # Running workflows
-kubectl get workflow -n my-pipeline-ns
+kubectl get workflow -n team-java
 
 # Workflow logs
-kubectl logs -n my-pipeline-ns -l workflows.argoproj.io/workflow=my-workflow-name
+kubectl logs -n team-java -l workflows.argoproj.io/workflow=java-cicd-initial-build-workflow
 ```
 
 ### Monitor Events
 ```bash
 # Argo Events resources
-kubectl get eventsource,sensor -n my-pipeline-ns
+kubectl get eventsource,sensor -n team-java
 
 # Event logs
-kubectl logs -n my-pipeline-ns -l eventsource-name=my-eventsource-name
+kubectl logs -n team-java -l eventsource-name=java-cicd-gitlab-eventsource
 ```
 
 ## Troubleshooting
@@ -244,7 +245,7 @@ kubectl logs -n my-pipeline-ns -l eventsource-name=my-eventsource-name
 #### 1. CICDPipeline in ERROR State
 ```bash
 # Check status and conditions
-kubectl describe cicdpipeline my-pipeline -n default
+kubectl describe cicdpipeline java-cicd-pipeline -n team-java
 
 # Check Kro controller logs
 kubectl logs -n kro-system -l app=kro --tail=100
@@ -262,23 +263,23 @@ kubectl logs -n ack-system -l app.kubernetes.io/name=ecr-controller
 #### 3. Workflow Failures
 ```bash
 # Check workflow status
-kubectl get workflow -n my-pipeline-ns
+kubectl get workflow -n team-java
 
 # View workflow logs
-kubectl logs -n my-pipeline-ns -l workflows.argoproj.io/workflow=my-workflow-name
+kubectl logs -n team-java -l workflows.argoproj.io/workflow=java-cicd-initial-build-workflow
 
 # Check service account permissions
-kubectl describe serviceaccount my-pipeline-sa -n my-pipeline-ns
+kubectl describe serviceaccount java-cicd-sa -n team-java
 ```
 
 #### 4. ECR Authentication Issues
 ```bash
 # Check docker config secret
-kubectl get secret my-pipeline-docker-config -n my-pipeline-ns -o yaml
+kubectl get secret java-cicd-docker-config -n team-java
 
 # Verify ECR credential refresh job
-kubectl get cronjob my-pipeline-ecr-refresh -n my-pipeline-ns
-kubectl get jobs -n my-pipeline-ns
+kubectl get cronjob java-cicd-ecr-refresh -n team-java
+kubectl get jobs -n team-java
 ```
 
 ### Cleanup
