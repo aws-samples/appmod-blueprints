@@ -96,7 +96,7 @@ While Argo Rollouts allows for BlueGreen Deployment and Canary Deployment the an
             spec:
                 containers:
                 - name: rollouts-demo
-                    image: 913524909446.dkr.ecr.us-west-2.amazonaws.com/app/rust-microservice:latest
+                    image: <account-id>.dkr.ecr.<region>.amazonaws.com/app/rust-microservice:latest
                     env:
                         - name: dummy-variable # (Optional) Adding this allows you to test changes by updating the below value and applying the rollout again.
                         value: "triggering-rollout-test-1"
@@ -139,7 +139,7 @@ While Argo Rollouts allows for BlueGreen Deployment and Canary Deployment the an
             spec:
                 containers:
                 - name: rollouts-demo
-                    image: 913524909446.dkr.ecr.us-west-2.amazonaws.com/app/rust-microservice:latest
+                    image: <account-id>.dkr.ecr.<region>.amazonaws.com/app/rust-microservice:latest
                     env:
                         - name: dummy-variable # (Optional) Adding this allows you to test changes by updating the below value and applying the rollout again.
                         value: "triggering-rollout-test-1"
@@ -181,7 +181,7 @@ You can do analysis for different sections of the rollout, and call a variety of
                         spec:
                         containers:
                             - name: artillery-container
-                            image: 913524909446.dkr.ecr.us-west-2.amazonaws.com/test/rust-svc:latest
+                            image: <account-id>.dkr.ecr.<region>.amazonaws.com/test/rust-svc:latest
                             command: ["run", "run", "-t", "http://rust-app-svc.argo-rollouts.svc.cluster.local", "/scripts/benchmark.yaml"]
                         restartPolicy: Never
         - name: success-rate
@@ -241,7 +241,7 @@ spec:
                 spec:
                 containers:
                     - name: artillery-container
-                    image: 913524909446.dkr.ecr.us-west-2.amazonaws.com/test/rust-svc:latest
+                    image: <account-id>.dkr.ecr.<region>.amazonaws.com/test/rust-svc:latest
                     command: ["run", "run", "-t", "http://rust-app-svc.argo-rollouts.svc.cluster.local", "/scripts/benchmark.yaml"]
                 restartPolicy: Never
 ```
@@ -311,7 +311,7 @@ spec:
     spec:
       containers:
       - name: rollouts-demo
-        image: 913524909446.dkr.ecr.us-west-2.amazonaws.com/app/rust-microservice:latest
+        image: <account-id>.dkr.ecr.<region>.amazonaws.com/app/rust-microservice:latest
         env:
         - name: dummy-variable
           value: "triggering-rollout-test-1"

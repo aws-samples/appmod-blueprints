@@ -26,13 +26,13 @@ For both of the above commands a new IAM Role will be made with the given name a
         {
             "Effect": "Allow",
             "Principal": {
-                "Federated": "arn:aws:iam::913524909446:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/A8B66B080A0DC952E31AC4F0B8C97A22"
+                "Federated": "arn:aws:iam::<account-id>:oidc-provider/oidc.eks.<region>.amazonaws.com/id/<oidc-id>"
             },
             "Action": "sts:AssumeRoleWithWebIdentity",
             "Condition": {
                 "StringEquals": {
-                    "oidc.eks.us-west-2.amazonaws.com/id/A8B66B080A0DC952E31AC4F0B8C97A22:sub": "system:serviceaccount:argo-rollouts:argo-rollouts",
-                    "oidc.eks.us-west-2.amazonaws.com/id/A8B66B080A0DC952E31AC4F0B8C97A22:aud": "sts.amazonaws.com"
+                    "oidc.eks.<region>.amazonaws.com/id/<oidc-id>:sub": "system:serviceaccount:argo-rollouts:argo-rollouts",
+                    "oidc.eks.<region>.amazonaws.com/id/<oidc-id>:aud": "sts.amazonaws.com"
                 }
             }
         }
@@ -88,7 +88,7 @@ While Argo Rollouts allows for BlueGreen Deployment and Canary Deployment the an
         spec:
           containers:
           - name: rollouts-demo
-            image: 913524909446.dkr.ecr.us-west-2.amazonaws.com/prometheus-sample-tomcat-jmx:latest
+            image: <account-id>.dkr.ecr.<region>.amazonaws.com/prometheus-sample-tomcat-jmx:latest
             env:
             - name: dummy-variable # (Optional) Adding this allows you to test deployments by updating the value and applying the rollout again to test changes.
               value: "triggering-rollout-test-1"
@@ -131,7 +131,7 @@ spec:
     spec:
       containers:
       - name: rollouts-demo
-        image: 913524909446.dkr.ecr.us-west-2.amazonaws.com/prometheus-sample-tomcat-jmx:latest # Target workload image.
+        image: <account-id>.dkr.ecr.<region>.amazonaws.com/prometheus-sample-tomcat-jmx:latest # Target workload image.
         env:
         - name: testing-variable # (Optional) Adding this allows you to test deployments by updating the value and applying the rollout again to test changes.
           value: "triggering-rollout-test-1"
@@ -242,7 +242,7 @@ spec:
     spec:
       containers:
       - name: rollouts-demo
-        image: 913524909446.dkr.ecr.us-west-2.amazonaws.com/prometheus-sample-tomcat-jmx:latest
+        image: <account-id>.dkr.ecr.<region>.amazonaws.com/prometheus-sample-tomcat-jmx:latest
         env:
         - name: dummy-variable
           value: "triggering-rollout-test-1"
