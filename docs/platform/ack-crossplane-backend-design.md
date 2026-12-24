@@ -287,13 +287,34 @@ the table below lists what each batch adds.
 1. **Opt-in** (when the batch merges): the flag is unset by default, `ack` only where it
    is set. `false` is the same as unset.
 2. **Default on for new `kind-kro-ack` installs**. The `kind-kro-ack` install writes the
-   flag `"true"` once, when it creates the cluster, so existing installs keep their state
-   (no in-place switch, #1348); the expression does not change. It writes it where it
-   already writes `provider`, the `addons` field of the `<cluster>/config` secret
-   (`cluster-providers/kind-kro-ack/Taskfile.yaml:1762`), so an install without a workshop
-   fleet-config gets it too; for kro spokes, the install writes it in the spoke entry it
-   adds. A file in the repo (a shared or workshop overlay) is not used for this, because
-   existing installs read it on their next sync. `"false"` becomes an explicit opt-out.
+   flag `"true"` only when it creates the cluster, so existing installs keep their state
+   (no in-place switch, #1348); the expression does not change. `"false"` becomes an
+   explicit opt-out. A file shipped in the repo (a shared or workshop overlay) is not used
+   for this, because existing installs read it on their next sync. Where the install
+   writes it:
+   - **Hub**: in the `addons` field of `<hub>/config`, next to `provider`
+     (`cluster-providers/kind-kro-ack/Taskfile.yaml:1762`, in `secrets-manager:seed`), so
+     an install without a workshop fleet-config gets it too. The seed writes the flag only
+     on the first seed, when the task's existing `SEEDED_BEFORE` check is false. On a
+     re-seed it keeps every key already in `addons` (a flag absent stays absent, a
+     `"false"` stays `"false"`) and adds only keys that are missing, other than the
+     batch flags.
+   - **kro spokes**: in the spoke's `overlays/clusters/<spoke>/addon-overrides.yaml` of
+     the install's own fleet-config, written when the install adds the spoke and never
+     rewritten. The default-path spoke secret carries a fixed `addons` set written by the
+     RGD (`rg-eks.yaml:771`), so the spoke flag cannot go there.
+   - **Precedence**: both sources become labels of the cluster secret. The fleet-secret
+     ExternalSecret writes the `addons` keys first, then one `enable_<key>: 'true'` label
+     for each overlay key set to `true`; an overlay key set to `false` writes nothing
+     (`platform-charts/fleet-secret/templates/external-secret.yaml:87-96`). So an overlay
+     `true` wins over `addons`, and an opt-out can only be the `addons` value `"false"`
+     with no overlay `true` (the override order is inferred from the template order; to
+     verify on the External Secrets version in use). The install writes one source per
+     cluster, never both.
+   - **Test**: replay `secrets-manager:seed` on an existing `<hub>/config` with the flag
+     absent and with `"false"`; the stored `addons` value is unchanged and every other
+     `addons` key is kept. On an empty secret (first seed) the flag is `"true"`. Mutation:
+     writing the flag on every seed fails.
    Criteria to enter this stage:
    - the batch's render matrix and mutations (section 11) are merged and green;
    - the live plan (section 11.3) passed on a fresh `kind-kro-ack` install with the flag
@@ -516,35 +537,43 @@ spec:
 On the ACK path the traits and components put IAM resources and their selectors in
 application namespaces. The shared `<prefix>-cluster-mgmt-iam` role is scoped for platform
 use, so application namespaces must not reach it. Requirements, each a gate of appmod-1
-and appmod-1b:
+and appmod-1b.
 
-1. **Who creates selectors.** `IAMRoleSelector` objects are created only by the platform:
-   the Argo CD capability and the KubeVela controller, from the trait and component
-   definitions. No role bound to an application namespace tenant grants `create`,
-   `update`, `patch` or `delete` on `iamroleselectors`.
-2. **Who creates ACK IAM resources in application namespaces.** Only the KubeVela
-   controller, from the OAM definitions. Tenant roles in application namespaces grant no
-   write verb on `iam.services.k8s.aws` kinds nor on `eks.services.k8s.aws`
-   `PodIdentityAssociation`.
-3. **Which definitions tenants may use.** The KubeVela controller renders only what the
-   allowed definitions render. Tenants cannot use definitions that render arbitrary
-   objects or patch rendered objects: the built-in `k8s-objects` and `ref-objects`
-   components and the `json-patch` and `json-merge-patch` traits shipped by the
-   `vela-core` chart (the `kubevela` chart depends on `vela-core` 1.11.0,
-   `gitops/addons/charts/kubevela/Chart.yaml`). Two ways meet this, the choice is made in
-   appmod-1:
-   - definition validation (`authorization.definitionValidationEnabled` in the `vela-core`
-     values) with tenant RBAC that grants `get` only on the allowed definitions;
-   - KubeVela impersonation (`authentication.enabled`), so that an Application is applied
-     with its author's permissions, which requirements 1 and 2 already bound.
-   Both are off by default in the `vela-core` chart and must be set in
-   `gitops/addons/charts/kubevela/values.yaml`.
-4. **What a selector may name.** An admission rule (`ValidatingAdmissionPolicy`) accepts an
-   `IAMRoleSelector` whose `namespaceSelector` targets an application namespace only when
-   its `spec.arn` is the apps role of requirement 5, whoever creates it. Selectors for the
-   `<cluster>` namespaces (`multi-acct`, `kro-clusters`) and for platform namespaces are
-   unchanged (to verify: the namespace label that marks application namespaces).
-5. **Application roles are bounded.** The local selectors of the traits and components
+Each requirement holds on every delivery path into an application namespace: an Argo CD
+sync of a repo (including the repos the Backstage templates create) and a direct API
+request. On a sync, the request reaches the API server under a platform identity, so the
+controls below that decide what is admitted do not depend on who sends the request; RBAC
+is a second layer.
+
+1. **Who creates selectors.** No role bound to an application namespace tenant grants
+   `create`, `update`, `patch` or `delete` on `iamroleselectors`.
+2. **Who creates ACK IAM resources in application namespaces.** Tenant roles in
+   application namespaces grant no write verb on `iam.services.k8s.aws` kinds nor on
+   `eks.services.k8s.aws` `PodIdentityAssociation`.
+3. **Argo CD projects created by the Backstage templates** allow only the kinds the
+   template renders, in the namespace it targets: for an OAM template, the `core.oam.dev`
+   `Application` kind (plus any kind its skeleton renders itself), and no cluster-scoped
+   kind.
+4. **Which definitions an Application may use.** An admission rule
+   (`ValidatingAdmissionPolicy`) on `core.oam.dev` `Application` objects in application
+   namespaces accepts an Application only when every component, trait, policy and
+   workflow step type it names is on the allowed list: the platform definitions shipped
+   by the `kubevela` chart and by the companion OAP charts. The rule applies whoever
+   submits the Application. Built-in definitions that render arbitrary objects or patch
+   rendered objects (`k8s-objects`, `ref-objects`, `json-patch`, `json-merge-patch`, from
+   the `vela-core` chart that `gitops/addons/charts/kubevela/Chart.yaml` depends on) are not
+   on the list.
+5. **What IAM objects in an application namespace may say.** An admission rule accepts,
+   whoever creates them:
+   - an `IAMRoleSelector` whose `namespaceSelector` targets an application namespace only
+     when its `spec.arn` is the apps role of requirement 6;
+   - an `iam.services.k8s.aws` `Role` only when `spec.permissionsBoundary` is the platform
+     boundary and its name and path are under the prefix reserved for application roles.
+
+   Selectors and roles for the `<cluster>` namespaces (`multi-acct`, `kro-clusters`) and
+   for platform namespaces are unchanged (to verify: the namespace label that marks
+   application namespaces).
+6. **Application roles are bounded.** The local selectors of the traits and components
    name a dedicated role, `<prefix>-cluster-mgmt-iam-apps` (name proposed), not
    `<prefix>-cluster-mgmt-iam`. Its policy allows role and policy writes only on a name or
    path prefix reserved for application roles, only when the request sets the platform
@@ -554,19 +583,23 @@ and appmod-1b:
    `iam-controller` v1.9.0 `Role` spec; to verify on the managed capability). The boundary
    policy and its content are the scope of #1330, which also covers the roles created on
    the Crossplane path.
-6. **Checks**, added to the least-privilege criterion besides "no AccessDenied":
+7. **Checks**, added to the least-privilege criterion besides "no AccessDenied":
    - render test: every ACK `Role` rendered by an OAM definition carries
      `permissionsBoundary`, and every selector rendered for an application namespace
      names the apps role; mutations removing either fail;
    - RBAC render test: the subjects with write verbs on `iamroleselectors` and on ACK
-     `iam` kinds are exactly the platform identities;
-   - KubeVela render test: the `kubevela` chart values set the option chosen in
-     requirement 3, and a tenant Application that uses `k8s-objects`, `ref-objects`,
-     `json-patch` or `json-merge-patch` is refused (server-side dry run); mutation: the
-     option turned off fails;
-   - admission test: a selector for an application namespace that names any role other
-     than the apps role is rejected (server-side dry run), and one that names the apps
-     role is accepted; mutation: the rule removed fails;
+     `iam` kinds in application namespaces are exactly the platform identities;
+   - project render test: the Argo CD project rendered by each Backstage template lists
+     only the kinds that template renders; mutation: a kind outside that set fails;
+   - Application admission test: an `Application` that names a type outside the allowed
+     list is rejected (server-side dry run), both as a direct request and under the
+     Argo CD identity, and one with allowed types is accepted; mutation: the rule removed,
+     or a built-in from requirement 4 added to the list, fails;
+   - IAM admission test: a selector for an application namespace that names any role other
+     than the apps role is rejected, an ACK `Role` without the platform boundary or outside
+     the reserved prefix is rejected, and compliant objects are accepted (server-side dry
+     run, both as a direct request and under the Argo CD identity); mutation: either rule
+     removed fails;
    - live check (section 11.3, step 2): an IAM policy simulation of the apps role denies
      role creation without the boundary, role creation outside the prefix, and boundary
      removal; the workshop workloads still run with no AccessDenied.
@@ -775,8 +808,8 @@ Order:
 |---|---|---|---|---|
 | appmod-0 | appmod | none (outside #1348; extends the L1 matrix to the six label values) | every provider writes `provider: <name>` | none |
 | OAP-1..3 | OAP | L2 `oap_ack_identities`, L7 `oap_ack_agentcore` | identities, OAM CUE and AgentCore on ACK; `global.awsBackend` (L2) and `global.agentcoreBackend` (L7) = allowlist **and** the batch flag; fresh-install switching only (companion design) | appmod-0 for the six-value tests |
-| appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK branch of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5), on `oamIamBackend` (allowlist and L5 flag, section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the apps role, roles with `permissionsBoundary`, tenant RBAC and admission policy (section 8.1); unknown-provider guard in the charts (section 4.2); `identityBackend` rewritten in the shared form (section 4.3) | appmod-0, #1348 L1, #1330 (boundary policy) |
-| appmod-1b | appmod | L5 `oam_ack` | ACK branch of `s3-bucket`, `dynamodb-table` (`ddbtable-component`), `rds-cluster` (#1348 L5) and `rds-cluster-mysql`, each with its local selector; RDS wiring (section 7); Backstage `rds-cluster` skeleton through the OAM `rds-cluster` component; `s3-bucket` template renamed `s3-bucket-oam-template`, with a backend-neutral title and description (section 9) | appmod-1 |
+| appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK branch of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5), on `oamIamBackend` (allowlist and L5 flag, section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the apps role, roles with `permissionsBoundary`, tenant RBAC, Backstage project kinds and the Application and IAM admission rules (section 8.1); unknown-provider guard in the charts (section 4.2); `identityBackend` rewritten in the shared form (section 4.3) | appmod-0, #1348 L1, #1330 (boundary policy) |
+| appmod-1b | appmod | L5 `oam_ack` | ACK branch of `s3-bucket`, `dynamodb-table` (`ddbtable-component`), `rds-cluster` (#1348 L5) and `rds-cluster-mysql`, each with its local selector; RDS wiring (section 7); Backstage `rds-cluster` skeleton through the OAM `rds-cluster` component; `s3-bucket` template renamed `s3-bucket-oam-template`, with a backend-neutral title and description (section 9); the Argo CD projects of the `s3-bucket` and `rds-cluster` templates list only the kinds they render (section 8.1, requirement 3) | appmod-1 |
 | appmod-2 | appmod | the AgentCore part of #1348 L1b; the rest of L1b (the conditional `prometheusservice` role, `mgmt-roles-verify.sh`, the multi-account trust) stays in #1348 | `<prefix>-cluster-mgmt-bedrockagentcore` role (name proposed in #1348 L1b; Taskfile path proposed there, choice in review) and its selectors in the hub namespace (`multi-acct`) and, if needed, the spoke namespace (`kro-clusters`). No namespace-label selectors for application namespaces: traits and components emit local selectors (appmod-1, appmod-1b) | #1348 L0 (D5 go) |
 | appmod-2b | appmod | L4 `observability_ack` (no #1348 batch names this exclusion; proposed under L4) | `grafana/**` excluded from `kro-manifests` on kro-ack spokes with the flag | live check |
 | (in #1348) | appmod | L3 `karpenter_ack`, L4 `observability_ack` | ACK branches of `karpenter` and `observability-aws` (section 6), designed in #1348 | #1348 L1 |
