@@ -174,3 +174,120 @@ def test_every_provider_link_selector_matches_the_whole_name_in_any_case():
             return hits
 
     assert asyncio.run(run()) == [["ours"], ["ours"]]
+
+
+# --- r4: a Download control that starts no download must not end the run ---------------
+# Pre-review r3 nit: the tab's first "Download" match was clicked and the run waited for
+# a download that never came, instead of moving on to the provider page.
+
+# Multi-IdP tab with an unrelated "Download" link (no file) next to the providers table.
+SETTINGS_PROVIDERS_OTHER_DOWNLOAD = SETTINGS_PROVIDERS.format(name="keycloak").replace(
+    "<button>Delete</button>", '<a href="#">Download</a><button>Delete</button>'
+)
+# A "Download metadata file" control that starts no download (broken or not yet wired).
+SETTINGS_PROVIDERS_DEAD_METADATA_BUTTON = SETTINGS_PROVIDERS.format(name="keycloak").replace(
+    "<button>Delete</button>", "<button>Download metadata file</button><button>Delete</button>"
+)
+# A documentation link whose href mentions metadata: it navigates away, no download.
+SETTINGS_PROVIDERS_HELP_LINK = SETTINGS_PROVIDERS.format(name="keycloak").replace(
+    "<button>Delete</button>",
+    '<a href="/docs/saml-metadata">Learn about metadata</a><button>Delete</button>',
+)
+
+
+def _run_r4(settings_html, provider_html, tmp_path, monkeypatch):
+    """Like _run, with a 1.5 s download wait and a page default timeout of 3 s."""
+    from playwright.async_api import async_playwright
+
+    async def no_overlays(page):
+        return None
+
+    monkeypatch.setattr(orchestrator, "dismiss_overlays", no_overlays)
+    out = str(tmp_path / "aws-id.xml")
+    log = {"provider_opened": False, "downloaded": False, "docs_opened": False}
+
+    async def run():
+        async with async_playwright() as p:
+            try:
+                browser = await p.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"chromium not available: {e}")
+            page = await browser.new_page(accept_downloads=True)
+            page.set_default_timeout(3000)
+
+            async def handle(route):
+                path = route.request.url[len(BASE):]
+                if path == "/settings":
+                    await route.fulfill(content_type="text/html", body=settings_html)
+                elif path == "/provider":
+                    log["provider_opened"] = True
+                    await route.fulfill(content_type="text/html", body=provider_html)
+                elif path == "/docs/saml-metadata":
+                    log["docs_opened"] = True
+                    await route.fulfill(content_type="text/html", body="<main><h1>Docs</h1></main>")
+                elif path == "/aws-id.xml":
+                    log["downloaded"] = True
+                    await route.fulfill(
+                        body=METADATA,
+                        headers={
+                            "Content-Type": "application/xml",
+                            "Content-Disposition": 'attachment; filename="aws-id.xml"',
+                        },
+                    )
+                else:
+                    await route.fulfill(status=404, body="not found")
+
+            await page.route(f"{BASE}/**", handle)
+            await page.goto(f"{BASE}/settings")
+            try:
+                result = await orchestrator.download_retry_metadata(
+                    page, out, timeout=500, download_timeout=1500
+                )
+            except Exception as e:  # noqa: BLE001 — a timeout is the defect under test
+                result = e
+            await browser.close()
+            return result
+
+    result = asyncio.run(run())
+    content = open(out).read() if os.path.exists(out) else None
+    return result, log, content
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(SETTINGS_PROVIDERS_OTHER_DOWNLOAD, id="unrelated-download-link"),
+        pytest.param(SETTINGS_PROVIDERS_DEAD_METADATA_BUTTON, id="metadata-button-no-file"),
+        pytest.param(SETTINGS_PROVIDERS_HELP_LINK, id="help-link-navigates"),
+    ],
+)
+def test_a_tab_control_without_a_download_falls_back_to_the_provider_page(
+    settings, tmp_path, monkeypatch
+):
+    result, log, content = _run_r4(settings, PROVIDER_WITH_DOWNLOAD, tmp_path, monkeypatch)
+    assert result == "'keycloak' provider page", result
+    assert log["provider_opened"] and log["downloaded"]
+    assert content == METADATA
+
+
+def test_no_working_download_anywhere_is_a_console_change(tmp_path, monkeypatch):
+    from idc.errors import ConsoleChangedError
+
+    result, log, content = _run_r4(
+        SETTINGS_PROVIDERS_DEAD_METADATA_BUTTON, PROVIDER_WITHOUT_DOWNLOAD, tmp_path, monkeypatch
+    )
+    assert isinstance(result, ConsoleChangedError), result
+    assert result.step == "retry metadata download"
+    assert log["provider_opened"] and content is None
+
+
+def test_a_dead_control_is_skipped_for_the_next_one_on_the_same_tab(tmp_path, monkeypatch):
+    # Old layout with two controls, the first one dead: the second one downloads, from
+    # the tab itself (no providers table to fall back to).
+    settings = SETTINGS_OLD_WITH_DOWNLOAD.replace(
+        '<a href="/aws-id.xml">', '<button>Download metadata file</button><a href="/aws-id.xml">'
+    )
+    result, log, content = _run_r4(settings, PROVIDER_WITHOUT_DOWNLOAD, tmp_path, monkeypatch)
+    assert result == "Identity source tab", result
+    assert log["downloaded"] and not log["provider_opened"]
+    assert content == METADATA

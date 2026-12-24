@@ -16,9 +16,11 @@ import os
 import subprocess
 import sys
 
-from .constants import privilege_prefix
-from .evidence import private_umask
+from .constants import ERROR_PAGE_HTML, ERROR_SCREENSHOT, privilege_prefix
+from .errors import ConsoleChangedError
+from .evidence import private_umask, should_take_error_screenshot
 from .resilience import retry_nav
+from .selectors import selectors_for
 
 _CHROMIUM_YUM_DEPS = [
     "atk", "at-spi2-atk", "cups-libs", "libdrm", "libxkbcommon",
@@ -58,9 +60,20 @@ except ImportError:
     subprocess.check_call([sys.executable, "-m", "playwright", "install", "chromium"])
     from playwright.async_api import async_playwright
 
+try:
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+except ImportError:  # a unit-test stub of playwright.async_api
+
+    class PlaywrightTimeoutError(Exception):
+        pass
+
 
 async def click_first_visible(page, selectors, timeout=10000, description="element"):
-    """Try multiple selectors, click the first visible one. Raises if none found."""
+    """Try multiple selectors, click the first visible one.
+
+    Raises ConsoleChangedError (exit code 3) naming ``description`` when none is visible:
+    the console no longer shows any layout idc.selectors knows for that step.
+    """
     for sel in selectors:
         try:
             el = await page.wait_for_selector(sel, state="visible", timeout=timeout)
@@ -69,7 +82,11 @@ async def click_first_visible(page, selectors, timeout=10000, description="eleme
                 return el
         except Exception:
             continue
-    raise RuntimeError(f"Could not find {description} with selectors: {selectors}")
+    raise ConsoleChangedError(
+        description,
+        f"none of {len(selectors)} known selectors became visible within "
+        f"{timeout / 1000:g}s each: {selectors}",
+    )
 
 
 async def find_first_visible(page, selectors, timeout=5000):
@@ -112,7 +129,7 @@ async def wait_for_stable(page, timeout=10000):
             pass
     await page.wait_for_timeout(2000)
     # Wait for spinners to disappear
-    for spinner_sel in [".awsui-spinner", '[class*="spinner"]', '[role="progressbar"]']:
+    for spinner_sel in selectors_for("loading_spinner"):
         try:
             await page.wait_for_selector(spinner_sel, state="hidden", timeout=5000)
         except Exception:
@@ -140,21 +157,7 @@ async def dismiss_overlays(page):
     """Dismiss tutorial overlays, notification banners, cookie consents, etc."""
     for _ in range(10):
         dismissed = False
-        for sel in [
-            'button[data-testid="awsc-tutorial-skip-button"]',
-            'button:has-text("Skip tour")',
-            'button:has-text("Done")',
-            'button:has-text("Got it")',
-            'button:has-text("Dismiss")',
-            'button:has-text("Try now")',  # "Account color" promo
-            'button:has-text("Not now")',
-            'button:has-text("Accept")',   # Cookie consent popup
-            '[class*="hotspot"] button:has-text("Next")',  # Service menu tooltip
-            '[class*="tutorial"] button:has-text("Next")',  # Tutorial tooltip
-            '[class*="popover"] button:has-text("Next")',  # Popover tooltip
-            '[role="dialog"] button:has-text("Next")',  # Dialog tooltip
-            '[class*="awsui-popover"] button:has-text("Next")',  # CloudScape popover
-        ]:
+        for sel in selectors_for("overlay_dismiss"):
             try:
                 btn = await page.wait_for_selector(sel, state="visible", timeout=1500)
                 if btn:
@@ -166,3 +169,79 @@ async def dismiss_overlays(page):
                 continue
         if not dismissed:
             break
+
+
+async def visible_candidates(page, selectors, timeout=5000):
+    """Every distinct visible element matching any selector, in selector order.
+
+    Waits up to ``timeout`` for the first one; returns [] when none shows up.
+    """
+    if await find_first_visible(page, selectors, timeout=timeout) is None:
+        return []
+    seen, out = set(), []
+    for sel in selectors:
+        try:
+            handles = await page.query_selector_all(sel)
+        except Exception:
+            continue
+        for el in handles:
+            try:
+                if not await el.is_visible():
+                    continue
+                key = await el.evaluate(
+                    "e => { if (!e.dataset.idcCandidate) "
+                    "e.dataset.idcCandidate = String(Math.random()); "
+                    "return e.dataset.idcCandidate; }"
+                )
+            except Exception:
+                continue
+            if key not in seen:
+                seen.add(key)
+                out.append(el)
+    return out
+
+
+async def download_metadata(page, path, timeout=10000, download_timeout=10000):
+    """Click each visible metadata-download control until one starts a download.
+
+    A control that starts no download within ``download_timeout`` (another "Download"
+    on the page, a help link) is skipped, and when it navigated away the page is brought
+    back. Returns True once ``path`` is saved, False when no control downloaded.
+    """
+    for el in await visible_candidates(page, selectors_for("metadata_download"), timeout):
+        url = page.url
+        try:
+            async with page.expect_download(timeout=download_timeout) as dl:
+                await el.click()
+            await (await dl.value).save_as(path)
+            return True
+        except PlaywrightTimeoutError:
+            print("A metadata download control started no download: trying the next one.",
+                  file=sys.stderr)
+            if page.url != url:
+                await page.go_back()
+                await wait_for_stable(page, timeout=download_timeout)
+    return False
+
+
+async def save_failure_evidence(page, debug, token_exposed):
+    """Save a screenshot and the page HTML of a failure, owner-only. Returns the paths.
+
+    Both are skipped once the SCIM token dialog was open, unless --debug (idc.evidence):
+    the HTML holds the token as much as the screenshot does.
+    """
+    if not should_take_error_screenshot(debug, token_exposed):
+        return []
+    saved = []
+    if await screenshot(page, ERROR_SCREENSHOT, True):
+        saved.append(ERROR_SCREENSHOT)
+    try:
+        html = await page.content()
+        with private_umask():
+            with open(ERROR_PAGE_HTML, "w") as f:
+                f.write(html)
+        os.chmod(ERROR_PAGE_HTML, 0o600)
+        saved.append(ERROR_PAGE_HTML)
+    except Exception:
+        pass
+    return saved

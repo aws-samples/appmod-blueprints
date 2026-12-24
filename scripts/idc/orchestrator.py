@@ -17,24 +17,26 @@ import sys
 import requests
 
 from .browser import (
+    PlaywrightTimeoutError,
     async_playwright,
     click_first_visible,
     dismiss_overlays,
+    download_metadata,
     ensure_playwright_browsers,
     find_first_visible,
     goto_with_retry,
+    save_failure_evidence,
     screenshot,
     wait_for_stable,
 )
 from .constants import (
     AWS_METADATA_FILE,
-    ERROR_SCREENSHOT,
     KEYCLOAK_SAML_FILE,
     SCIM_DATA_FILE,
     STORAGE_STATE_FILE,
 )
 from .credentials import get_console_signin_url
-from .evidence import should_take_error_screenshot
+from .errors import ConsoleChangedError, as_console_change
 from .keycloak import create_keycloak_saml_client
 from .provisioning import (
     ENABLE,
@@ -51,71 +53,80 @@ from .provisioning import (
     identity_source_state,
     is_identity_providers_layout,
     provider_link_selectors,
+    provider_scim_failure,
     token_dialog_ready,
-    undecided_source_error,
+    undecided_source_exception,
     wizard_did_not_advance,
 )
 from .resilience import poll_until
-from .scim import export_to_aws_scim, verify_federation_active
+from .scim import (
+    export_to_aws_scim,
+    find_instance,
+    verify_federation_active,
+    verify_scim_token,
+    verify_users_provisioned,
+)
+from .selectors import OVERLAY_REMOVE_JS, selectors_for
 
 
-# AWS SAML metadata download link: the wizard's step 5, and the Identity source tab when
-# a retry skips the wizard.
-METADATA_DOWNLOAD_SELECTORS = [
-    '[data-testid="saml-metadata"]',
-    'a:has-text("Download metadata file")',
-    'button:has-text("Download metadata file")',
-    'a:has-text("Download metadata")',
-    'button:has-text("Download metadata")',
-    'a:has-text("Download")',
-    'a[href*="metadata"]',
-]
-
-
-async def download_retry_metadata(page, path, timeout=10000):
+async def download_retry_metadata(page, path, timeout=10000, download_timeout=10000):
     """Download the AWS SAML metadata when a retry skipped the wizard; return its source.
 
     The old console offers the download on the Identity source tab. The multi-IdP console
-    (2026-12) offers it only on the identity provider's own page, so when the tab has no
-    link, open the provider (its link in the Identity providers table) and take it there.
-    Raise when neither page offers it. Runs before any SCIM token exists: no screenshot
-    policy is involved.
+    (2026-12) offers it only on the identity provider's own page, so when no control on
+    the tab downloads it (none shown, or one that starts no download), open the provider
+    (its link in the Identity providers table) and take it there. Raise when neither page
+    gives it. Runs before any SCIM token exists: no screenshot policy is involved.
     """
-    download_btn = await find_first_visible(page, METADATA_DOWNLOAD_SELECTORS, timeout=timeout)
     source = "Identity source tab"
-    if not download_btn:
+    if not await download_metadata(page, path, timeout, download_timeout):
         provider_link = await find_first_visible(
             page, provider_link_selectors(PROVIDER_NAME), timeout=timeout
         )
         if not provider_link:
-            raise RuntimeError(
-                f"Identity source already switched, but {path} from the earlier run is "
-                "missing, the Identity source tab shows no metadata download link and lists "
-                f"no '{PROVIDER_NAME}' identity provider to download it from"
+            raise ConsoleChangedError(
+                "retry metadata download",
+                f"identity source already switched, but {path} from the earlier run is "
+                "missing, the Identity source tab shows no metadata download link that "
+                f"downloads and lists no '{PROVIDER_NAME}' identity provider to download it from",
             )
         print(
-            f"No metadata download link on the Identity source tab: opening the "
+            f"No metadata download on the Identity source tab: opening the "
             f"'{PROVIDER_NAME}' provider page...",
             file=sys.stderr,
         )
         await provider_link.click()
         await wait_for_stable(page)
         await dismiss_overlays(page)
-        download_btn = await find_first_visible(
-            page, METADATA_DOWNLOAD_SELECTORS, timeout=timeout
-        )
-        if not download_btn:
-            raise RuntimeError(
-                f"Identity source already switched, but {path} from the earlier run is "
+        if not await download_metadata(page, path, timeout, download_timeout):
+            raise ConsoleChangedError(
+                "retry metadata download",
+                f"identity source already switched, but {path} from the earlier run is "
                 "missing and neither the Identity source tab nor the "
-                f"'{PROVIDER_NAME}' provider page shows a metadata download link"
+                f"'{PROVIDER_NAME}' provider page shows a metadata download link that downloads",
             )
         source = f"'{PROVIDER_NAME}' provider page"
-    async with page.expect_download() as dl:
-        await download_btn.click()
-    await (await dl.value).save_as(path)
     print(f"Saved AWS metadata to {path} (from the {source})", file=sys.stderr)
     return source
+
+
+def persist_scim_data(endpoint, token, path=None, verify=verify_scim_token):
+    """Check the endpoint and token by API, then save them. Nothing is saved on failure."""
+    try:
+        verify(endpoint, token)
+    except (RuntimeError, requests.RequestException) as e:
+        raise RuntimeError(f"{e}; {UNREAD_TOKEN_HINT}") from e
+    data = {"endpoint": endpoint, "token": token}
+    with open(path or SCIM_DATA_FILE, "w") as f:
+        json.dump(data, f)
+    return data
+
+
+def export_and_verify(region, instance_id, keycloak_dns, keycloak_password, data, verify_username):
+    """SCIM export, then the API checks: every exported user present, federation active."""
+    usernames = export_to_aws_scim(keycloak_dns, keycloak_password, data["endpoint"], data["token"])
+    verify_users_provisioned(region, instance_id, usernames or [])
+    verify_federation_active(region, expected_username=verify_username)
 
 
 async def configure_identity_center(
@@ -133,8 +144,9 @@ async def configure_identity_center(
 
     if scim_only:
         data = json.load(open(SCIM_DATA_FILE))
-        export_to_aws_scim(keycloak_dns, keycloak_admin_password, data["endpoint"], data["token"])
-        verify_federation_active(region, expected_username=verify_username)
+        export_and_verify(
+            region, instance_id, keycloak_dns, keycloak_admin_password, data, verify_username
+        )
         return data
 
     if keycloak_client_only:
@@ -148,6 +160,9 @@ async def configure_identity_center(
     sso_url = f"https://{region}.console.aws.amazon.com/singlesignon/home?region={region}"
     settings_url = f"{sso_url}#/instances/{instance_id}/settings"
 
+    # API check before any page: a wrong instance id stops here, not in the console.
+    find_instance(region, instance_id)
+
     ensure_playwright_browsers()
 
     async with async_playwright() as p:
@@ -159,6 +174,7 @@ async def configure_identity_center(
         page = await context.new_page()
         page.set_default_timeout(60000)
         token_exposed = False
+        step = "sign-in"
 
         try:
             # --- Step 1: Sign in to AWS Console ---
@@ -171,10 +187,8 @@ async def configure_identity_center(
                 logged_in = (
                     "console.aws" in page.url
                     and "signin" not in page.url.lower()
-                    and await page.locator(
-                        '[data-testid="awsc-nav-account-menu-button"], #nav-usernameMenu, [data-testid="account-menu"]'
-                    ).count()
-                    > 0
+                    and await find_first_visible(page, selectors_for("signed_in"), timeout=2000)
+                    is not None
                 )
             if not logged_in:
                 print("Signing into AWS Console...", file=sys.stderr)
@@ -188,20 +202,14 @@ async def configure_identity_center(
             await screenshot(page, "/tmp/step1.png", debug)
 
             # --- Step 2: Navigate to Settings → Identity source tab ---
+            step = "identity source tab"
             print("Navigating to Identity source settings...", file=sys.stderr)
             await goto_with_retry(page, settings_url, wait_until="domcontentloaded")
             await wait_for_stable(page)
             await dismiss_overlays(page)
             # Click the Identity source tab — try data-testid first, then text
             await click_first_visible(
-                page,
-                [
-                    '[data-testid="identity-source"]',
-                    'button:has-text("Identity source")',
-                    'a:has-text("Identity source")',
-                    '[role="tab"]:has-text("Identity source")',
-                ],
-                description="Identity source tab",
+                page, selectors_for("identity_source_tab"), description="Identity source tab"
             )
             await wait_for_stable(page)
             await screenshot(page, "/tmp/step2.png", debug)
@@ -225,8 +233,9 @@ async def configure_identity_center(
                 await page.wait_for_timeout(1000)
             if source is None:
                 # Fail closed: an undecided tab (a providers table whose rows never showed
-                # our provider, or no known signal) must not reopen the wizard.
-                raise RuntimeError(undecided_source_error(tab_text, PROVIDER_NAME))
+                # our provider, or no known signal) must not reopen the wizard. Neither
+                # signal at all is a console change; a table without our provider is not.
+                raise undecided_source_exception(tab_text, PROVIDER_NAME)
             already_external = source == EXTERNAL
             if already_external:
                 print(
@@ -244,25 +253,15 @@ async def configure_identity_center(
 
             if not already_external:
                 # --- Step 3: Actions → Change identity source ---
+                step = "change identity source"
                 print("Opening 'Change identity source'...", file=sys.stderr)
                 await click_first_visible(
-                    page,
-                    [
-                        '[data-testid="identity-source-actions"]',
-                        'button:has-text("Actions")',
-                    ],
-                    description="Actions button",
+                    page, selectors_for("actions_button"), description="Actions button"
                 )
                 await page.wait_for_timeout(1000)
                 await click_first_visible(
                     page,
-                    [
-                        '[data-testid="CHANGE_IDENTITY_SOURCE"]',
-                        'li:has-text("Change identity source")',
-                        'a:has-text("Change identity source")',
-                        '[role="menuitem"]:has-text("Change identity source")',
-                        'button:has-text("Change identity source")',
-                    ],
+                    selectors_for("change_identity_source_item"),
                     description="Change identity source menu item",
                 )
                 await wait_for_stable(page)
@@ -273,41 +272,24 @@ async def configure_identity_center(
                 # Click the radio/card for external IdP — try multiple patterns
                 await click_first_visible(
                     page,
-                    [
-                        'text="External identity provider"',
-                        ':has-text("External identity provider") >> input[type="radio"]',
-                        'label:has-text("External identity provider")',
-                        '[class*="card"]:has-text("External identity provider")',
-                    ],
+                    selectors_for("external_idp_option"),
                     description="External identity provider option",
                 )
                 await page.wait_for_timeout(500)
                 # Click Next — avoid tutorial overlay "Next" by targeting the wizard/form area
                 await click_first_visible(
-                    page,
-                    [
-                        '[data-testid="wizard-next-button"]',
-                        'main button:has-text("Next")',
-                        '[class*="wizard"] button:has-text("Next")',
-                        'form button:has-text("Next")',
-                        'button:has-text("Next")',
-                    ],
-                    description="Next button",
+                    page, selectors_for("wizard_next"), description="Next button"
                 )
                 await wait_for_stable(page)
                 await screenshot(page, "/tmp/step4.png", debug)
 
                 # --- Step 5: Download AWS SAML metadata ---
+                step = "wizard metadata download"
                 print("Downloading AWS SAML metadata...", file=sys.stderr)
-                download_btn = await find_first_visible(
-                    page, METADATA_DOWNLOAD_SELECTORS, timeout=10000
-                )
-                if not download_btn:
-                    await screenshot(page, "/tmp/step5_fail.png", debug)
-                    raise RuntimeError("Could not find AWS metadata download button")
-                async with page.expect_download() as dl:
-                    await download_btn.click()
-                await (await dl.value).save_as(AWS_METADATA_FILE)
+                if not await download_metadata(page, AWS_METADATA_FILE, timeout=10000):
+                    raise ConsoleChangedError(
+                        step, "no metadata download control on the wizard page downloaded a file"
+                    )
                 print(f"Saved AWS metadata to {AWS_METADATA_FILE}", file=sys.stderr)
                 await screenshot(page, "/tmp/step5.png", debug)
 
@@ -339,21 +321,20 @@ async def configure_identity_center(
                 print(f"Saved Keycloak SAML descriptor to {KEYCLOAK_SAML_FILE}", file=sys.stderr)
 
                 # --- Step 7: Upload Keycloak SAML metadata → Next ---
+                step = "wizard idp metadata upload"
                 print("Uploading Keycloak SAML metadata...", file=sys.stderr)
-                file_input = await find_first_visible(
-                    page,
-                    [
-                        'input[type="file"]',
-                    ],
-                    timeout=10000,
-                )
+                file_selectors = selectors_for("idp_metadata_file_input")
+                file_input = await find_first_visible(page, file_selectors, timeout=10000)
                 if not file_input:
                     # Sometimes the file input is hidden; find it without visibility check
-                    file_input = await page.query_selector('input[type="file"]')
+                    for sel in file_selectors:
+                        file_input = await page.query_selector(sel)
+                        if file_input:
+                            break
                 if file_input:
                     await file_input.set_input_files(KEYCLOAK_SAML_FILE)
                 else:
-                    raise RuntimeError("Could not find file upload input")
+                    raise ConsoleChangedError(step, f"no file upload input: {file_selectors}")
                 await page.wait_for_timeout(2000)
                 # The multi-IdP wizard requires a "Provider name" before Next; the old wizard
                 # has no such field, so skip it there.
@@ -363,28 +344,18 @@ async def configure_identity_center(
                 if provider_name_input:
                     await provider_name_input.fill(PROVIDER_NAME)
                 await click_first_visible(
-                    page,
-                    [
-                        '[data-testid="wizard-next-button"]',
-                        'main button:has-text("Next")',
-                        '[class*="wizard"] button:has-text("Next")',
-                        'button:has-text("Next")',
-                    ],
-                    description="Next button after upload",
+                    page, selectors_for("wizard_next"), description="Next button after upload"
                 )
                 await wait_for_stable(page)
                 await screenshot(page, "/tmp/step7.png", debug)
 
                 # --- Step 8: Confirm — type ACCEPT and click confirm button ---
+                step = "wizard confirm"
                 print("Confirming identity source change...", file=sys.stderr)
                 # Find the ACCEPT text input — try multiple selectors
                 accept_input = await find_first_visible(
                     page,
-                    [
-                        'input[placeholder*="ACCEPT"]',
-                        'input[placeholder*="accept"]',
-                        'input[placeholder*="CONFIRM"]',
-                    ],
+                    selectors_for("accept_input"),
                     timeout=5000,
                 )
                 # Only the confirmation field: a generic text input may be another field of a
@@ -398,21 +369,14 @@ async def configure_identity_center(
                     )
                     if stuck:
                         raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")
-                    raise RuntimeError("Could not find the ACCEPT confirmation input")
+                    raise ConsoleChangedError(step, "Could not find the ACCEPT confirmation input")
                 await accept_input.fill("ACCEPT")
 
                 await page.wait_for_timeout(500)
                 # Click the confirm button — try many variations
                 await click_first_visible(
                     page,
-                    [
-                        'button:has-text("Change identity source")',
-                        'button:has-text("Confirm")',
-                        'button:has-text("Submit")',
-                        '[data-testid="wizard-submit-button"]',
-                        'main button.awsui-button--primary:not(:has-text("Cancel")):not(:has-text("Previous"))',
-                        'button.awsui-button--primary',
-                    ],
+                    selectors_for("confirm_change"),
                     timeout=15000,
                     description="Change identity source confirm button",
                 )
@@ -434,22 +398,18 @@ async def configure_identity_center(
                     )
 
             # --- Step 9: Enable automatic provisioning ---
+            step = "automatic provisioning"
             print("Enabling automatic provisioning...", file=sys.stderr)
             # Dismiss any overlays/tooltips aggressively
             await page.keyboard.press("Escape")
             await page.wait_for_timeout(500)
             await page.evaluate(
-                "document.querySelectorAll('[class*=\"popover\"], [class*=\"hotspot\"], [class*=\"tutorial-overlay\"]').forEach(e => e.remove())"
+                OVERLAY_REMOVE_JS
             )
             await dismiss_overlays(page)
             # Click Settings in left nav (use CSS selector for the nav link)
             settings_clicked = False
-            for sel in [
-                'nav a:text-is("Settings")',
-                'aside a:text-is("Settings")',
-                '[class*="navigation"] a:text-is("Settings")',
-                'a:text-is("Settings")',
-            ]:
+            for sel in selectors_for("settings_nav"):
                 try:
                     link = await page.wait_for_selector(sel, state="visible", timeout=3000)
                     if link:
@@ -472,11 +432,7 @@ async def configure_identity_center(
             # The multi-IdP console (2026-12) lists an "Identity providers" table on the
             # Identity source tab and moved SCIM to each provider's own page. Open that tab
             # (it is the default one) to tell the two layouts apart.
-            for tab_sel in [
-                'role=tab[name="Identity source"]',
-                '[data-testid="identity-source"]',
-                'button:has-text("Identity source")',
-            ]:
+            for tab_sel in selectors_for("identity_source_tab"):
                 try:
                     tab = await page.wait_for_selector(tab_sel, state="visible", timeout=3000)
                     if tab:
@@ -506,12 +462,11 @@ async def configure_identity_center(
                 await wait_for_stable(page)
                 await dismiss_overlays(page)
                 await screenshot(page, "/tmp/step9_before_enable.png", debug)
-                action, reason = decide_provider_scim_action(
-                    await page.evaluate("() => document.body.innerText")
-                )
+                provider_text = await page.evaluate("() => document.body.innerText")
+                action, reason = decide_provider_scim_action(provider_text)
                 print(f"Provisioning state: {reason}", file=sys.stderr)
                 if action not in (ENABLE, REGENERATE):
-                    raise RuntimeError(f"Cannot enable automatic provisioning: {reason}")
+                    raise provider_scim_failure(provider_text)
                 # Generate token opens the token dialog (idc.evidence: set before the click).
                 token_exposed = True
                 await click_first_visible(
@@ -522,13 +477,7 @@ async def configure_identity_center(
                 )
             else:
                 # Click Provisioning tab/link
-                for tab_sel in [
-                    'a:text-is("Provisioning")',
-                    'button:text-is("Provisioning")',
-                    '[role="tab"]:has-text("Provisioning")',
-                    'a:has-text("Provisioning")',
-                    'span:text-is("Provisioning")',
-                ]:
+                for tab_sel in selectors_for("provisioning_tab"):
                     try:
                         tab = await page.wait_for_selector(tab_sel, state="visible", timeout=3000)
                         if tab:
@@ -570,21 +519,12 @@ async def configure_identity_center(
                         file=sys.stderr,
                     )
                     await click_first_visible(
-                        page,
-                        [
-                            '[data-testid="identity-source-actions"]',
-                            'button:has-text("Actions")',
-                        ],
-                        description="Actions button",
+                        page, selectors_for("actions_button"), description="Actions button"
                     )
                     await page.wait_for_timeout(1000)
                     await click_first_visible(
                         page,
-                        [
-                            '[role="menuitem"]:has-text("Manage provisioning")',
-                            'li:has-text("Manage provisioning")',
-                            'a:has-text("Manage provisioning")',
-                        ],
+                        selectors_for("manage_provisioning_item"),
                         description="Manage provisioning menu item",
                     )
                     await wait_for_stable(page)
@@ -593,7 +533,7 @@ async def configure_identity_center(
                     token_exposed = True
                     await click_first_visible(
                         page,
-                        ['button:has-text("Generate token")'],
+                        GENERATE_TOKEN_SELECTORS,
                         timeout=15000,
                         description="Generate token button (IDC allows at most 2 SCIM tokens)",
                     )
@@ -604,12 +544,15 @@ async def configure_identity_center(
             await screenshot(page, "/tmp/step9.png", debug)
 
             # --- Step 10: Extract SCIM endpoint and token from the token dialog ---
+            step = "scim token dialog"
             print("Extracting SCIM token...", file=sys.stderr)
-            dialog = page.locator('[role="dialog"]:visible').last
+            dialog = page.locator(selectors_for("token_dialog")[0]).last
             try:
                 await dialog.wait_for(state="visible", timeout=15000)
             except Exception as e:
-                raise RuntimeError(f"SCIM token dialog did not open; {UNREAD_TOKEN_HINT}") from e
+                raise ConsoleChangedError(
+                    step, f"the SCIM token dialog did not open; {UNREAD_TOKEN_HINT}"
+                ) from e
             # The provider page's "Generate new access token" dialog opens first with its
             # title and Close only, and fills the token in a few seconds later: wait for a
             # token-like value (or a Show token control) before reading it.
@@ -627,11 +570,7 @@ async def configure_identity_center(
                     break
                 await page.wait_for_timeout(1000)
             # Click "Show token" inside the dialog (if the token is masked)
-            for sel in [
-                'button:has-text("Show token")',
-                'button:has-text("Show access token")',
-                'a:has-text("Show token")',
-            ]:
+            for sel in selectors_for("show_token"):
                 show_btn = dialog.locator(sel)
                 if await show_btn.count() > 0:
                     await show_btn.first.click()
@@ -678,7 +617,7 @@ async def configure_identity_center(
             # Tokens are long base64-ish strings (usually UUID-prefixed, with colons).
             token_re = r"[A-Za-z0-9+/=:_\-]{60,}"
             scim_token = None
-            token_el = dialog.locator('[data-testid="scim-token"]')
+            token_el = dialog.locator(selectors_for("scim_token_value")[0])
             if await token_el.count() > 0:
                 text = (await token_el.first.text_content() or "").strip()
                 if re.fullmatch(token_re, text):
@@ -705,42 +644,49 @@ async def configure_identity_center(
             if not scim_endpoint:
                 raise RuntimeError(f"Failed to extract SCIM endpoint from page; {UNREAD_TOKEN_HINT}")
 
-            scim_data = {"endpoint": scim_endpoint, "token": scim_token}
-            json.dump(scim_data, open(SCIM_DATA_FILE, "w"))
+            # API check of what the page gave: the token must open the SCIM endpoint.
+            scim_data = persist_scim_data(scim_endpoint, scim_token)
             print(f"SCIM endpoint: {scim_endpoint}", file=sys.stderr)
             print(f"SCIM data saved to {SCIM_DATA_FILE}", file=sys.stderr)
 
             # --- Step 11: Create Keycloak SAML client ---
+            step = "keycloak saml client"
             print("Creating Keycloak SAML client...", file=sys.stderr)
             create_keycloak_saml_client(
                 keycloak_dns, keycloak_admin_password, open(AWS_METADATA_FILE).read()
             )
 
             # --- Step 12: Export users and groups via SCIM ---
-            print("Exporting users and groups to AWS IAM Identity Center...", file=sys.stderr)
-            export_to_aws_scim(keycloak_dns, keycloak_admin_password, scim_endpoint, scim_token)
-
-            # --- Step 13: Verify federation is actually active (defence in depth) ---
+            # --- Step 13: Verify by API: every user present, federation active ---
             # The steps above can each "succeed" in the browser while IDC silently
             # ends up unfederated (identity source reverted, SCIM not provisioning).
             # Assert against AWS state so a broken SSO never ships as success.
-            verify_federation_active(region, expected_username=verify_username)
+            step = "scim export"
+            print("Exporting users and groups to AWS IAM Identity Center...", file=sys.stderr)
+            export_and_verify(
+                region, instance_id, keycloak_dns, keycloak_admin_password, scim_data,
+                verify_username,
+            )
 
             return scim_data
 
         except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
+            # A bare Playwright timeout becomes a console change naming the step.
+            changed = as_console_change(e, step, (PlaywrightTimeoutError,))
+            print(f"Error: {changed or e}", file=sys.stderr)
             # Keep evidence of a failure even without --debug (the page state is lost
             # when the browser closes), but never a capture that may show the SCIM token.
-            if should_take_error_screenshot(debug, token_exposed):
-                if await screenshot(page, ERROR_SCREENSHOT, True):
-                    print(f"Error screenshot saved to {ERROR_SCREENSHOT}", file=sys.stderr)
-            else:
+            saved = await save_failure_evidence(page, debug, token_exposed)
+            if saved:
+                print(f"Failure evidence saved: {', '.join(saved)}", file=sys.stderr)
+            elif token_exposed and not debug:
                 print(
-                    "Error screenshot skipped: the SCIM token dialog was open "
+                    "Error screenshot and page HTML skipped: the SCIM token dialog was open "
                     "(re-run with --debug to capture it).",
                     file=sys.stderr,
                 )
+            if changed:
+                raise changed from e
             raise
         finally:
             await browser.close()

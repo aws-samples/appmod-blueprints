@@ -27,10 +27,12 @@ def export_to_aws_scim(keycloak_dns, keycloak_password, scim_endpoint, scim_toke
     aws_user_map = {u["userName"]: u["id"] for u in existing_users}
 
     kc_user_map = {}
+    usernames = []
     for u in requests.get(
         f"{kc_base}/admin/realms/{realm}/users?max=1000", headers=kc_headers, verify=False
     ).json():
         username = u.get("username", "")
+        usernames.append(username)
         if username in aws_user_map:
             print(f"User already exists: {username}", file=sys.stderr)
             kc_user_map[u["id"]] = aws_user_map[username]
@@ -104,6 +106,71 @@ def export_to_aws_scim(keycloak_dns, keycloak_password, scim_endpoint, scim_toke
                     f"Failed to export group {name}: {resp.status_code} {resp.text[:200]}",
                     file=sys.stderr,
                 )
+    return usernames
+
+
+def find_instance(region, instance_id, sso=None):
+    """The sso-admin instance whose ARN ends with ``instance_id``; raise when absent.
+
+    Checked by API before the console is driven, so a wrong --instance-id stops the run
+    before any page is opened (sso:ListInstances, already used by the federation check).
+    """
+    sso = sso or boto3.client("sso-admin", region_name=region)
+    instances = sso.list_instances().get("Instances", [])
+    for inst in instances:
+        if (inst.get("InstanceArn") or "").rsplit("/", 1)[-1] == instance_id:
+            return inst
+    raise RuntimeError(
+        f"IAM Identity Center instance {instance_id} not found in {region} "
+        f"({len(instances)} instance(s) listed): check --instance-id and --region"
+    )
+
+
+def verify_scim_token(scim_endpoint, scim_token, timeout=15):
+    """Prove by API that the endpoint and token read from the console work.
+
+    GET <endpoint>/ServiceProviderConfig with the bearer token must answer 200. A 401 or
+    403 means the string read from the dialog is not the token; anything else is a wrong
+    endpoint. Runs before the token is saved or used.
+    """
+    url = f"{scim_endpoint.rstrip('/')}/ServiceProviderConfig"
+    resp = requests.get(url, headers={"Authorization": f"Bearer {scim_token}"}, timeout=timeout)
+    if resp.status_code == 200:
+        return True
+    if resp.status_code in (401, 403):
+        raise RuntimeError(
+            f"SCIM endpoint refused the token read from the console (HTTP {resp.status_code}): "
+            "the value read is not the access token"
+        )
+    raise RuntimeError(
+        f"SCIM endpoint {scim_endpoint} answered HTTP {resp.status_code} to "
+        "ServiceProviderConfig: not a SCIM v2 endpoint"
+    )
+
+
+def verify_users_provisioned(region, instance_id, usernames, sso=None, ids=None):
+    """Prove by API that every Keycloak user exported by SCIM is in the identity store.
+
+    The SCIM export only logs a failed user; this check fails the run instead, listing
+    the missing users (identitystore:ListUsers, already used by the federation check).
+    """
+    inst = find_instance(region, instance_id, sso=sso)
+    ids = ids or boto3.client("identitystore", region_name=region)
+    missing = []
+    for name in usernames:
+        users = ids.list_users(
+            IdentityStoreId=inst["IdentityStoreId"],
+            Filters=[{"AttributePath": "UserName", "AttributeValue": name}],
+        ).get("Users", [])
+        if not users:
+            missing.append(name)
+    if missing:
+        raise RuntimeError(
+            f"SCIM export incomplete: {len(missing)} of {len(usernames)} Keycloak user(s) "
+            f"missing from the identity store: {missing}"
+        )
+    print(f"✓ {len(usernames)} Keycloak user(s) present in the identity store.", file=sys.stderr)
+    return True
 
 
 def verify_federation_active(region: str, expected_username: str = "user1"):

@@ -268,7 +268,7 @@ def test_orchestrator_fails_on_a_wizard_that_did_not_advance():
         "                    )\n"
         "                    if stuck:\n"
         '                        raise RuntimeError(f"Change identity source wizard did not advance: {stuck}")\n'
-        '                    raise RuntimeError("Could not find the ACCEPT confirmation input")\n'
+        '                    raise ConsoleChangedError(step, "Could not find the ACCEPT confirmation input")\n'
         '                await accept_input.fill("ACCEPT")'
     ) in src
 
@@ -280,7 +280,7 @@ def test_orchestrator_types_accept_only_into_the_confirmation_field():
     step8 = src[start:end]
     assert 'input[type="text"]' not in step8
     assert "keyboard.type" not in step8
-    assert 'raise RuntimeError("Could not find the ACCEPT confirmation input")' in step8
+    assert 'raise ConsoleChangedError(step, "Could not find the ACCEPT confirmation input")' in step8
 
 
 def test_orchestrator_waits_for_the_providers_table_before_the_old_path():
@@ -303,7 +303,7 @@ def test_orchestrator_adds_the_unread_token_hint_to_every_step10_failure():
     start = src.index("# --- Step 10:")
     end = src.index("# --- Step 11:")
     step10 = src[start:end]
-    raises = step10.count("raise RuntimeError(")
+    raises = step10.count("raise RuntimeError(") + step10.count("raise ConsoleChangedError(")
     assert raises == 4
     assert step10.count("{UNREAD_TOKEN_HINT}") == raises
 
@@ -323,10 +323,10 @@ def test_orchestrator_uses_the_provider_page_on_the_multi_idp_layout():
 def test_orchestrator_waits_for_the_token_to_fill_the_dialog():
     src = _orch_src()
     wait = src.index("for _ in range(30):")
-    assert src.index('raise RuntimeError(f"SCIM token dialog did not open;') < wait
+    assert src.index('f"the SCIM token dialog did not open; {UNREAD_TOKEN_HINT}"') < wait
     check = src.index("if token_dialog_ready(pending):\n                    break", wait)
     assert check < src.index("await page.wait_for_timeout(1000)", wait)
-    assert check < src.index('button:has-text("Show token")')
+    assert check < src.index('selectors_for("show_token")')
 
 
 def test_visible_button_texts_skip_hidden_buttons():

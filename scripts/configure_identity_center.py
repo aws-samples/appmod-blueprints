@@ -44,6 +44,7 @@ except ImportError:
 import urllib3  # noqa: E402
 
 from idc.constants import SCIM_DATA_FILE  # noqa: E402
+from idc.errors import EXIT_CONSOLE_CHANGED, ConsoleChangedError  # noqa: E402
 from idc.orchestrator import configure_identity_center  # noqa: E402
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -84,20 +85,25 @@ def main():
         print("Fix: set 'domain' in config.local.yaml, then run: task idc:configure", file=sys.stderr)
         sys.exit(1)
 
-    result = asyncio.run(
-        configure_identity_center(
-            region=args.region,
-            keycloak_dns=args.keycloak_dns,
-            instance_id=args.instance_id,
-            keycloak_admin_password=args.keycloak_admin_password,
-            headless=not args.no_headless,
-            debug=args.debug,
-            reuse_session=not args.no_reuse_session,
-            scim_only=args.scim_only,
-            keycloak_client_only=args.keycloak_client_only,
-            verify_username=args.verify_username,
+    try:
+        result = asyncio.run(
+            configure_identity_center(
+                region=args.region,
+                keycloak_dns=args.keycloak_dns,
+                instance_id=args.instance_id,
+                keycloak_admin_password=args.keycloak_admin_password,
+                headless=not args.no_headless,
+                debug=args.debug,
+                reuse_session=not args.no_reuse_session,
+                scim_only=args.scim_only,
+                keycloak_client_only=args.keycloak_client_only,
+                verify_username=args.verify_username,
+            )
         )
-    )
+    except ConsoleChangedError as e:
+        # Its own exit code, so a caller can tell a console change from any other failure.
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(EXIT_CONSOLE_CHANGED)
 
     if result:
         # Do not leak the SCIM bearer token into stdout (it ends up in the SSM

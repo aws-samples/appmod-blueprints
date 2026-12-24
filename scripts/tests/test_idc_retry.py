@@ -246,7 +246,7 @@ def test_undecided_tab_at_timeout_stops_before_the_wizard():
         loop,
     )
     raise_at = src.index(
-        "raise RuntimeError(undecided_source_error(tab_text, PROVIDER_NAME))", stop
+        "raise undecided_source_exception(tab_text, PROVIDER_NAME)", stop
     )
     flag = src.index("already_external = source == EXTERNAL")
     guard = src.index("            if not already_external:\n")

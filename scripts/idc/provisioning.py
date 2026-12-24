@@ -17,34 +17,18 @@ from __future__ import annotations
 
 import re
 
-# Section headings the Enable button may sit under (old and current console layout).
-PROVISIONING_HEADINGS = ("Automatic provisioning", "Provisioning")
+from .errors import ConsoleChangedError
+from .selectors import (  # noqa: F401  (re-exported for the callers and tests)
+    PROVIDER_NAME,
+    PROVISIONING_HEADINGS,
+    enable_button_xpath,
+    provider_link_selectors,
+    selectors_for,
+)
 
 ENABLE = "enable"
 REGENERATE = "regenerate"
 ERROR = "error"
-
-
-def enable_button_xpath() -> str:
-    """XPath to the Enable button scoped to a provisioning section heading.
-
-    The Settings page has other Enable buttons (Identity-enhanced sessions comes first
-    in the DOM, #967): take the nearest container of the heading that has an Enable
-    button, and only a button that comes after that heading.
-    """
-    # "Automatic provisioning" (old layout) is distinctive enough unrestricted, as before.
-    # "Provisioning" alone may also be a tab/nav label, so it only counts inside a heading.
-    heading = (
-        f'normalize-space(text())="{PROVISIONING_HEADINGS[0]}"'
-        f' or (normalize-space(text())="{PROVISIONING_HEADINGS[1]}"'
-        " and ancestor-or-self::*[self::h1 or self::h2 or self::h3 or self::h4])"
-    )
-    return (
-        f"xpath=//*[{heading}]"
-        '/ancestor::*[.//button[normalize-space()="Enable"]][1]'
-        '//button[normalize-space()="Enable"]'
-        f"[preceding::*[{heading}]]"
-    )
 
 
 _METHOD_RE = re.compile(r"Provisioning method\s*\n\s*([^\n]+)", re.IGNORECASE)
@@ -85,33 +69,11 @@ def decide_provisioning_action(page_text: str, enable_visible: bool) -> tuple[st
 # "Automatic provisioning" section with a Status field, an "Access tokens (N)" table and a
 # "Generate token" button. IAM Identity Center allows at most 2 SCIM access tokens.
 
-PROVIDER_NAME = "keycloak"
 MAX_SCIM_TOKENS = 2
 
-# Role and accessible name first, then the placeholder. The old wizard has no such field,
-# so the caller skips the fill when none of these is visible.
-PROVIDER_NAME_INPUT_SELECTORS = [
-    'role=textbox[name="Provider name"]',
-    'input[placeholder="Enter provider name"]',
-]
-GENERATE_TOKEN_SELECTORS = [
-    'role=button[name="Generate token"]',
-    '[data-testid="generate-token"]',
-    'button:has-text("Generate token")',
-]
-
-
-def provider_link_selectors(name: str = PROVIDER_NAME) -> list[str]:
-    """Selectors for the identity provider's link in the "Identity providers" table.
-
-    Whole name, any case ("Keycloak" too, never "keycloak-old"), so every step that looks
-    for the provider (retry detection, metadata download, SCIM) agrees on the same link.
-    """
-    return [
-        f'table >> role=link[name="{name}" i]',
-        # Anchored regex: the console's link nests its label, which defeats :text-is().
-        f"table a >> text=/^{re.escape(name)}$/i",
-    ]
+# The selectors live in idc.selectors; these names stay for the callers and tests.
+PROVIDER_NAME_INPUT_SELECTORS = selectors_for("provider_name_input")
+GENERATE_TOKEN_SELECTORS = selectors_for("generate_token")
 
 
 _IDP_TABLE_RE = re.compile(r"Identity providers\s*\((\d+)\)")
@@ -226,6 +188,19 @@ def undecided_source_error(page_text: str, name: str = PROVIDER_NAME) -> str:
     return f"{cause}. Page: {page_excerpt(page_text)!r}"
 
 
+def undecided_source_exception(page_text: str, name: str = PROVIDER_NAME) -> RuntimeError:
+    """The exception for an undecided Identity source tab at timeout.
+
+    A tab with neither signal (no providers table, no Identity source field) is a console
+    change (ConsoleChangedError, exit code 3); a table still loading or without our
+    provider is not.
+    """
+    msg = undecided_source_error(page_text, name)
+    if identity_providers_count(page_text) is None and not providers_table_loading(page_text):
+        return ConsoleChangedError("identity source state", msg)
+    return RuntimeError(msg)
+
+
 def provider_scim_status(page_text: str) -> str | None:
     """The "Status" under the provider page's "Automatic provisioning" section, lower-cased."""
     text = page_text or ""
@@ -267,6 +242,19 @@ def decide_provider_scim_action(page_text: str) -> tuple[str, str]:
     if status == "enabled":
         return REGENERATE, f"automatic provisioning enabled, {count} token(s): generate a new one"
     return ERROR, f"unknown automatic provisioning status {status!r}"
+
+
+def provider_scim_failure(page_text: str) -> RuntimeError:
+    """The exception when the provider page gives no ENABLE/REGENERATE decision.
+
+    A page without the Status field or the Access tokens count is a console change
+    (ConsoleChangedError, exit code 3); a full token table or an unknown status is not.
+    """
+    action, reason = decide_provider_scim_action(page_text)
+    msg = f"Cannot enable automatic provisioning: {reason}"
+    if action == ERROR and (provider_scim_status(page_text) is None or scim_token_count(page_text) is None):
+        return ConsoleChangedError("identity provider page", msg)
+    return RuntimeError(msg)
 
 
 def wizard_validation_error(page_text: str) -> str | None:
