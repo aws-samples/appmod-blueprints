@@ -1183,8 +1183,13 @@ spec:
                   vpcConfig:
                     endpointPrivateAccess: true
                     endpointPublicAccess: true
+                    # Private subnets only (as the kro EksCluster and the node group below):
+                    # Auto Mode places nodes in the cluster subnets, and public ones bypass the NAT.
+                    # An existing cluster keeps its cached subnetIds: clear them on the Cluster MR to move it.
                     subnetIdSelector:
                       matchControllerRef: true
+                      matchLabels:
+                        access: private
                   computeConfig:
                     enabled: true
                     nodePools:
@@ -1396,6 +1401,9 @@ spec:
                   kind: Subnet
                   resourceSelector:
                     matchControllerRef: true
+                    # the subnets the cluster uses (its control-plane ENIs sit there)
+                    matchLabels:
+                      access: private
                 by:
                   apiVersion: eks.aws.upbound.io/v1beta2
                   kind: Cluster
