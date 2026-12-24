@@ -328,8 +328,8 @@ the table below lists what each batch adds.
    - **OAP batches**: when OAP's L2 or L7 reaches stage 2, the PR that moves it there also
      changes `secrets-manager:seed` (and the spoke writer) to write
      `enable_oap_ack_identities` or `enable_oap_ack_agentcore` the same way; that PR is in
-     appmod, since the seed is an appmod task, and is listed with the OAP batch in the
-     companion design, which refers to this section.
+     appmod, since the seed is an appmod task, and is referenced in the companion design,
+     section 8.2 and its per-batch table.
    Criteria to enter this stage:
    - the batch's render matrix and mutations (section 11) are merged and green;
    - the live plan (section 11.3) passed on a fresh `kind-kro-ack` install with the flag
@@ -583,8 +583,9 @@ is a second layer.
      `storage` trait (`applications/dotnet/deployment/dev/application.yaml`,
      `applications/rust/platform-meta/examples/service-example-1.yaml`), the `read-only`
      policy (same Rust example) and the `garbage-collect` policy
-     (`workshop/aiops-agent/chart/files/aiops-agent-app.yaml`), plus the workflow steps
-     KubeVela generates when an Application names no workflow. A built-in joins the set
+     (`workshop/aiops-agent/chart/files/aiops-agent-app.yaml`). The workflow steps
+     KubeVela generates when an Application names no workflow are not in the submitted
+     object and need no entry. A built-in joins the set
      in the PR that first uses it, with the check of requirement 7.
 
    Built-in definitions that render arbitrary objects or patch rendered objects
@@ -596,8 +597,11 @@ is a second layer.
    namespace).
 5. **What IAM objects in an application namespace may say.** An admission rule accepts,
    whoever creates them:
-   - an `IAMRoleSelector` whose `namespaceSelector` targets an application namespace only
-     when its `spec.arn` is the apps role of requirement 6;
+   - A selector targeting an application namespace is accepted only when its `spec.arn`
+     is the platform role for the API groups it lists: the apps role for `iam` (and `eks`,
+     as the section 8 traits use), and the role the platform configures for
+     `bedrockagentcorecontrol` (named by the OAP companion: the L1b AgentCore role,
+     bounded, from platform configuration, never the hub `iam` cluster-management role).
    - an `iam.services.k8s.aws` `Role` only when `spec.permissionsBoundary` is the platform
      boundary and its name and path are under the prefix reserved for application roles.
 
@@ -628,13 +632,16 @@ is a second layer.
      or an excluded built-in from requirement 4 added to the list, fails;
    - shipped-Application test: every `core.oam.dev` `Application` shipped in the repo
      (`applications/**`, the Backstage skeletons, the workshop charts) and in OAP is
-     accepted by the rule in the namespace it targets (server-side dry run); mutation:
-     dropping one used type from the list fails;
-   - IAM admission test: a selector for an application namespace that names any role other
-     than the apps role is rejected, an ACK `Role` without the platform boundary or outside
-     the reserved prefix is rejected, and compliant objects are accepted (server-side dry
-     run, both as a direct request and under the Argo CD identity); mutation: either rule
-     removed fails;
+     accepted by the rule in the namespace it targets (server-side dry run), including the
+     OAP AgentCore examples rendered on `ack` (for example
+     `platform/oam/examples/example-agent-with-browser.yaml`) together with the selectors
+     they emit; mutation: dropping one used type from the list fails;
+   - IAM admission test: a selector for an application namespace that names a role other
+     than the platform role for its API groups is rejected, an ACK `Role` without the
+     platform boundary or outside the reserved prefix is rejected, and compliant objects
+     are accepted, with one compliant selector case per API group (`iam`, `eks`,
+     `bedrockagentcorecontrol`) (server-side dry run, both as a direct request and under
+     the Argo CD identity); mutation: either rule removed fails;
    - live check (section 11.3, step 2): an IAM policy simulation of the apps role denies
      role creation without the boundary, role creation outside the prefix, and boundary
      removal; the workshop workloads still run with no AccessDenied.
