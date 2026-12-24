@@ -1,0 +1,11 @@
+# Allow extra time for node metrics to respond during cluster bring-up.
+livenessProbe:
+  initialDelaySeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 5
+readinessProbe:
+  timeoutSeconds: 5
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
