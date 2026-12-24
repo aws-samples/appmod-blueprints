@@ -114,12 +114,13 @@ INSTANCE_ID_PREFIX = "ssoins-"
 
 
 def bare_instance_id(instance_id):
-    """``instance_id`` without its ``ssoins-`` prefix, as the console URL and callers use it.
+    """``instance_id`` without its ARN path or ``ssoins-`` prefix, as the console URL uses it.
 
     ``workshop/Taskfile.yaml`` and ``hack/.bashrc.d/ssm-setup-ide-logs.sh`` pass the id
-    stripped of the prefix (``sed 's/^ssoins-//'``); the ARN ends with ``ssoins-<id>``.
+    stripped of the prefix (``sed 's/^ssoins-//'``); the ARN ends with ``ssoins-<id>``, and
+    the manual recovery may pass the whole ARN. All three forms give the same bare id.
     """
-    instance_id = (instance_id or "").strip()
+    instance_id = (instance_id or "").strip().rsplit("/", 1)[-1]
     if instance_id.startswith(INSTANCE_ID_PREFIX):
         return instance_id[len(INSTANCE_ID_PREFIX):]
     return instance_id
@@ -128,8 +129,9 @@ def bare_instance_id(instance_id):
 def find_instance(region, instance_id, sso=None):
     """The sso-admin instance whose ARN ends with ``instance_id``; raise when absent.
 
-    ``instance_id`` may carry the ``ssoins-`` prefix or not (the callers strip it): both
-    forms compare equal, and only the whole id matches, never a prefix of another one.
+    ``instance_id`` may be the bare id (what the callers pass), the ``ssoins-`` id or the
+    instance ARN: all forms compare equal, and only the whole id matches, never a prefix
+    of another one.
     Checked by API before the console is driven, so a wrong --instance-id stops the run
     before any page is opened (sso:ListInstances, already used by the federation check).
     """
@@ -137,7 +139,7 @@ def find_instance(region, instance_id, sso=None):
     instances = sso.list_instances().get("Instances", [])
     wanted = bare_instance_id(instance_id)
     for inst in instances:
-        if wanted and bare_instance_id((inst.get("InstanceArn") or "").rsplit("/", 1)[-1]) == wanted:
+        if wanted and bare_instance_id(inst.get("InstanceArn")) == wanted:
             return inst
     raise RuntimeError(
         f"IAM Identity Center instance {instance_id} not found in {region} "
@@ -148,8 +150,10 @@ def find_instance(region, instance_id, sso=None):
 # A token used seconds after Generate token can answer 401 while it propagates; AWS
 # documents 429 (ThrottlingException) and 5xx for ServiceProviderConfig. All of these,
 # and a timeout or connection error, are retried before the token is called bad.
+# 6 tries: 59 s of delays plus up to 15 s per try (the GET timeout), so up to about
+# 2.5 min at worst when every try times out.
 SCIM_CHECK_ATTEMPTS = 6
-SCIM_CHECK_DELAYS = (2, 4, 8, 15, 30)  # seconds between attempts, about 60 s in all
+SCIM_CHECK_DELAYS = (2, 4, 8, 15, 30)  # seconds between attempts
 _SCIM_RETRY_CODES = (401, 429)
 
 
@@ -192,34 +196,50 @@ def verify_scim_token(scim_endpoint, scim_token, timeout=15, attempts=SCIM_CHECK
     if last == "HTTP 401":
         raise RuntimeError(
             f"SCIM endpoint refused the token read from the console (HTTP 401 after "
-            f"{attempts} tries): the value read is not the access token"
+            f"{attempts} tries, up to about 2.5 min): the value read is not the access token"
         )
     raise RuntimeError(
         f"SCIM endpoint {scim_endpoint} did not answer ServiceProviderConfig after "
-        f"{attempts} tries (last: {last})"
+        f"{attempts} tries, up to about 2.5 min (last: {last})"
     )
 
 
-def verify_users_provisioned(region, instance_id, usernames, sso=None, ids=None):
+# The identity store may list a user a few seconds after its SCIM POST (eventual
+# consistency): users still missing are looked up again, 4 tries, 14 s of delays at most.
+USERS_CHECK_ATTEMPTS = 4
+USERS_CHECK_DELAYS = (2, 4, 8)  # seconds between attempts
+
+
+def verify_users_provisioned(region, instance_id, usernames, sso=None, ids=None,
+                             attempts=USERS_CHECK_ATTEMPTS, delays=USERS_CHECK_DELAYS,
+                             sleep=time.sleep):
     """Prove by API that every Keycloak user exported by SCIM is in the identity store.
 
     The SCIM export only logs a failed user; this check fails the run instead, listing
     the missing users (identitystore:ListUsers, already used by the federation check).
+    Users not listed yet are looked up again (``attempts`` tries) before the run fails.
     """
     inst = find_instance(region, instance_id, sso=sso)
     ids = ids or boto3.client("identitystore", region_name=region)
-    missing = []
-    for name in usernames:
-        users = ids.list_users(
-            IdentityStoreId=inst["IdentityStoreId"],
-            Filters=[{"AttributePath": "UserName", "AttributeValue": name}],
-        ).get("Users", [])
-        if not users:
-            missing.append(name)
+    missing = list(usernames)
+    for i in range(attempts):
+        if i:
+            sleep(delays[min(i - 1, len(delays) - 1)])
+        still = []
+        for name in missing:
+            users = ids.list_users(
+                IdentityStoreId=inst["IdentityStoreId"],
+                Filters=[{"AttributePath": "UserName", "AttributeValue": name}],
+            ).get("Users", [])
+            if not users:
+                still.append(name)
+        missing = still
+        if not missing:
+            break
     if missing:
         raise RuntimeError(
             f"SCIM export incomplete: {len(missing)} of {len(usernames)} Keycloak user(s) "
-            f"missing from the identity store: {missing}"
+            f"missing from the identity store after {attempts} tries: {missing}"
         )
     print(f"✓ {len(usernames)} Keycloak user(s) present in the identity store.", file=sys.stderr)
     return True

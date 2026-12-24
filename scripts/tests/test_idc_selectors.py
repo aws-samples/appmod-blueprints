@@ -30,6 +30,7 @@ NO_SEMANTIC = {
     "token_dialog",
     "scim_token_value",
     "overlay_dismiss",
+    "error_alert",  # error-type flashes only: role=alert also matches info/success flashes
 }
 
 

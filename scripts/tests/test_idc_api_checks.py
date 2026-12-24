@@ -94,12 +94,30 @@ def test_find_instance_accepts_the_bare_id_the_callers_pass():
     assert scim.find_instance("us-west-2", arn_id, sso=sso)["InstanceArn"].endswith(arn_id)
 
 
+def test_find_instance_accepts_the_instance_arn():
+    # Pre-review r5 Correctness 1: the manual recovery passes --instance-id <instance-arn>.
+    arn_id = "ssoins-0123abcdef456789"
+    sso = FakeSso(ids=("ssoins-1111111111111111", arn_id))
+    arn = f"arn:aws:sso:::instance/{arn_id}"
+    assert scim.find_instance("us-west-2", arn, sso=sso)["InstanceArn"] == arn
+    assert scim.find_instance("us-west-2", f" {arn} ", sso=sso)["InstanceArn"] == arn
+    for form in ("0123abcdef456789", arn_id, arn):
+        assert scim.bare_instance_id(form) == "0123abcdef456789"
+
+
 def test_find_instance_never_matches_another_instance():
     sso = FakeSso(ids=("ssoins-0123abcdef456789",))
     for other in ("0123abcdef45678", "123abcdef456789", "ssoins-0123abcdef45678",
                   "0123abcdef4567896", "", "ssoins-"):
-        with pytest.raises(RuntimeError, match="not found"):
-            scim.find_instance("us-west-2", other, sso=sso)
+        for form in (other, f"arn:aws:sso:::instance/{other}",
+                     f"arn:aws:sso:::instance/ssoins-{other.replace('ssoins-', '')}"):
+            if form.endswith("ssoins-0123abcdef456789"):
+                continue
+            with pytest.raises(RuntimeError, match="not found"):
+                scim.find_instance("us-west-2", form, sso=sso)
+    # an ARN ending with the right id but for another instance path is still only the id
+    with pytest.raises(RuntimeError, match="not found"):
+        scim.find_instance("us-west-2", "arn:aws:sso:::instance/ssoins-0123abcdef456789/x", sso=sso)
 
 
 def test_users_provisioned_accepts_the_bare_id():
@@ -119,14 +137,39 @@ def test_find_instance_fails_on_an_unknown_id():
 
 def test_users_provisioned_lists_every_missing_user():
     ids = FakeIds(["user1", "user2"])
+    slept = []
     with pytest.raises(RuntimeError) as ei:
         scim.verify_users_provisioned(
             "us-west-2", "ssoins-0000000000000000", ["user1", "user2", "user3", "grafana"],
-            sso=FakeSso(), ids=ids,
+            sso=FakeSso(), ids=ids, sleep=slept.append,
         )
     assert "2 of 4" in str(ei.value) and "['user3', 'grafana']" in str(ei.value)
-    assert [c[1] for c in ids.calls] == ["user1", "user2", "user3", "grafana"]
+    # the present users are read once; only the missing ones are looked up again
+    assert [c[1] for c in ids.calls] == ["user1", "user2"] + ["user3", "grafana"] * 4
     assert {c[0] for c in ids.calls} == {"d-0000000000"}
+    assert slept == [2, 4, 8]  # bounded: 4 tries, 14 s of delays
+
+
+class LateIds(FakeIds):
+    """A user listed only from the second ListUsers on (eventual consistency)."""
+
+    def __init__(self, late):
+        super().__init__([])
+        self.late = late
+
+    def list_users(self, IdentityStoreId, Filters):
+        out = super().list_users(IdentityStoreId, Filters)
+        self.present |= set(self.late)
+        return out
+
+
+def test_users_provisioned_waits_for_a_user_listed_late():
+    # Pre-review r5 Smaller 6: one ListUsers right after the SCIM POSTs could miss a user.
+    ids, slept = LateIds(["user1"]), []
+    assert scim.verify_users_provisioned(
+        "us-west-2", "0000000000000000", ["user1"], sso=FakeSso(), ids=ids, sleep=slept.append
+    )
+    assert [c[1] for c in ids.calls] == ["user1", "user1"] and slept == [2]
 
 
 def test_users_provisioned_passes_when_all_are_present():
@@ -215,6 +258,20 @@ def test_scim_token_check_gives_up_on_a_5xx_that_stays(monkeypatch):
 
 def test_scim_token_check_total_wait_is_about_a_minute():
     assert 45 <= sum(scim.SCIM_CHECK_DELAYS[: scim.SCIM_CHECK_ATTEMPTS - 1]) <= 90
+
+
+def test_scim_token_check_worst_case_wording_counts_the_timeouts():
+    # Pre-review r5 Smaller 3: 59 s of delays plus a 15 s timeout per try is ~2.5 min.
+    import inspect
+
+    timeout = inspect.signature(scim.verify_scim_token).parameters["timeout"].default
+    worst = scim.SCIM_CHECK_ATTEMPTS * timeout + sum(
+        scim.SCIM_CHECK_DELAYS[: scim.SCIM_CHECK_ATTEMPTS - 1]
+    )
+    assert 140 <= worst <= 160
+    src = open(scim.__file__).read()
+    assert "about 60 s" not in src and "up to about\n# 2.5 min" in src
+    assert src.count("up to about 2.5 min") == 2  # both give-up messages
 
 
 def _mode(p):
@@ -344,12 +401,17 @@ def test_scim_only_runs_the_api_checks(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "SCIM_DATA_FILE", str(data))
     calls = []
     monkeypatch.setattr(orchestrator, "export_and_verify", lambda *a: calls.append(a))
-    asyncio.run(
-        orchestrator.configure_identity_center(
-            "us-west-2", "kc", "ssoins-x", "pw", scim_only=True, verify_username="user1"
+    for given in ("0123abcdef456789", "ssoins-0123abcdef456789",
+                  "arn:aws:sso:::instance/ssoins-0123abcdef456789"):
+        asyncio.run(
+            orchestrator.configure_identity_center(
+                "us-west-2", "kc", given, "pw", scim_only=True, verify_username="user1"
+            )
         )
-    )
-    assert calls == [("us-west-2", "ssoins-x", "kc", "pw", {"endpoint": "e", "token": "t"}, "user1")]
+    # normalised once at the entry: the bare id, whatever form the operator gave
+    assert calls == [
+        ("us-west-2", "0123abcdef456789", "kc", "pw", {"endpoint": "e", "token": "t"}, "user1")
+    ] * 3
 
 
 def test_a_wrong_instance_stops_before_any_browser(monkeypatch):
@@ -360,9 +422,20 @@ def test_a_wrong_instance_stops_before_any_browser(monkeypatch):
 
     monkeypatch.setattr(orchestrator, "find_instance", missing)
     monkeypatch.setattr(orchestrator, "ensure_playwright_browsers", lambda: started.append(1))
-    with pytest.raises(RuntimeError, match="ssoins-x not found"):
-        asyncio.run(orchestrator.configure_identity_center("us-west-2", "kc", "ssoins-x", "pw"))
+    # the browser path gets the bare id too (the console settings URL is built from it)
+    with pytest.raises(RuntimeError, match="instance 0123abcdef456789 not found"):
+        asyncio.run(orchestrator.configure_identity_center(
+            "us-west-2", "kc", "arn:aws:sso:::instance/ssoins-0123abcdef456789", "pw"))
     assert started == []
+
+
+def test_settings_url_is_built_after_the_id_is_normalised():
+    fn = next(
+        n for n in ast.walk(ast.parse(open(orchestrator.__file__).read()))
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "configure_identity_center"
+    )
+    first = ast.unparse(fn.body[0])
+    assert first == "instance_id = bare_instance_id(instance_id)", first
 
 
 def test_the_browser_path_uses_the_api_checks():

@@ -235,7 +235,7 @@ def test_detection_runs_before_the_wizard_and_sets_the_guard():
     poll = _helper("read_identity_source")
     loop = poll.index("for _ in range(attempts):")
     assert loop < poll.index("source = identity_source_state(") < poll.index(
-        "if source is not None:\n            break"
+        "if source is not None and source not in keep_polling:\n            break"
     ) < poll.index("await page.wait_for_timeout(1000)")
     assert "attempts=10" in poll
     # The provider counts only through its link in the providers table.
@@ -246,7 +246,7 @@ def test_detection_runs_before_the_wizard_and_sets_the_guard():
     # open_identity_source opens the tab, then reads it.
     opened = _helper("open_identity_source")
     assert opened.index('selectors_for("identity_source_tab")') < opened.index(
-        "return await read_identity_source(page)"
+        "return await read_identity_source(page, keep_polling=keep_polling)"
     )
 
 

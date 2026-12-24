@@ -41,6 +41,7 @@ from .credentials import get_console_signin_url
 from .errors import ConsoleChangedError, as_console_change
 from .keycloak import create_keycloak_saml_client
 from .provisioning import (
+    DIRECTORY,
     ENABLE,
     EXTERNAL,
     MAX_SCIM_TOKENS,
@@ -65,6 +66,7 @@ from .provisioning import (
 )
 from .resilience import poll_until
 from .scim import (
+    bare_instance_id,
     export_to_aws_scim,
     find_instance,
     verify_federation_active,
@@ -74,11 +76,13 @@ from .scim import (
 from .selectors import OVERLAY_REMOVE_JS, selectors_for
 
 
-async def read_identity_source(page, attempts=10):
+async def read_identity_source(page, attempts=10, keep_polling=()):
     """Poll the open Identity source tab; return (source, tab_text).
 
     ``source`` is EXTERNAL, DIRECTORY or None (undecided at the end of the polling), as
     ``identity_source_state`` decides it. The providers table may render after the tab.
+    A state in ``keep_polling`` does not end the polling early: the last read is returned
+    when the budget runs out.
     """
     source, tab_text = None, ""
     for _ in range(attempts):
@@ -88,13 +92,13 @@ async def read_identity_source(page, attempts=10):
             is not None
         )
         source = identity_source_state(tab_text, provider_listed)
-        if source is not None:
+        if source is not None and source not in keep_polling:
             break
         await page.wait_for_timeout(1000)
     return source, tab_text
 
 
-async def open_identity_source(page, settings_url):
+async def open_identity_source(page, settings_url, keep_polling=()):
     """Open Settings > Identity source and read it; return (source, tab_text)."""
     await goto_with_retry(page, settings_url, wait_until="domcontentloaded")
     await wait_for_stable(page)
@@ -103,7 +107,7 @@ async def open_identity_source(page, settings_url):
         page, selectors_for("identity_source_tab"), description="Identity source tab"
     )
     await wait_for_stable(page)
-    return await read_identity_source(page)
+    return await read_identity_source(page, keep_polling=keep_polling)
 
 
 async def wizard_confirm_failure(page):
@@ -126,7 +130,9 @@ async def confirm_identity_source_switched(page, settings_url):
     error = await wizard_confirm_failure(page)
     if error:
         raise RuntimeError(f"Change identity source wizard failed: {error}")
-    source, tab_text = await open_identity_source(page, settings_url)
+    # Right after Confirm the tab may still show the directory for a moment: keep polling
+    # while it reads DIRECTORY, until the poll budget runs out.
+    source, tab_text = await open_identity_source(page, settings_url, keep_polling=(DIRECTORY,))
     if source != EXTERNAL:
         shown = {None: "neither the provider nor a known source"}.get(source, source)
         raise RuntimeError(
@@ -239,6 +245,9 @@ async def configure_identity_center(
     keycloak_client_only: bool = False,
     verify_username: str = "user1",
 ) -> dict:
+    # One form from here on: the bare id, whether the caller gave it, the ssoins- id or
+    # the instance ARN (the console URL and find_instance both take the bare id).
+    instance_id = bare_instance_id(instance_id)
 
     if scim_only:
         data = load_scim_data()

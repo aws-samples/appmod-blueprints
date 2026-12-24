@@ -191,9 +191,11 @@ STEPS: dict[str, dict[str, list[str]]] = {
     },
     # Step 8: the wizard's error flash after Confirm (read, never clicked). On failure the
     # "Confirm change" page shows "N of M failed to complete." in a Cloudscape error flash.
+    # Error-type flashes only: a success or info flash ("users will be unable to sign in
+    # until ...") is a plain role=alert too and must not fail a good run.
     "error_alert": {
-        "semantic": ["role=alert"],
-        "new": ['[data-testid*="flash"]', '[class*="flash-type-error"]'],
+        "semantic": [],
+        "new": ['[class*="flash-type-error"]'],
         "old": ['[class*="alert-type-error"]', '.awsui-flash-type-error'],
     },
     # Spinners that wait_for_stable waits to see gone (a semantic form would add nothing

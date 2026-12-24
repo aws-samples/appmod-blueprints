@@ -92,7 +92,8 @@ def _patch(monkeypatch, alerts, source, tab="Identity source"):
     async def texts(page, sels):
         return alerts
 
-    async def open_tab(page, url):
+    async def open_tab(page, url, keep_polling=()):
+        assert keep_polling == (DIRECTORY,)  # the confirmation keeps polling a directory
         return source, tab
 
     monkeypatch.setattr(orchestrator, "visible_texts", texts)
@@ -119,6 +120,70 @@ def test_the_tab_showing_the_provider_confirms(monkeypatch):
     _patch(monkeypatch, [], EXTERNAL)
     got = asyncio.run(orchestrator.confirm_identity_source_switched(_Page("Settings"), "u"))
     assert "keycloak" in got
+
+
+class _PollPage:
+    async def evaluate(self, js):
+        return "Identity source"
+
+    async def wait_for_timeout(self, ms):
+        pass
+
+
+def _poll(monkeypatch, states):
+    seq = iter(states)
+    reads = []
+
+    def state(text, listed):
+        reads.append(1)
+        return next(seq)
+
+    async def no_link(page, sels, timeout=0):
+        return None
+
+    monkeypatch.setattr(orchestrator, "identity_source_state", state)
+    monkeypatch.setattr(orchestrator, "find_first_visible", no_link)
+    return reads
+
+
+def test_confirmation_keeps_polling_while_the_tab_still_shows_the_directory(monkeypatch):
+    # Pre-review r5 Smaller 4: right after Confirm, the tab may show the directory a moment.
+    reads = _poll(monkeypatch, [DIRECTORY, DIRECTORY, EXTERNAL])
+    source, _ = asyncio.run(orchestrator.read_identity_source(_PollPage(), keep_polling=(DIRECTORY,)))
+    assert source == EXTERNAL and len(reads) == 3
+
+
+def test_confirmation_gives_up_on_a_directory_at_the_end_of_the_budget(monkeypatch):
+    reads = _poll(monkeypatch, [DIRECTORY] * 10)
+    source, _ = asyncio.run(orchestrator.read_identity_source(_PollPage(), keep_polling=(DIRECTORY,)))
+    assert source == DIRECTORY and len(reads) == 10
+
+
+def test_step_2_still_stops_at_the_first_decided_state(monkeypatch):
+    reads = _poll(monkeypatch, [DIRECTORY, EXTERNAL])
+    source, _ = asyncio.run(orchestrator.read_identity_source(_PollPage()))
+    assert source == DIRECTORY and len(reads) == 1
+
+
+INFO_FLASH_HTML = """<html><body><main><h1>Settings</h1>
+<div role="alert" data-testid="flash" class="awsui-flash-type-info">Users will be unable to
+sign in until the identity provider is configured.</div>
+<div role="alert" data-testid="flash" class="awsui_flash-type-success_1q84n">Identity source
+successfully changed</div>
+<div>Identity source</div><div>External identity provider</div></main></body></html>"""
+
+
+def test_error_alert_selectors_only_take_error_flashes():
+    from idc.selectors import selectors_for
+
+    sels = selectors_for("error_alert")
+    assert "role=alert" not in sels and '[data-testid*="flash"]' not in sels
+    assert all("error" in s for s in sels), sels
+
+
+def test_an_info_flash_saying_unable_to_is_not_a_failure_in_chromium():
+    # Pre-review r5 Smaller 5: an info/success role=alert with "unable to" failed a good run.
+    assert _run_on(INFO_FLASH_HTML, orchestrator.wizard_confirm_failure) is None
 
 
 def _run_on(html, coro_fn):
