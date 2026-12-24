@@ -25,6 +25,7 @@ from .browser import (
     ensure_playwright_browsers,
     find_first_visible,
     goto_with_retry,
+    is_saml_metadata,
     save_failure_evidence,
     screenshot,
     visible_texts,
@@ -153,7 +154,10 @@ async def download_retry_metadata(page, path, timeout=10000, download_timeout=10
     gives it. Runs before any SCIM token exists: no screenshot policy is involved.
     """
     source = "Identity source tab"
-    if not await download_metadata(page, path, timeout, download_timeout):
+    # Only this lookup leaves out the providers table: on the tab, a provider's name link
+    # ("Partner-Downloads") can match a metadata selector. The provider page has no such
+    # table, so its lookup below takes every match, as the wizard's does.
+    if not await download_metadata(page, path, timeout, download_timeout, skip_in_table=True):
         provider_link = await find_first_visible(
             page, provider_link_selectors(PROVIDER_NAME), timeout=timeout
         )
@@ -371,7 +375,9 @@ async def configure_identity_center(
                 # fresh host (new CodeBuild build) no longer has it: download it now, and
                 # fail now, before a SCIM token is generated (IDC allows at most 2), when
                 # no page offers it.
-                if not os.path.exists(AWS_METADATA_FILE):
+                # A file left by an earlier version that is not SAML metadata is
+                # downloaded again, not kept until step 11 fails on it.
+                if not is_saml_metadata(AWS_METADATA_FILE):
                     await download_retry_metadata(page, AWS_METADATA_FILE)
                 # A run that failed after its token was checked: finish with that token
                 # (steps 11-13), do not generate another one.
@@ -426,7 +432,7 @@ async def configure_identity_center(
                 print("Downloading AWS SAML metadata...", file=sys.stderr)
                 if not await download_metadata(page, AWS_METADATA_FILE, timeout=10000):
                     raise ConsoleChangedError(
-                        step, "no metadata download control on the wizard page downloaded a file"
+                        step, "no metadata download control on the wizard page downloaded the SAML metadata"
                     )
                 print(f"Saved AWS metadata to {AWS_METADATA_FILE}", file=sys.stderr)
                 await screenshot(page, "/tmp/step5.png", debug)

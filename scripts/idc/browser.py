@@ -237,32 +237,46 @@ async def visible_candidates(page, selectors, timeout=5000, skip_in_table=False)
     return out
 
 
-async def download_metadata(page, path, timeout=10000, download_timeout=10000):
+def is_saml_metadata(path):
+    """True when ``path`` is a file holding SAML metadata (an ``EntityDescriptor``)."""
+    try:
+        with open(path, "rb") as f:
+            return SAML_METADATA_MARKER in f.read()
+    except OSError:
+        return False
+
+
+async def download_metadata(page, path, timeout=10000, download_timeout=10000,
+                            skip_in_table=False):
     """Click each visible metadata-download control until one downloads the SAML metadata.
 
-    Only page-level controls count: a match inside a table, grid or row (an identity
-    provider named "Partner-Downloads" or "Download" in the providers table) is never
-    clicked. A control that starts no download within ``download_timeout`` (a help link)
-    is skipped, and when it navigated away the page is brought back. A downloaded file
-    that is not SAML metadata (no ``EntityDescriptor``) is deleted and the next control
-    is tried. Returns True once ``path`` holds the metadata, False when no control gave it.
+    With ``skip_in_table`` (the Identity source tab of a retry), a match inside a table,
+    grid or row is never clicked: on that tab it is an identity provider's name link in
+    the providers table ("Partner-Downloads", "Download"). The wizard and the provider
+    page have no providers table, so there every match counts. A control that starts no
+    download within ``download_timeout`` (a help link) is skipped, and when it navigated
+    away the page is brought back. A downloaded file that is not SAML metadata (no
+    ``EntityDescriptor``) is discarded and the next control is tried; it never replaces
+    a file already at ``path``. Returns True once ``path`` holds the metadata from this
+    call, False when no control gave it.
 
     The controls are looked up again before each click: a navigation (and the go_back)
     replaces the document, so a handle taken before it is detached and its click raises.
-    The i-th control of the fresh lookup is the next one, and the first lookup bounds the
-    number of clicks.
+    The i-th control of the fresh lookup is the next one. The first lookup only bounds
+    the number of clicks.
     """
     selectors = selectors_for("metadata_download")
-    count = len(await visible_candidates(page, selectors, timeout, skip_in_table=True))
+    part = path + ".part"
+    count = len(await visible_candidates(page, selectors, timeout, skip_in_table))
     for i in range(count):
-        candidates = await visible_candidates(page, selectors, timeout, skip_in_table=True)
+        candidates = await visible_candidates(page, selectors, timeout, skip_in_table)
         if i >= len(candidates):
             break
         url = page.url
         try:
             async with page.expect_download(timeout=download_timeout) as dl:
                 await candidates[i].click()
-            await (await dl.value).save_as(path)
+            await (await dl.value).save_as(part)
         except PlaywrightTimeoutError:
             print("A metadata download control started no download: trying the next one.",
                   file=sys.stderr)
@@ -270,12 +284,12 @@ async def download_metadata(page, path, timeout=10000, download_timeout=10000):
                 await page.go_back()
                 await wait_for_stable(page, timeout=download_timeout)
             continue
-        with open(path, "rb") as f:
-            if SAML_METADATA_MARKER in f.read():
-                return True
-        os.remove(path)
+        if is_saml_metadata(part):
+            os.replace(part, path)
+            return True
+        os.remove(part)
         print("A metadata download control downloaded a file that is not SAML metadata: "
-              "deleted it, trying the next one.", file=sys.stderr)
+              "discarded it, trying the next one.", file=sys.stderr)
     return False
 
 

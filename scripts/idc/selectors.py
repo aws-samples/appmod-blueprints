@@ -83,8 +83,9 @@ STEPS: dict[str, dict[str, list[str]]] = {
     # Step 5 (wizard) and a retry: the AWS SAML metadata download. Controls that say
     # "Download metadata" first. A control labelled exactly "Download" comes last, as a
     # fallback for a relabelled control: it may be another download on the same page, so
-    # it is tried only after every metadata control. download_metadata never clicks a
-    # match inside a table or row (a provider named "Partner-Downloads" or "Download"),
+    # it is tried only after every metadata control. On a retry's Identity source tab,
+    # download_metadata never clicks a match inside a table or row (a provider named
+    # "Partner-Downloads" or "Download"); on the wizard and the provider page it does. It
     # skips a control that starts no download, and keeps a file only if it is SAML
     # metadata (EntityDescriptor).
     "metadata_download": {
@@ -266,9 +267,9 @@ OVERLAY_REMOVE_JS = (
 )
 
 
-# download_metadata leaves out a match inside a table, grid or row: that is a row's
-# content (an identity provider's name link in the Identity providers table), never a
-# page-level download control.
+# On a retry's Identity source tab, download_metadata leaves out a match inside a
+# table, grid or row: there that is a row's content (an identity provider's name link
+# in the Identity providers table), never a page-level download control.
 IN_TABLE_CSS = (
     'table, [role="table"], [role="grid"], [role="treegrid"], [role="row"], [role="rowgroup"]'
 )

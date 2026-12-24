@@ -203,6 +203,22 @@ def test_a_resumed_run_on_a_fresh_host_gets_the_metadata_before_the_client(monke
     assert fetched == [str(tmp_path / "aws-id.xml")] and ("client",) in calls
 
 
+def test_a_metadata_file_that_is_not_saml_metadata_is_downloaded_again(monkeypatch, tmp_path):
+    # Pre-review r8 Smaller 3: a wrong file left by an earlier version at the metadata
+    # path is not kept until step 11 fails on it: the retry downloads the metadata again.
+    fetched = []
+
+    async def download(page, path, *a, **kw):
+        fetched.append(path)
+        open(path, "w").write("<EntityDescriptor/>")
+
+    monkeypatch.setattr(orchestrator, "download_retry_metadata", download)
+    (tmp_path / "aws-id.xml").write_text("<html>Partner-Downloads</html>")
+    result, calls = _run(monkeypatch, tmp_path, {**DATA, "verified": True}, metadata_saved=False)
+    assert result == DATA
+    assert fetched == [str(tmp_path / "aws-id.xml")] and ("client",) in calls
+
+
 
 @pytest.mark.parametrize(
     "saved",
