@@ -140,27 +140,21 @@ kubectl get cicdpipeline java-cicd-pipeline -n team-java -o yaml
 - `serviceAccountName`: Name of the created service account
 - `state`: Overall state (ACTIVE/ERROR)
 
-## Testing Scripts
+## Validating changes
 
-This directory includes testing scripts to validate the RGD:
+From the repository root, run the pipeline regression tests with Python, pytest,
+PyYAML, Git and jq installed.
 
-### Dry-Run Test
 ```bash
-./test-kro-cicd-instance-dryrun.sh
+python3 -m pytest -q workshop/scripts/tests/test_cicd_*.py
 ```
-Validates YAML files and shows what resources would be created without requiring cluster access.
 
-### Full Deployment Test
-```bash
-./test-kro-cicd-instance.sh
-```
-Deploys a test instance and validates all created resources.
+With kubectl pointed at a hub where kro is installed, you can also check whether
+the Kubernetes API accepts the RGD with a server-side dry run.
 
-### Cleanup
 ```bash
-./cleanup-kro-test.sh
+kubectl apply --dry-run=server -f gitops/addons/charts/kro/resource-groups/manifests/cicd-pipeline/cicd-pipeline.yaml
 ```
-Removes test resources and cleans up the cluster.
 
 ## Monitoring Resources
 
@@ -273,27 +267,6 @@ Check the instance after the sync.
 ```bash
 kubectl get cicdpipeline -n team-java
 ```
-
-## Development
-
-### Validating Changes
-
-Before applying changes to the RGD:
-
-```bash
-# Validate RGD syntax
-kubectl apply --dry-run=client -f cicd-pipeline.yaml
-
-# Run dry-run test
-./test-kro-cicd-instance-dryrun.sh
-```
-
-### Testing New Features
-
-1. Make changes to `cicd-pipeline.yaml`
-2. Apply the updated RGD: `kubectl apply -f cicd-pipeline.yaml`
-3. Test with a new instance: `./test-kro-cicd-instance.sh`
-4. Clean up: `./cleanup-kro-test.sh`
 
 ## Architecture
 
