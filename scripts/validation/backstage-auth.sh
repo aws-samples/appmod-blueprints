@@ -114,17 +114,19 @@ backstage_scaffolder() (
 
   echo "Task ID: ${TASK_ID}" >&2
 
-  for i in $(seq 1 30); do
+  # Check immediately and every ten seconds. The Java pipeline can take 8–9 minutes.
+  for i in $(seq 0 60); do
+    if [ "$i" -gt 0 ]; then sleep 10; fi
     local STATUS
     STATUS=$(curl -sLk "${BACKSTAGE_URL}/api/scaffolder/v2/tasks/${TASK_ID}" \
       -H "Authorization: Bearer ${TOKEN}" | jq -r '.status')
-    echo "  [$i] status: ${STATUS}" >&2
+    echo "  [$((i + 1))] status: ${STATUS}" >&2
     case "${STATUS}" in
       completed) echo "${TASK_ID}"; return 0 ;;
       failed|cancelled) echo "${TASK_ID}"; return 1 ;;
     esac
-    sleep 10
   done
+  echo "backstage_scaffolder: timed out waiting for task ${TASK_ID} after 10 minutes of polling" >&2
   echo "${TASK_ID}"; return 1
 )
 
