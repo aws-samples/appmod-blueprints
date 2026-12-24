@@ -121,28 +121,10 @@ kubectl get ingress -n {namespace}
 
 ## CICDPipeline Schema
 
-```yaml
-apiVersion: kro.run/v1alpha1
-kind: CICDPipeline
-metadata:
-  name: my-pipeline
-  namespace: default
-spec:
-  name: my-pipeline                    # Pipeline name
-  namespace: my-pipeline-ns            # Target namespace
-  aws:
-    region: us-west-2                  # AWS region
-    clusterName: my-cluster            # EKS cluster name
-  application:
-    name: my-app                       # Application name
-    dockerfilePath: "."                # Path to Dockerfile (default: ".")
-    deploymentPath: "./deployment"     # Path to deployment manifests (default: "./deployment")
-  ecr:
-    repositoryPrefix: "my-org"         # ECR repository prefix (default: "peeks")
-  gitlab:
-    hostname: "gitlab.example.com"     # GitLab hostname
-    username: "my-user"                # GitLab username
-```
+The RGD declares the required inputs and defaults in `spec.schema.spec`. The
+Backstage template fills in the hub hostname, AWS account, cluster names and
+application paths when it scaffolds the pipeline. See the [RGD](cicd-pipeline.yaml)
+and the [instance manifest template](../../../../../../../platform/backstage/templates/cicd-pipeline/skeleton/manifests/kro-cicd-pipeline.yaml).
 
 ## Status Information
 
@@ -157,7 +139,6 @@ kubectl get cicdpipeline java-cicd-pipeline -n team-java -o yaml
 - `ecrCacheRepositoryURI`: URI of the cache ECR repository
 - `iamRoleARN`: ARN of the created IAM role
 - `serviceAccountName`: Name of the created service account
-- `namespace`: Target namespace
 - `state`: Overall state (ACTIVE/ERROR)
 
 ## Testing Scripts
