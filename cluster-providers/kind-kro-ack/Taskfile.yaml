@@ -227,7 +227,16 @@ vars:
   ACK_NAMESPACE: "ack-system"
   KRO_NAMESPACE: "kro-system"
   ACK_IAM_VERSION: "1.6.4"
-  ACK_EKS_VERSION: "1.13.0"
+  # 1.16.3, not 1.13.0: v1.16.0 added PodIdentityAssociation adoption, so for a CR with no
+  # associationID that asks for adoption, sdkFind looks the association up by
+  # clusterName + namespace + serviceAccount instead of returning NotFound and creating a
+  # second one. 1.13.0 through 1.15.1 do the latter while the chart enables
+  # ResourceAdoption by default, so a retried install (the previous kind cluster died after
+  # creating the hub's associations) left every PodIdentityAssociation CR stuck on
+  # ResourceInUseException "Association already exists" and hub:wait-for-eks timed out.
+  # With adoption the RGD's adopt-or-create adopts the leftover in place, with no delete.
+  # 1.16.3 is the last patch of that minor: the smallest step that fixes the cause.
+  ACK_EKS_VERSION: "1.16.3"
   ACK_EC2_VERSION: "1.12.0"
   ACK_SECRETSMANAGER_VERSION: "1.3.1"
   KRO_VERSION: "0.9.4"
