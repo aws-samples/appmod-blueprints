@@ -152,6 +152,8 @@ The platform URLs and credentials are exported as environment variables in `~/.b
 
 The `gitops/` directory contains a complete GitOps-based addon management system using ArgoCD ApplicationSets, Helm charts, and Crossplane. See [gitops/README.md](gitops/README.md) for architecture, quick start, and operations guide.
 
+For a visual walkthrough of the install chain, hub and spokes, and how addons reach each cluster, download and open [docs/architecture/index.html](docs/architecture/index.html) in a browser (source and regeneration steps in [docs/architecture/README.md](docs/architecture/README.md)).
+
 ## Regenerating config.local.yaml
 
 When deployed via CloudFormation, `config.local.yaml` is generated automatically

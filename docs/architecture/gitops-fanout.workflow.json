@@ -1,0 +1,126 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Registry and overlays to running addons",
+    "output": "gitops-fanout.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "nodes": [
+    {
+      "id": "registry",
+      "label": "Addon registry",
+      "type": "backend",
+      "width": 131,
+      "lane": "declare",
+      "col": 0
+    },
+    {
+      "id": "overlay",
+      "label": "Environment overlay",
+      "type": "backend",
+      "width": 164,
+      "lane": "declare",
+      "col": 1
+    },
+    {
+      "id": "fleet",
+      "label": "fleet-secret chart",
+      "type": "backend",
+      "width": 157,
+      "lane": "resolve",
+      "col": 1
+    },
+    {
+      "id": "labels",
+      "label": "Cluster secret labels",
+      "type": "security",
+      "width": 177,
+      "lane": "resolve",
+      "col": 2
+    },
+    {
+      "id": "appset",
+      "label": "ApplicationSets",
+      "type": "backend",
+      "width": 137,
+      "lane": "resolve",
+      "col": 3
+    },
+    {
+      "id": "hubapps",
+      "label": "Hub addons",
+      "type": "backend",
+      "width": 104,
+      "lane": "run",
+      "col": 3
+    },
+    {
+      "id": "spokeapps",
+      "label": "Spoke addons",
+      "type": "backend",
+      "width": 118,
+      "lane": "run",
+      "col": 4
+    }
+  ],
+  "lanes": [
+    {
+      "id": "declare",
+      "label": "Declare in Git"
+    },
+    {
+      "id": "resolve",
+      "label": "Resolve on the hub"
+    },
+    {
+      "id": "run",
+      "label": "Run on clusters"
+    }
+  ],
+  "edges": [
+    {
+      "id": "registry-to-appset-1",
+      "from": "registry",
+      "to": "appset",
+      "label": "catalog",
+      "variant": "default"
+    },
+    {
+      "id": "overlay-to-fleet-1",
+      "from": "overlay",
+      "to": "fleet",
+      "label": "enabled-addons",
+      "variant": "default"
+    },
+    {
+      "id": "fleet-to-labels-1",
+      "from": "fleet",
+      "to": "labels",
+      "label": "enable_* labels",
+      "variant": "emphasis"
+    },
+    {
+      "id": "labels-to-appset-1",
+      "from": "labels",
+      "to": "appset",
+      "label": "match",
+      "variant": "default"
+    },
+    {
+      "id": "appset-to-hubapps-1",
+      "from": "appset",
+      "to": "hubapps",
+      "label": "control-plane",
+      "variant": "default"
+    },
+    {
+      "id": "appset-to-spokeapps-1",
+      "from": "appset",
+      "to": "spokeapps",
+      "label": "dev, prod",
+      "variant": "default"
+    }
+  ]
+}
