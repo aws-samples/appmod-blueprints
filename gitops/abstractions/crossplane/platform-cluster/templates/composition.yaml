@@ -319,7 +319,7 @@ spec:
           - name: natgw-uses-eip
             base:
               apiVersion: protection.crossplane.io/v1beta1
-              kind: Usage
+              kind: ClusterUsage
               spec:
                 replayDeletion: true
                 of:
@@ -337,7 +337,7 @@ spec:
           - name: route-uses-igw
             base:
               apiVersion: protection.crossplane.io/v1beta1
-              kind: Usage
+              kind: ClusterUsage
               spec:
                 replayDeletion: true
                 of:
@@ -355,7 +355,7 @@ spec:
           - name: route-uses-natgw
             base:
               apiVersion: protection.crossplane.io/v1beta1
-              kind: Usage
+              kind: ClusterUsage
               spec:
                 replayDeletion: true
                 of:
@@ -373,7 +373,7 @@ spec:
           - name: rta-uses-rt
             base:
               apiVersion: protection.crossplane.io/v1beta1
-              kind: Usage
+              kind: ClusterUsage
               spec:
                 replayDeletion: true
                 of:
@@ -1393,7 +1393,7 @@ spec:
           - name: cluster-uses-subnets
             base:
               apiVersion: protection.crossplane.io/v1beta1
-              kind: Usage
+              kind: ClusterUsage
               spec:
                 replayDeletion: true
                 of:
@@ -1414,7 +1414,7 @@ spec:
           - name: cluster-uses-vpc
             base:
               apiVersion: protection.crossplane.io/v1beta1
-              kind: Usage
+              kind: ClusterUsage
               spec:
                 replayDeletion: true
                 of:
