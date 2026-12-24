@@ -288,33 +288,48 @@ the table below lists what each batch adds.
    is set. `false` is the same as unset.
 2. **Default on for new `kind-kro-ack` installs**. The `kind-kro-ack` install writes the
    flag `"true"` only when it creates the cluster, so existing installs keep their state
-   (no in-place switch, #1348); the expression does not change. `"false"` becomes an
-   explicit opt-out. A file shipped in the repo (a shared or workshop overlay) is not used
+   (no in-place switch, #1348); the expression does not change. An explicit opt-out
+   becomes possible: `"false"` on the hub, the key removed on a kro spoke (bullets below). A file shipped in the repo (a shared or workshop overlay) is not used
    for this, because existing installs read it on their next sync. Where the install
    writes it:
-   - **Hub**: in the `addons` field of `<hub>/config`, next to `provider`
-     (`cluster-providers/kind-kro-ack/Taskfile.yaml:1762`, in `secrets-manager:seed`), so
-     an install without a workshop fleet-config gets it too. The seed writes the flag only
+   - **Keys**: the overlay key is the batch key (`oam_ack` for L5), which the fleet-secret
+     chart turns into the label `enable_oam_ack`; `addons` keys become labels as they are,
+     so in `addons` the key is the label itself, `enable_oam_ack`. The same holds for every
+     batch (`<key>` in an overlay, `enable_<key>` in `addons`).
+   - **Hub**: in the `addons` field of `<hub>/config`, as `enable_oam_ack`, next to
+     `provider` (`cluster-providers/kind-kro-ack/Taskfile.yaml:1762`, in
+     `secrets-manager:seed`), so an install without a workshop fleet-config gets it too. The seed writes the flag only
      on the first seed, when the task's existing `SEEDED_BEFORE` check is false. On a
      re-seed it keeps every key already in `addons` (a flag absent stays absent, a
      `"false"` stays `"false"`) and adds only keys that are missing, other than the
      batch flags.
    - **kro spokes**: in the spoke's `overlays/clusters/<spoke>/addon-overrides.yaml` of
-     the install's own fleet-config, written when the install adds the spoke and never
-     rewritten. The default-path spoke secret carries a fixed `addons` set written by the
-     RGD (`rg-eks.yaml:771`), so the spoke flag cannot go there.
+     the install's own fleet-config, as the overlay key `oam_ack: true`, written when the
+     install adds the spoke and never rewritten. The default-path spoke secret carries a
+     fixed `addons` set written by the RGD (`rg-eks.yaml:771`), so the spoke flag cannot go
+     there. On a spoke the opt-out is removing that key, which leaves the label absent: an
+     overlay `false` writes no label, and `"false"` cannot be written in the spoke
+     `addons`. Stage 3 counts an absent flag as still on Crossplane.
    - **Precedence**: both sources become labels of the cluster secret. The fleet-secret
      ExternalSecret writes the `addons` keys first, then one `enable_<key>: 'true'` label
      for each overlay key set to `true`; an overlay key set to `false` writes nothing
      (`platform-charts/fleet-secret/templates/external-secret.yaml:87-96`). So an overlay
-     `true` wins over `addons`, and an opt-out can only be the `addons` value `"false"`
+     `true` wins over `addons`, and a hub opt-out can only be the `addons` value `"false"`
      with no overlay `true` (the override order is inferred from the template order; to
      verify on the External Secrets version in use). The install writes one source per
      cluster, never both.
-   - **Test**: replay `secrets-manager:seed` on an existing `<hub>/config` with the flag
-     absent and with `"false"`; the stored `addons` value is unchanged and every other
-     `addons` key is kept. On an empty secret (first seed) the flag is `"true"`. Mutation:
-     writing the flag on every seed fails.
+   - **Test**: replay `secrets-manager:seed` on an existing, already-seeded `<hub>/config`
+     with the flag absent and with `"false"`; the stored `addons` value is unchanged and
+     every other `addons` key is kept. The first-seed fixture is the bootstrap secret the
+     hub's EKS cluster RGD writes before any seed (its keys, no `ingress_domain_name`,
+     which is what `SEEDED_BEFORE` tests, `cluster-providers/kind-kro-ack/Taskfile.yaml:1660-1665`),
+     not an empty secret; on it the flag is written `"true"`. Mutations: writing the flag
+     on every seed fails, and keying the first seed on "the secret exists" fails.
+   - **OAP batches**: when OAP's L2 or L7 reaches stage 2, the PR that moves it there also
+     changes `secrets-manager:seed` (and the spoke writer) to write
+     `enable_oap_ack_identities` or `enable_oap_ack_agentcore` the same way; that PR is in
+     appmod, since the seed is an appmod task, and is listed with the OAP batch in the
+     companion design, which refers to this section.
    Criteria to enter this stage:
    - the batch's render matrix and mutations (section 11) are merged and green;
    - the live plan (section 11.3) passed on a fresh `kind-kro-ack` install with the flag
@@ -349,7 +364,7 @@ the table below lists what each batch adds.
 | L9 (workshop overlay) | L2, L3, L5 and L6 at stage 2 (and L7 for OAP installs); `crossplane-system` empty on a kro-ack spoke (step 8) | the flags it needs are removed |
 | Keycloak `identityBackend` | already at stage 3 on `main` | none |
 
-OAP's L2 and L7 follow the same stages (companion design).
+OAP's L2 and L7 follow the same stages (companion design); the seed change for their flags is the "OAP batches" item of stage 2.
 
 ## 5. Provider prerequisites
 
@@ -557,12 +572,28 @@ is a second layer.
 4. **Which definitions an Application may use.** An admission rule
    (`ValidatingAdmissionPolicy`) on `core.oam.dev` `Application` objects in application
    namespaces accepts an Application only when every component, trait, policy and
-   workflow step type it names is on the allowed list: the platform definitions shipped
-   by the `kubevela` chart and by the companion OAP charts. The rule applies whoever
-   submits the Application. Built-in definitions that render arbitrary objects or patch
-   rendered objects (`k8s-objects`, `ref-objects`, `json-patch`, `json-merge-patch`, from
-   the `vela-core` chart that `gitops/addons/charts/kubevela/Chart.yaml` depends on) are not
-   on the list.
+   workflow step type it names is on the allowed list. The rule applies whoever submits
+   the Application. The allowed list is:
+   - the platform definitions shipped by the `kubevela` chart
+     (`gitops/addons/charts/kubevela/templates/components`,
+     `gitops/addons/charts/kubevela/templates/traits`) and by the companion OAP charts;
+   - a named set of built-in definitions of the `vela-core` chart (the dependency in
+     `gitops/addons/charts/kubevela/Chart.yaml`) that render only namespaced objects and
+     no IAM object. It holds at least the built-ins the repo's own Applications use: the
+     `storage` trait (`applications/dotnet/deployment/dev/application.yaml`,
+     `applications/rust/platform-meta/examples/service-example-1.yaml`), the `read-only`
+     policy (same Rust example) and the `garbage-collect` policy
+     (`workshop/aiops-agent/chart/files/aiops-agent-app.yaml`), plus the workflow steps
+     KubeVela generates when an Application names no workflow. A built-in joins the set
+     in the PR that first uses it, with the check of requirement 7.
+
+   Built-in definitions that render arbitrary objects or patch rendered objects
+   (`k8s-objects`, `ref-objects`, `json-patch`, `json-merge-patch`) are not on the list.
+   An Application shipped by the platform that needs one of them is deployed in a
+   platform namespace, outside the scope of this rule, as the workshop AIOps agent
+   Application is (`workshop/aiops-agent/chart/files/aiops-agent-app.yaml`, namespace
+   `aiops-agent`; to verify that this namespace is not labelled as an application
+   namespace).
 5. **What IAM objects in an application namespace may say.** An admission rule accepts,
    whoever creates them:
    - an `IAMRoleSelector` whose `namespaceSelector` targets an application namespace only
@@ -594,7 +625,11 @@ is a second layer.
    - Application admission test: an `Application` that names a type outside the allowed
      list is rejected (server-side dry run), both as a direct request and under the
      Argo CD identity, and one with allowed types is accepted; mutation: the rule removed,
-     or a built-in from requirement 4 added to the list, fails;
+     or an excluded built-in from requirement 4 added to the list, fails;
+   - shipped-Application test: every `core.oam.dev` `Application` shipped in the repo
+     (`applications/**`, the Backstage skeletons, the workshop charts) and in OAP is
+     accepted by the rule in the namespace it targets (server-side dry run); mutation:
+     dropping one used type from the list fails;
    - IAM admission test: a selector for an application namespace that names any role other
      than the apps role is rejected, an ACK `Role` without the platform boundary or outside
      the reserved prefix is rejected, and compliant objects are accepted (server-side dry
