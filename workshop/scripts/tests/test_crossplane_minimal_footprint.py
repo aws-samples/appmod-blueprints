@@ -21,6 +21,7 @@ minimalFootprint true or unset.
 Run:  python -m pytest workshop/scripts/tests/test_crossplane_minimal_footprint.py -q
 """
 import copy
+import fnmatch
 import glob
 import os
 import re
@@ -432,8 +433,9 @@ def files_under(path):
 def hub_consumers():
     """consumer -> provider keys, for what a hub serves: every Backstage template the default
     catalog offers (its manifests and the KubeVela types they use are synced to the hub), and
-    every kro RGD (each subtree of resource-groups/manifests is shipped to the hub by one of the
-    kro-*-hub apps)."""
+    every kro RGD under resource-groups/manifests. kro-manifests-hub and kro-clusters-rgds-hub ship
+    most of them; ray-service and amp-incident only reach the hub when their gates are on, and are
+    checked as if they were."""
     defs = kubevela_definitions()
     catalog = load(os.path.join(BACKSTAGE_TEMPLATES, "catalog-info.yaml"))
     out = {}
@@ -473,6 +475,39 @@ def test_hub_backstage_templates_and_rgds_find_their_providers(tmp_path, minimal
     for name, keys in consumers.items():
         for key in keys & listed:
             assert PROVIDER_PKG[key] in provs, f"minimal={minimal}: {name} needs {PROVIDER_PKG[key]} on the hub"
+
+
+def spoke_rgds():
+    """RGD file -> provider keys, for every RGD the kro-manifests app ships to spokes (the
+    resource-groups/manifests tree minus its `exclude` globs; dev, prod and every spoke built by
+    the EksclusterWithVpc RGD set enable_kro_manifests)."""
+    entry = load(REGISTRY)["kro-manifests"]
+    excl = entry["directory"]["exclude"].strip("{}").split(",")
+    out = {}
+    for f in files_under(KRO_RGDS):
+        rel = os.path.relpath(f, KRO_RGDS)
+        if any(fnmatch.fnmatch(rel, g) for g in excl):
+            continue
+        groups = set(UPBOUND_GROUP.findall(open(f).read()))
+        unknown = groups - set(GROUP_PROVIDER)
+        assert not unknown, f"rgd {rel}: no provider mapped for {unknown}"
+        out[rel] = {GROUP_PROVIDER[g] for g in groups}
+    return out
+
+
+@needs_helm
+@pytest.mark.parametrize("minimal", [False, True])
+def test_spoke_rgds_find_their_providers(tmp_path, minimal):
+    """An RGD whose graph references a kind that is not installed stays Ready=False and holds the
+    app's sync waves (see the amp-incident exclusion in the registry): every Crossplane provider
+    an RGD shipped to spokes references must render on a spoke, kro-ack included."""
+    rgds = spoke_rgds()
+    assert "eks/rg-eks-vpc.yaml" in rgds, sorted(rgds)  # the scan is not empty
+    provs = names(render(tmp_path, registry_values(minimal=minimal), "spoke"), "Provider")
+    listed = set(load(REGISTRY)["crossplane-base"]["valuesObject"]["providers"])
+    for rel, keys in rgds.items():
+        for key in keys & listed:
+            assert PROVIDER_PKG[key] in provs, f"minimal={minimal}: rgd {rel} needs {PROVIDER_PKG[key]} on spokes"
 
 
 # ---- requests ------------------------------------------------------------------------------

@@ -291,7 +291,12 @@ kro-manifests:
   path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/kro/resource-groups/manifests'
   directory:
     recurse: true
-    exclude: '{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**}'
+    # grafana/** is excluded like amp-incident/**: its graph references ec2.aws.upbound.io and
+    # grafana.aws.upbound.io, whose providers do not run on kro-ack spokes (crossplane-base
+    # spokeEnabled: false). A missing kind keeps the RGD Ready=False and holds this app's later
+    # sync waves (eks/rg-eks-vpc.yaml is wave 1). The RGD is only instantiated on the hub, by
+    # observability-aws, which kro-manifests-hub serves. Guarded by test_spoke_rgds_find_their_providers.
+    exclude: '{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,grafana/**}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
