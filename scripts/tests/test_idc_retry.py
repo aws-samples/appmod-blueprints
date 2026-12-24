@@ -290,9 +290,9 @@ def test_retry_on_a_fresh_host_gets_the_metadata_before_any_token():
     flag = src.index("already_external = source == EXTERNAL")
     guard = src.index("            if not already_external:\n")
     skip = src[flag:guard]
-    assert (
-        "if not is_saml_metadata(AWS_METADATA_FILE):\n"
-        "                    await download_retry_metadata(page, AWS_METADATA_FILE)"
-    ) in skip
+    assert "problem = cached_metadata_problem(AWS_METADATA_FILE, binding)" in skip
+    assert "await download_retry_metadata(page, AWS_METADATA_FILE)" in skip
+    # the download comes before the saved token is read (resume_scim_data) or generated
+    assert skip.index("download_retry_metadata(") < skip.index("resume_scim_data(binding)")
     # Its behaviour (tab, then provider page, else raise) is in test_idc_retry_metadata.
     assert guard < src.rindex("GENERATE_TOKEN_SELECTORS,")  # the step-9 click, not the import

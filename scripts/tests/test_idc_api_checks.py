@@ -384,14 +384,14 @@ def test_export_and_verify_checks_the_exported_users_then_federation(monkeypatch
     )
     monkeypatch.setattr(
         orchestrator, "verify_federation_active",
-        lambda r, expected_username: calls.append(("federation", expected_username)),
+        lambda r, i, expected_username: calls.append(("federation", r, i, expected_username)),
     )
     orchestrator.export_and_verify(
         "us-west-2", "ssoins-x", "kc", "pw", {"endpoint": "e", "token": "t"}, "user1"
     )
     assert calls == [
         ("users", "us-west-2", "ssoins-x", ["user1", "user2"]),
-        ("federation", "user1"),
+        ("federation", "us-west-2", "ssoins-x", "user1"),  # the selected instance
     ]
 
 

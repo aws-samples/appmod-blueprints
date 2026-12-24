@@ -164,9 +164,9 @@ async def download_retry_metadata(page, path, timeout=10000, download_timeout=10
         if not provider_link:
             raise ConsoleChangedError(
                 "retry metadata download",
-                f"identity source already switched, but {path} from the earlier run is "
-                "missing, the Identity source tab shows no metadata download link that "
-                f"downloads and lists no '{PROVIDER_NAME}' identity provider to download it from",
+                f"identity source already switched, but no usable {path} from an earlier "
+                "run for this instance (see above), the Identity source tab shows no "
+                f"metadata download link that downloads and lists no '{PROVIDER_NAME}' identity provider to download it from",
             )
         print(
             f"No metadata download on the Identity source tab: opening the "
@@ -179,8 +179,8 @@ async def download_retry_metadata(page, path, timeout=10000, download_timeout=10
         if not await download_metadata(page, path, timeout, download_timeout):
             raise ConsoleChangedError(
                 "retry metadata download",
-                f"identity source already switched, but {path} from the earlier run is "
-                "missing and neither the Identity source tab nor the "
+                f"identity source already switched, but no usable {path} from an earlier "
+                "run for this instance (see above) and neither the Identity source tab nor the "
                 f"'{PROVIDER_NAME}' provider page shows a metadata download link that downloads",
             )
         source = f"'{PROVIDER_NAME}' provider page"
@@ -188,21 +188,94 @@ async def download_retry_metadata(page, path, timeout=10000, download_timeout=10
     return source
 
 
-def persist_scim_data(endpoint, token, path=None, verify=verify_scim_token):
+def cache_binding(region, instance_id):
+    """What the saved metadata and SCIM token belong to: the region, instance and provider.
+
+    The files sit at fixed /tmp paths, so a reused runner (a CodeBuild host, an IDE that
+    configured an earlier IdC instance) can still hold another installation's files. A
+    resume takes a file only when its binding equals this one.
+    """
+    return {
+        "region": region,
+        "instance_id": bare_instance_id(instance_id),
+        "provider": PROVIDER_NAME,
+    }
+
+
+def metadata_binding_path(path):
+    """The side file that records which instance and provider the metadata at ``path`` is for."""
+    return f"{path}.binding.json"
+
+
+def read_metadata_binding(path):
+    """The binding saved next to the metadata at ``path``; None when there is none.
+
+    An unreadable side file gives a value that equals no binding, so it counts as a
+    mismatch, never as a match.
+    """
+    try:
+        with open(metadata_binding_path(path)) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"unreadable": True}
+
+
+def unbind_metadata(path):
+    """Remove the binding before a new download, so a failed one never keeps an old binding."""
+    try:
+        os.remove(metadata_binding_path(path))
+    except FileNotFoundError:
+        pass
+
+
+def bind_metadata(path, binding):
+    write_private(metadata_binding_path(path), json.dumps(binding))
+
+
+def cached_metadata_problem(path, binding):
+    """Why the metadata at ``path`` cannot be reused for ``binding``; None when it can."""
+    if not is_saml_metadata(path):
+        return "missing or not SAML metadata"
+    saved = read_metadata_binding(path)
+    if saved is None:
+        return "saved without an instance binding (earlier version)"
+    if saved != binding:
+        return "saved for another IdC instance or provider"
+    return None
+
+
+def check_manual_binding(saved, binding, what):
+    """The manual flags (--scim-only, --keycloak-client-only) refuse another instance's file.
+
+    A file with no binding (written by main or an earlier round) is taken, as before:
+    these flags name the file to use, and nothing can be fetched again here.
+    """
+    if saved is not None and saved != binding:
+        raise RuntimeError(
+            f"{what} was saved for another IAM Identity Center instance or provider "
+            f"({saved!r}, this run: {binding!r}): re-run without the flag to fetch it again"
+        )
+
+
+def persist_scim_data(endpoint, token, path=None, verify=verify_scim_token, binding=None):
     """Save the endpoint and token owner-only, check them by API, then mark them verified.
 
     The token is written (0600, ``"verified": false``) before the check: IDC allows only
     2 SCIM tokens, so a failed check must not throw away one that was generated. On
-    success the file is rewritten with ``"verified": true``.
+    success the file is rewritten with ``"verified": true``. ``binding`` (see
+    ``cache_binding``) is saved with them, so a resume can tell whose token it is.
     """
     path = path or SCIM_DATA_FILE
     data = {"endpoint": endpoint, "token": token}
-    write_private(path, json.dumps({**data, "verified": False}))
+    saved = {**data, **({"binding": binding} if binding is not None else {})}
+    write_private(path, json.dumps({**saved, "verified": False}))
     try:
         verify(endpoint, token)
     except (RuntimeError, requests.RequestException) as e:
         raise RuntimeError(f"{e}; {saved_token_hint(path)}") from e
-    write_private(path, json.dumps({**data, "verified": True}))
+    write_private(path, json.dumps({**saved, "verified": True}))
     return data
 
 
@@ -215,26 +288,33 @@ def saved_token_hint(path):
     )
 
 
-def load_scim_data(path=None, verify=verify_scim_token):
-    """Read the saved endpoint and token; check by API one saved unverified, then mark it."""
+def load_scim_data(path=None, verify=verify_scim_token, binding=None):
+    """Read the saved endpoint and token; check by API one saved unverified, then mark it.
+
+    With ``binding``, a file saved for another instance or provider is refused before any
+    request (``check_manual_binding``).
+    """
     path = path or SCIM_DATA_FILE
     with open(path) as f:
         saved = json.load(f)
+    if binding is not None:
+        check_manual_binding(saved.get("binding"), binding, f"The SCIM token in {path}")
     data = {"endpoint": saved["endpoint"], "token": saved["token"]}
     if saved.get("verified") is False:
         try:
             verify(data["endpoint"], data["token"])
         except (RuntimeError, requests.RequestException) as e:
             raise RuntimeError(f"{e}; {saved_token_hint(path)}") from e
-        write_private(path, json.dumps({**data, "verified": True}))
+        kept = {k: saved[k] for k in ("binding",) if k in saved}
+        write_private(path, json.dumps({**data, **kept, "verified": True}))
     return data
 
 
 def export_and_verify(region, instance_id, keycloak_dns, keycloak_password, data, verify_username):
-    """SCIM export, then the API checks: every exported user present, federation active."""
+    """SCIM export, then the API checks on the selected instance's identity store."""
     usernames = export_to_aws_scim(keycloak_dns, keycloak_password, data["endpoint"], data["token"])
     verify_users_provisioned(region, instance_id, usernames or [])
-    verify_federation_active(region, expected_username=verify_username)
+    verify_federation_active(region, instance_id, expected_username=verify_username)
 
 
 def finish_federation(region, instance_id, keycloak_dns, keycloak_password, data, verify_username):
@@ -243,22 +323,33 @@ def finish_federation(region, instance_id, keycloak_dns, keycloak_password, data
     export_and_verify(region, instance_id, keycloak_dns, keycloak_password, data, verify_username)
 
 
-def resume_scim_data(path=None, verify=None):
-    """The endpoint and token an earlier run checked and saved, still valid, or None.
+def resume_scim_data(binding, path=None, verify=None):
+    """The endpoint and token an earlier run checked and saved for ``binding``, or None.
 
     A run that failed after its token was checked (Keycloak client, SCIM export, users or
     federation check) saved it with ``"verified": true``. A full re-run would generate
     another token, and IDC allows only MAX_SCIM_TOKENS: finish with the saved one instead.
-    Only a file marked verified is taken, and its token is checked again by API, since it
-    may have been deleted on the provider page or belong to an earlier instance. Any doubt
-    gives None, and the run generates a token as before. A file saved unverified is left
-    to --scim-only (see saved_token_hint).
+    Only a file marked verified and saved for this region, instance and provider
+    (``cache_binding``) is taken: a token of an earlier installation still answers its
+    own SCIM endpoint, so the API check alone cannot tell it apart. A file with no
+    binding (written before round 10) is not taken, without any request. Its token is
+    then checked again by API, since it may have been deleted on the provider page. Any
+    doubt gives None, and the run generates a token as before. A file saved unverified
+    is left to --scim-only (see saved_token_hint).
     """
     path = path or SCIM_DATA_FILE
     try:
         with open(path) as f:
             saved = json.load(f)
         if saved.get("verified") is not True:
+            return None
+        if saved.get("binding") != binding:
+            print(
+                f"The SCIM token saved in {path} is not bound to this IdC instance and "
+                f"provider ({binding['instance_id']}, '{binding['provider']}'): "
+                "generating a new one.",
+                file=sys.stderr,
+            )
             return None
         data = {"endpoint": saved["endpoint"], "token": saved["token"]}
         if not all(isinstance(v, str) and v for v in data.values()):
@@ -289,15 +380,22 @@ async def configure_identity_center(
     # One form from here on: the bare id, whether the caller gave it, the ssoins- id or
     # the instance ARN (the console URL and find_instance both take the bare id).
     instance_id = bare_instance_id(instance_id)
+    # The saved metadata and SCIM token are reused only for this region, instance and
+    # provider (a reused runner can hold another installation's files).
+    binding = cache_binding(region, instance_id)
 
     if scim_only:
-        data = load_scim_data()
+        data = load_scim_data(binding=binding)
         export_and_verify(
             region, instance_id, keycloak_dns, keycloak_admin_password, data, verify_username
         )
         return data
 
     if keycloak_client_only:
+        check_manual_binding(
+            read_metadata_binding(AWS_METADATA_FILE), binding,
+            f"The AWS SAML metadata in {AWS_METADATA_FILE}",
+        )
         create_keycloak_saml_client(
             keycloak_dns, keycloak_admin_password, open(AWS_METADATA_FILE).read()
         )
@@ -375,13 +473,20 @@ async def configure_identity_center(
                 # fresh host (new CodeBuild build) no longer has it: download it now, and
                 # fail now, before a SCIM token is generated (IDC allows at most 2), when
                 # no page offers it.
-                # A file left by an earlier version that is not SAML metadata is
-                # downloaded again, not kept until step 11 fails on it.
-                if not is_saml_metadata(AWS_METADATA_FILE):
+                # A file that is not SAML metadata, or that is not bound to this
+                # instance and provider (another installation on a reused runner, or an
+                # earlier version that saved no binding), is downloaded again: a
+                # download costs no SCIM token.
+                problem = cached_metadata_problem(AWS_METADATA_FILE, binding)
+                if problem:
+                    print(f"{AWS_METADATA_FILE}: {problem}: downloading it again.",
+                          file=sys.stderr)
+                    unbind_metadata(AWS_METADATA_FILE)
                     await download_retry_metadata(page, AWS_METADATA_FILE)
+                    bind_metadata(AWS_METADATA_FILE, binding)
                 # A run that failed after its token was checked: finish with that token
                 # (steps 11-13), do not generate another one.
-                resumed = resume_scim_data()
+                resumed = resume_scim_data(binding)
                 if resumed:
                     print(
                         f"Using the SCIM token checked by an earlier run ({SCIM_DATA_FILE}): "
@@ -430,10 +535,12 @@ async def configure_identity_center(
                 # --- Step 5: Download AWS SAML metadata ---
                 step = "wizard metadata download"
                 print("Downloading AWS SAML metadata...", file=sys.stderr)
+                unbind_metadata(AWS_METADATA_FILE)
                 if not await download_metadata(page, AWS_METADATA_FILE, timeout=10000):
                     raise ConsoleChangedError(
                         step, "no metadata download control on the wizard page downloaded the SAML metadata"
                     )
+                bind_metadata(AWS_METADATA_FILE, binding)
                 print(f"Saved AWS metadata to {AWS_METADATA_FILE}", file=sys.stderr)
                 await screenshot(page, "/tmp/step5.png", debug)
 
@@ -783,7 +890,7 @@ async def configure_identity_center(
                 raise RuntimeError(f"Failed to extract SCIM endpoint from page; {UNREAD_TOKEN_HINT}")
 
             # API check of what the page gave: the token must open the SCIM endpoint.
-            scim_data = persist_scim_data(scim_endpoint, scim_token)
+            scim_data = persist_scim_data(scim_endpoint, scim_token, binding=binding)
             print(f"SCIM endpoint: {scim_endpoint}", file=sys.stderr)
             print(f"SCIM data saved to {SCIM_DATA_FILE}", file=sys.stderr)
 

@@ -33,6 +33,8 @@ from idc import orchestrator  # noqa: E402
 from idc.provisioning import DIRECTORY, EXTERNAL  # noqa: E402
 
 DATA = {"endpoint": "https://scim.example.invalid/x/scim/v2", "token": "t"}
+# What _run's instance and provider give (round 10: saved files are bound to them).
+BINDING = orchestrator.cache_binding("us-west-2", "0000000000000000")
 
 
 class Step9Reached(Exception):
@@ -90,6 +92,7 @@ def _run(monkeypatch, tmp_path, saved, token_works=True, source=EXTERNAL, metada
     metadata = tmp_path / "aws-id.xml"
     if metadata_saved:
         metadata.write_text("<EntityDescriptor/>")
+        orchestrator.bind_metadata(str(metadata), BINDING)
 
     async def anoop(*a, **kw):
         return None
@@ -135,7 +138,7 @@ def _run(monkeypatch, tmp_path, saved, token_works=True, source=EXTERNAL, metada
 
 
 def test_a_checked_saved_token_resumes_at_the_keycloak_client(monkeypatch, tmp_path):
-    result, calls = _run(monkeypatch, tmp_path, {**DATA, "verified": True})
+    result, calls = _run(monkeypatch, tmp_path, {**DATA, "binding": BINDING, "verified": True})
     assert result == DATA
     # checked again by API, then steps 11-13 with it; step 9 (Generate token) never runs
     assert calls == [("verify", DATA["endpoint"], "t"), ("client",), ("export", DATA)]
@@ -161,7 +164,9 @@ def test_anything_but_a_checked_file_goes_on_to_generate_a_token(monkeypatch, tm
 
 def test_a_saved_token_that_no_longer_works_goes_on_to_generate_one(monkeypatch, tmp_path):
     # deleted on the provider page, or from an earlier IdC instance
-    result, calls = _run(monkeypatch, tmp_path, {**DATA, "verified": True}, token_works=False)
+    result, calls = _run(
+        monkeypatch, tmp_path, {**DATA, "binding": BINDING, "verified": True}, token_works=False
+    )
     assert result == "step 9"
     assert calls == [("verify", DATA["endpoint"], "t")]
 
@@ -173,18 +178,21 @@ def test_a_fresh_install_never_reads_the_saved_token(monkeypatch, tmp_path):
         raise Step9Reached("step 3")
 
     monkeypatch.setattr(orchestrator, "click_first_visible", no_click)
-    result, calls = _run(monkeypatch, tmp_path, {**DATA, "verified": True}, source=DIRECTORY)
+    result, calls = _run(
+        monkeypatch, tmp_path, {**DATA, "binding": BINDING, "verified": True}, source=DIRECTORY
+    )
     assert result == "step 9" and calls == []
 
 
 def test_resume_scim_data_reads_only_a_checked_file(tmp_path):
     path = tmp_path / "scim-data.json"
-    path.write_text(json.dumps({**DATA, "verified": True}))
+    path.write_text(json.dumps({**DATA, "binding": BINDING, "verified": True}))
     seen = []
-    assert orchestrator.resume_scim_data(str(path), verify=lambda e, t: seen.append(t)) == DATA
+    saw = lambda e, t: seen.append(t)  # noqa: E731
+    assert orchestrator.resume_scim_data(BINDING, str(path), verify=saw) == DATA
     assert seen == ["t"]
     path.write_text(json.dumps({**DATA, "verified": False}))
-    assert orchestrator.resume_scim_data(str(path), verify=lambda e, t: seen.append(t)) is None
+    assert orchestrator.resume_scim_data(BINDING, str(path), verify=saw) is None
     assert seen == ["t"]  # an unverified file is not even checked: --scim-only owns it
 
 
@@ -198,7 +206,9 @@ def test_a_resumed_run_on_a_fresh_host_gets_the_metadata_before_the_client(monke
         open(path, "w").write("<EntityDescriptor/>")
 
     monkeypatch.setattr(orchestrator, "download_retry_metadata", download)
-    result, calls = _run(monkeypatch, tmp_path, {**DATA, "verified": True}, metadata_saved=False)
+    result, calls = _run(
+        monkeypatch, tmp_path, {**DATA, "binding": BINDING, "verified": True}, metadata_saved=False
+    )
     assert result == DATA
     assert fetched == [str(tmp_path / "aws-id.xml")] and ("client",) in calls
 
@@ -214,7 +224,9 @@ def test_a_metadata_file_that_is_not_saml_metadata_is_downloaded_again(monkeypat
 
     monkeypatch.setattr(orchestrator, "download_retry_metadata", download)
     (tmp_path / "aws-id.xml").write_text("<html>Partner-Downloads</html>")
-    result, calls = _run(monkeypatch, tmp_path, {**DATA, "verified": True}, metadata_saved=False)
+    result, calls = _run(
+        monkeypatch, tmp_path, {**DATA, "binding": BINDING, "verified": True}, metadata_saved=False
+    )
     assert result == DATA
     assert fetched == [str(tmp_path / "aws-id.xml")] and ("client",) in calls
 
@@ -242,5 +254,5 @@ def test_a_checked_file_with_a_non_string_value_gives_none_without_a_request(
 
     monkeypatch.setattr(requests, "get", no_request)
     path = tmp_path / "scim-data.json"
-    path.write_text(json.dumps({**saved, "verified": True}))
-    assert orchestrator.resume_scim_data(str(path)) is None
+    path.write_text(json.dumps({**saved, "binding": BINDING, "verified": True}))
+    assert orchestrator.resume_scim_data(BINDING, str(path)) is None

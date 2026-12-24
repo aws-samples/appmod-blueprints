@@ -245,8 +245,12 @@ def verify_users_provisioned(region, instance_id, usernames, sso=None, ids=None,
     return True
 
 
-def verify_federation_active(region: str, expected_username: str = "user1"):
-    """Assert IDC is actually federated with an external IdP (SAML + SCIM).
+def verify_federation_active(region: str, instance_id: str, expected_username: str = "user1",
+                             sso=None, ids=None):
+    """Assert the selected IDC instance is federated with an external IdP (SAML + SCIM).
+
+    ``instance_id`` is the instance the run configured (any form ``find_instance``
+    takes): its identity store is read, never the first instance the account lists.
 
     The browser automation can report success while the identity source silently
     reverted or SCIM never provisioned — the failure mode that let a broken
@@ -256,11 +260,8 @@ def verify_federation_active(region: str, expected_username: str = "user1"):
     an external IdP with automatic provisioning enabled. A native IDC-directory
     user has no such ExternalIds. Raises on failure so the caller exits non-zero.
     """
-    sso = boto3.client("sso-admin", region_name=region)
-    ids = boto3.client("identitystore", region_name=region)
-
-    instance = sso.list_instances()["Instances"][0]
-    identity_store_id = instance["IdentityStoreId"]
+    ids = ids or boto3.client("identitystore", region_name=region)
+    identity_store_id = find_instance(region, instance_id, sso=sso)["IdentityStoreId"]
 
     users = ids.list_users(
         IdentityStoreId=identity_store_id,
