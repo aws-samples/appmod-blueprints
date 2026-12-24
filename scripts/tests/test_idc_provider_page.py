@@ -176,7 +176,7 @@ def test_selectors_prefer_role_and_name_and_keep_a_fallback():
     assert GENERATE_TOKEN_SELECTORS[0] == 'role=button[name="Generate token"]'
     assert len(GENERATE_TOKEN_SELECTORS) >= 2
     links = provider_link_selectors("keycloak")
-    assert links[0] == 'table >> role=link[name="keycloak"]'
+    assert links[0] == 'table >> role=link[name="keycloak" i]'
     assert all(s.startswith("table") for s in links)
 
 

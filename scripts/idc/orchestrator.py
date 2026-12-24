@@ -72,6 +72,52 @@ METADATA_DOWNLOAD_SELECTORS = [
 ]
 
 
+async def download_retry_metadata(page, path, timeout=10000):
+    """Download the AWS SAML metadata when a retry skipped the wizard; return its source.
+
+    The old console offers the download on the Identity source tab. The multi-IdP console
+    (2026-12) offers it only on the identity provider's own page, so when the tab has no
+    link, open the provider (its link in the Identity providers table) and take it there.
+    Raise when neither page offers it. Runs before any SCIM token exists: no screenshot
+    policy is involved.
+    """
+    download_btn = await find_first_visible(page, METADATA_DOWNLOAD_SELECTORS, timeout=timeout)
+    source = "Identity source tab"
+    if not download_btn:
+        provider_link = await find_first_visible(
+            page, provider_link_selectors(PROVIDER_NAME), timeout=timeout
+        )
+        if not provider_link:
+            raise RuntimeError(
+                f"Identity source already switched, but {path} from the earlier run is "
+                "missing, the Identity source tab shows no metadata download link and lists "
+                f"no '{PROVIDER_NAME}' identity provider to download it from"
+            )
+        print(
+            f"No metadata download link on the Identity source tab: opening the "
+            f"'{PROVIDER_NAME}' provider page...",
+            file=sys.stderr,
+        )
+        await provider_link.click()
+        await wait_for_stable(page)
+        await dismiss_overlays(page)
+        download_btn = await find_first_visible(
+            page, METADATA_DOWNLOAD_SELECTORS, timeout=timeout
+        )
+        if not download_btn:
+            raise RuntimeError(
+                f"Identity source already switched, but {path} from the earlier run is "
+                "missing and neither the Identity source tab nor the "
+                f"'{PROVIDER_NAME}' provider page shows a metadata download link"
+            )
+        source = f"'{PROVIDER_NAME}' provider page"
+    async with page.expect_download() as dl:
+        await download_btn.click()
+    await (await dl.value).save_as(path)
+    print(f"Saved AWS metadata to {path} (from the {source})", file=sys.stderr)
+    return source
+
+
 async def configure_identity_center(
     region: str,
     keycloak_dns: str,
@@ -190,23 +236,11 @@ async def configure_identity_center(
                     file=sys.stderr,
                 )
                 # Step 11 needs the AWS SAML metadata the wizard downloads. A retry on a
-                # fresh host (new CodeBuild build) no longer has it: download it from the
-                # Identity source tab, and fail now, before a SCIM token is generated
-                # (IDC allows at most 2), when the page offers no link.
+                # fresh host (new CodeBuild build) no longer has it: download it now, and
+                # fail now, before a SCIM token is generated (IDC allows at most 2), when
+                # no page offers it.
                 if not os.path.exists(AWS_METADATA_FILE):
-                    download_btn = await find_first_visible(
-                        page, METADATA_DOWNLOAD_SELECTORS, timeout=10000
-                    )
-                    if not download_btn:
-                        raise RuntimeError(
-                            f"Identity source already switched, but {AWS_METADATA_FILE} from "
-                            "the earlier run is missing and the Identity source page shows no "
-                            "metadata download link"
-                        )
-                    async with page.expect_download() as dl:
-                        await download_btn.click()
-                    await (await dl.value).save_as(AWS_METADATA_FILE)
-                    print(f"Saved AWS metadata to {AWS_METADATA_FILE}", file=sys.stderr)
+                    await download_retry_metadata(page, AWS_METADATA_FILE)
 
             if not already_external:
                 # --- Step 3: Actions → Change identity source ---
