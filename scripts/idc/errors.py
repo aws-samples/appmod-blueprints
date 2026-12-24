@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
-# Exit code of configure_identity_center.py when the IAM Identity Center console no
-# longer looks like what idc.selectors expects. Any other failure keeps exit code 1.
+# Exit code of configure_identity_center.py when an IAM Identity Center console page does
+# not have the form idc.selectors expects. That is a console layout change, or a page that
+# was slow, blank or an error page past the timeout: not proof of either. Any other
+# failure keeps exit code 1.
 EXIT_CONSOLE_CHANGED = 3
 
 
 class ConsoleChangedError(RuntimeError):
-    """A console step found none of its known layouts.
+    """A console step did not find the page form it expects.
 
-    ``step`` names the step; the fix is a new variant for it in ``idc.selectors``.
+    ``step`` names the step. The cause is either a console layout change (the fix is a
+    new variant in ``idc.selectors``) or a page that was slow, blank or an error page:
+    the failure screenshot tells them apart.
     """
 
     def __init__(self, step: str, detail: str):
         self.step = step
         self.detail = detail
         super().__init__(
-            f"IAM Identity Center console changed at step '{step}': {detail}. "
-            "Update scripts/idc/selectors.py with the new layout."
+            f"IAM Identity Center console page did not have the expected form at step "
+            f"'{step}': {detail}. Either the console layout changed (then update "
+            "scripts/idc/selectors.py) or the page was slow, blank or an error page: "
+            "check the failure screenshot /tmp/idc-error.png before changing selectors."
         )
 
 

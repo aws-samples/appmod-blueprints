@@ -101,7 +101,8 @@ def main():
             )
         )
     except ConsoleChangedError as e:
-        # Its own exit code, so a caller can tell a console change from any other failure.
+        # Its own exit code: a page without the form idc.selectors expects (a console
+        # layout change, or a slow, blank or error page), apart from any other failure.
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(EXIT_CONSOLE_CHANGED)
 

@@ -308,3 +308,52 @@ UNREAD_TOKEN_HINT = (
     "provider page (Access tokens) before re-running, or the next run stops at the "
     f"{MAX_SCIM_TOKENS}-token maximum"
 )
+
+
+# --- Step 8: did the Change identity source wizard actually succeed? --------------------
+# On failure the wizard stays on "Confirm change" with an error flash such as
+# "3 of 3 failed to complete." and one line per failed step ("Creating external identity
+# provider configuration: Unable to build attributes from provided metadata ..."), plus a
+# "Retry failed steps" button. That page still contains "External identity provider" (the
+# wizard step names), so the phrase is no proof of success (canary 2026-12-24).
+_STEPS_FAILED_RE = re.compile(r"\b\d+\s+of\s+\d+\s+failed to complete\b", re.IGNORECASE)
+_FAILURE_WORDS_RE = re.compile(r"failed to complete|\bunable to\b|\bfailed\b|\berror\b", re.IGNORECASE)
+_WIZARD_BUTTONS = ("Cancel", "Previous", "Retry failed steps", "Retry")
+
+
+def wizard_confirm_error(page_text: str, alert_texts=(), button_texts=()) -> str | None:
+    """The wizard's own error after Confirm, one line with ids masked, or None.
+
+    ``alert_texts`` are the texts of the page's error flashes/alerts; ``button_texts``
+    those of its visible buttons. A "Retry failed steps" button, an "N of M failed to
+    complete" line, or an alert that reads as a failure is an error. Cookie-consent
+    notices ("Unable to save cookie preferences") are not the wizard's and are ignored.
+    """
+    def one_line(text):
+        lines = []
+        for ln in (text or "").splitlines():
+            ln = ln.strip()
+            if not ln or ln in _WIZARD_BUTTONS:
+                continue
+            lines.append(ln)
+        out = " ".join(" | ".join(lines).split())
+        for rx, repl in _MASKS:
+            out = rx.sub(repl, out)
+        return out[:500]
+
+    for alert in alert_texts or ():
+        if "cookie" in (alert or "").lower():
+            continue
+        if _FAILURE_WORDS_RE.search(alert or ""):
+            return one_line(alert)
+    text = page_text or ""
+    m = _STEPS_FAILED_RE.search(text)
+    retry = any((t or "").strip() == "Retry failed steps" for t in button_texts or ())
+    if m or retry:
+        start = m.start() if m else 0
+        tail = text[start:]
+        stop = min((i for i in (tail.find("\nCancel"), tail.find("\nRetry failed steps"))
+                    if i > 0), default=len(tail))
+        return one_line(tail[:stop]) or "the wizard shows 'Retry failed steps'"
+    return None
+

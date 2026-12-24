@@ -31,8 +31,42 @@ from idc.provisioning import undecided_source_exception  # noqa: E402
 
 
 class NothingVisiblePage:
-    async def wait_for_selector(self, sel, state, timeout):
-        raise TimeoutError(f"waiting for {sel}")
+    def __init__(self):
+        self.waited = 0
+
+    async def query_selector(self, sel):
+        return None
+
+    async def wait_for_timeout(self, ms):
+        self.waited += ms
+        await asyncio.sleep(ms / 1000)
+
+
+class _El:
+    def __init__(self, name, page, visible_after=0):
+        self.name, self.page, self.visible_after = name, page, visible_after
+
+    async def is_visible(self):
+        return self.page.rounds >= self.visible_after
+
+    async def click(self):
+        self.page.clicked = self.name
+
+
+class RacePage:
+    """Selector 'late' shows up after 2 polls; 'never' never does."""
+
+    def __init__(self, present):
+        self.present, self.rounds, self.clicked = present, 0, None
+
+    async def query_selector(self, sel):
+        if sel == "boom":
+            raise ValueError("bad selector")
+        spec = self.present.get(sel)
+        return _El(sel, self, spec) if spec is not None else None
+
+    async def wait_for_timeout(self, ms):
+        self.rounds += 1
 
 
 def test_click_first_visible_names_the_step_and_the_selectors():
@@ -46,6 +80,10 @@ def test_click_first_visible_names_the_step_and_the_selectors():
     assert e.step == "Actions button"
     assert "['a', 'b']" in str(e) and "1.5s" in str(e)
     assert "scripts/idc/selectors.py" in str(e)
+    # Pre-review r4 Smaller 7: exit 3 says the page did not have the expected form, and
+    # names the other causes, instead of claiming the console changed.
+    assert "did not have the expected form" in str(e)
+    assert "slow, blank or an error page" in str(e)
     assert isinstance(e, RuntimeError)  # callers catching RuntimeError still do
 
 
@@ -114,7 +152,7 @@ def test_console_change_exits_with_its_own_code(monkeypatch, capsys):
         _cli(monkeypatch, ConsoleChangedError("Generate token button", "none of 3 known selectors"))
     assert ei.value.code == EXIT_CONSOLE_CHANGED == 3
     err = capsys.readouterr().err
-    assert "console changed at step 'Generate token button'" in err
+    assert "did not have the expected form at step 'Generate token button'" in err
 
 
 def test_any_other_failure_keeps_raising(monkeypatch):
@@ -127,9 +165,9 @@ class EvidencePage:
     def __init__(self, html="<html><body>console</body></html>"):
         self.html = html
 
-    async def screenshot(self, path):
-        with open(path, "wb") as f:
-            f.write(b"png")
+    async def screenshot(self, path=None):
+        assert path is None  # idc.browser writes the bytes itself (write_private)
+        return b"png"
 
     async def content(self):
         return self.html
@@ -207,3 +245,23 @@ def test_the_provider_page_branch_raises_the_classified_failure():
         "                if action not in (ENABLE, REGENERATE):\n"
         "                    raise provider_scim_failure(provider_text)"
     ) in src
+
+
+def test_selectors_race_for_one_timeout_not_one_each():
+    # Pre-review r4 Smaller 6: the wait is shared, not timeout x number of selectors.
+    page = NothingVisiblePage()
+    with pytest.raises(ConsoleChangedError):
+        asyncio.run(browser.click_first_visible(page, ["a", "b", "c", "d"], timeout=600))
+    assert page.waited <= 1000
+
+
+def test_the_earliest_selector_in_the_list_wins_once_both_show():
+    page = RacePage({"first": 0, "second": 0})
+    asyncio.run(browser.click_first_visible(page, ["boom", "first", "second"], timeout=1000))
+    assert page.clicked == "first"
+
+
+def test_a_later_selector_already_visible_does_not_wait_for_an_earlier_one():
+    page = RacePage({"never": 99, "late": 2})
+    asyncio.run(browser.click_first_visible(page, ["never", "late"], timeout=10000))
+    assert page.clicked == "late" and page.rounds == 2

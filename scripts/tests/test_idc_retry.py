@@ -214,32 +214,50 @@ def test_retry_still_reaches_scim_and_the_keycloak_client():
     assert guard < src.index('print("Enabling automatic provisioning..."')
 
 
+def _helper(name):
+    src = open(_ORCH).read()
+    fn = next(
+        n for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == name
+    )
+    return ast.get_source_segment(src, fn)
+
+
 def test_detection_runs_before_the_wizard_and_sets_the_guard():
     src, _ = _orch()
-    detect = src.index("source = identity_source_state(tab_text, provider_listed)")
+    step2 = src.index("# --- Step 2: Navigate to Settings")
+    detect = src.index("source, tab_text = await open_identity_source(page, settings_url)", step2)
     flag = src.index("already_external = source == EXTERNAL")
     guard = src.index("            if not already_external:\n")
-    assert src.index("# --- Step 2: Navigate to Settings") < detect < flag < guard
+    assert step2 < detect < flag < guard
     assert guard < src.index('description="Change identity source menu item"')
-    # Poll until the tab shows either signal, then stop.
-    loop = src.index("for _ in range(10):", src.index("# --- Step 2b:"))
-    poll = src[loop:flag]
-    assert poll.index("source = identity_source_state(") < poll.index(
-        "if source is not None:\n                    break"
+    # Poll until the tab shows either signal, then stop (idc.orchestrator.read_identity_source).
+    poll = _helper("read_identity_source")
+    loop = poll.index("for _ in range(attempts):")
+    assert loop < poll.index("source = identity_source_state(") < poll.index(
+        "if source is not None:\n            break"
     ) < poll.index("await page.wait_for_timeout(1000)")
+    assert "attempts=10" in poll
     # The provider counts only through its link in the providers table.
     assert (
-        "provider_link_selectors(PROVIDER_NAME), timeout=2000\n"
-        "                    )\n"
-        "                    is not None"
-    ) in src[detect - 600 : detect]
+        "provider_link_selectors(PROVIDER_NAME), timeout=2000)\n"
+        "            is not None"
+    ) in poll
+    # open_identity_source opens the tab, then reads it.
+    opened = _helper("open_identity_source")
+    assert opened.index('selectors_for("identity_source_tab")') < opened.index(
+        "return await read_identity_source(page)"
+    )
 
 
 def test_undecided_tab_at_timeout_stops_before_the_wizard():
     # After the poll, an undecided source raises; it never falls through to the wizard
     # (already_external would be False and steps 3-8 would run).
     src, fn = _orch()
-    loop = src.index("for _ in range(10):", src.index("# --- Step 2b:"))
+    loop = src.index(
+        "source, tab_text = await open_identity_source(page, settings_url)",
+        src.index("# --- Step 2: Navigate to Settings"),
+    )
     stop = src.index(
         "            if source is None:\n"
         "                # Fail closed",

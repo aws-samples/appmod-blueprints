@@ -5,6 +5,7 @@ post-configuration assertion that federation is actually active.
 from __future__ import annotations
 
 import sys
+import time
 
 import boto3
 import requests
@@ -109,16 +110,34 @@ def export_to_aws_scim(keycloak_dns, keycloak_password, scim_endpoint, scim_toke
     return usernames
 
 
+INSTANCE_ID_PREFIX = "ssoins-"
+
+
+def bare_instance_id(instance_id):
+    """``instance_id`` without its ``ssoins-`` prefix, as the console URL and callers use it.
+
+    ``workshop/Taskfile.yaml`` and ``hack/.bashrc.d/ssm-setup-ide-logs.sh`` pass the id
+    stripped of the prefix (``sed 's/^ssoins-//'``); the ARN ends with ``ssoins-<id>``.
+    """
+    instance_id = (instance_id or "").strip()
+    if instance_id.startswith(INSTANCE_ID_PREFIX):
+        return instance_id[len(INSTANCE_ID_PREFIX):]
+    return instance_id
+
+
 def find_instance(region, instance_id, sso=None):
     """The sso-admin instance whose ARN ends with ``instance_id``; raise when absent.
 
+    ``instance_id`` may carry the ``ssoins-`` prefix or not (the callers strip it): both
+    forms compare equal, and only the whole id matches, never a prefix of another one.
     Checked by API before the console is driven, so a wrong --instance-id stops the run
     before any page is opened (sso:ListInstances, already used by the federation check).
     """
     sso = sso or boto3.client("sso-admin", region_name=region)
     instances = sso.list_instances().get("Instances", [])
+    wanted = bare_instance_id(instance_id)
     for inst in instances:
-        if (inst.get("InstanceArn") or "").rsplit("/", 1)[-1] == instance_id:
+        if wanted and bare_instance_id((inst.get("InstanceArn") or "").rsplit("/", 1)[-1]) == wanted:
             return inst
     raise RuntimeError(
         f"IAM Identity Center instance {instance_id} not found in {region} "
@@ -126,25 +145,58 @@ def find_instance(region, instance_id, sso=None):
     )
 
 
-def verify_scim_token(scim_endpoint, scim_token, timeout=15):
+# A token used seconds after Generate token can answer 401 while it propagates; AWS
+# documents 429 (ThrottlingException) and 5xx for ServiceProviderConfig. All of these,
+# and a timeout or connection error, are retried before the token is called bad.
+SCIM_CHECK_ATTEMPTS = 6
+SCIM_CHECK_DELAYS = (2, 4, 8, 15, 30)  # seconds between attempts, about 60 s in all
+_SCIM_RETRY_CODES = (401, 429)
+
+
+def verify_scim_token(scim_endpoint, scim_token, timeout=15, attempts=SCIM_CHECK_ATTEMPTS,
+                      delays=SCIM_CHECK_DELAYS, sleep=time.sleep):
     """Prove by API that the endpoint and token read from the console work.
 
-    GET <endpoint>/ServiceProviderConfig with the bearer token must answer 200. A 401 or
-    403 means the string read from the dialog is not the token; anything else is a wrong
-    endpoint. Runs before the token is saved or used.
+    GET <endpoint>/ServiceProviderConfig with the bearer token must answer 200. A 401,
+    429, 5xx, timeout or connection error is retried (``attempts`` tries); a 401 still
+    there at the end means the string read from the dialog is not the token, a 403 means
+    the same at once, any other answer is a wrong endpoint.
     """
     url = f"{scim_endpoint.rstrip('/')}/ServiceProviderConfig"
-    resp = requests.get(url, headers={"Authorization": f"Bearer {scim_token}"}, timeout=timeout)
-    if resp.status_code == 200:
-        return True
-    if resp.status_code in (401, 403):
+    last = None
+    for i in range(attempts):
+        if i:
+            sleep(delays[min(i - 1, len(delays) - 1)])
+        try:
+            resp = requests.get(
+                url, headers={"Authorization": f"Bearer {scim_token}"}, timeout=timeout
+            )
+        except requests.RequestException as e:
+            last = f"{type(e).__name__}"
+            continue
+        code = resp.status_code
+        if code == 200:
+            return True
+        if code in _SCIM_RETRY_CODES or code >= 500:
+            last = f"HTTP {code}"
+            continue
+        if code == 403:
+            raise RuntimeError(
+                "SCIM endpoint refused the token read from the console (HTTP 403): "
+                "the value read is not the access token"
+            )
         raise RuntimeError(
-            f"SCIM endpoint refused the token read from the console (HTTP {resp.status_code}): "
-            "the value read is not the access token"
+            f"SCIM endpoint {scim_endpoint} answered HTTP {code} to "
+            "ServiceProviderConfig: not a SCIM v2 endpoint"
+        )
+    if last == "HTTP 401":
+        raise RuntimeError(
+            f"SCIM endpoint refused the token read from the console (HTTP 401 after "
+            f"{attempts} tries): the value read is not the access token"
         )
     raise RuntimeError(
-        f"SCIM endpoint {scim_endpoint} answered HTTP {resp.status_code} to "
-        "ServiceProviderConfig: not a SCIM v2 endpoint"
+        f"SCIM endpoint {scim_endpoint} did not answer ServiceProviderConfig after "
+        f"{attempts} tries (last: {last})"
     )
 
 

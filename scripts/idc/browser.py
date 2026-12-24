@@ -12,13 +12,13 @@ unit tests that only need the pure resilience layer.
 
 from __future__ import annotations
 
-import os
+import asyncio
 import subprocess
 import sys
 
 from .constants import ERROR_PAGE_HTML, ERROR_SCREENSHOT, privilege_prefix
 from .errors import ConsoleChangedError
-from .evidence import private_umask, should_take_error_screenshot
+from .evidence import should_take_error_screenshot, write_private
 from .resilience import retry_nav
 from .selectors import selectors_for
 
@@ -68,37 +68,66 @@ except ImportError:  # a unit-test stub of playwright.async_api
         pass
 
 
+async def first_visible(page, selectors, timeout=5000, poll_ms=250):
+    """The first visible element of the first selector (in list order) that has one.
+
+    All selectors race for one ``timeout`` in all: each round checks every selector, the
+    earliest one in the list wins, and the wait ends at the first round that finds one.
+    Awaiting each selector for the full timeout in turn added a dead wait per selector
+    that did not match the page. Returns None at timeout.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout / 1000
+    while True:
+        for sel in selectors:
+            try:
+                el = await page.query_selector(sel)
+                if el and await el.is_visible():
+                    return el
+            except Exception:
+                continue
+        if loop.time() >= deadline:
+            return None
+        await page.wait_for_timeout(poll_ms)
+
+
 async def click_first_visible(page, selectors, timeout=10000, description="element"):
-    """Try multiple selectors, click the first visible one.
+    """Click the first visible element of ``selectors`` (see ``first_visible``).
 
     Raises ConsoleChangedError (exit code 3) naming ``description`` when none is visible:
-    the console no longer shows any layout idc.selectors knows for that step.
+    the page does not have the form idc.selectors knows for that step.
     """
-    for sel in selectors:
-        try:
-            el = await page.wait_for_selector(sel, state="visible", timeout=timeout)
-            if el:
-                await el.click()
-                return el
-        except Exception:
-            continue
+    el = await first_visible(page, selectors, timeout)
+    if el:
+        await el.click()
+        return el
     raise ConsoleChangedError(
         description,
         f"none of {len(selectors)} known selectors became visible within "
-        f"{timeout / 1000:g}s each: {selectors}",
+        f"{timeout / 1000:g}s: {selectors}",
     )
 
 
 async def find_first_visible(page, selectors, timeout=5000):
     """Return the first visible element matching any selector, or None."""
+    return await first_visible(page, selectors, timeout)
+
+
+async def visible_texts(page, selectors):
+    """The inner text of every visible element matching ``selectors``, deduplicated."""
+    out = []
     for sel in selectors:
         try:
-            el = await page.wait_for_selector(sel, state="visible", timeout=timeout)
-            if el:
-                return el
+            loc = page.locator(sel)
+            for i in range(await loc.count()):
+                el = loc.nth(i)
+                if await el.is_visible():
+                    text = (await el.inner_text()).strip()
+                    if text and text not in out:
+                        out.append(text)
         except Exception:
             continue
-    return None
+    return out
 
 
 async def goto_with_retry(page, url, *, wait_until="domcontentloaded", retries=5, base_delay=3):
@@ -139,15 +168,13 @@ async def wait_for_stable(page, timeout=10000):
 async def screenshot(page, path, debug):
     """Save a screenshot owner-only when ``debug`` is set. Returns True if written.
 
-    The umask covers a file this call creates; the chmod also covers a file that
-    already existed (an earlier run, another user), whose mode the write keeps.
+    The image is taken in memory and written by ``write_private`` (0600 before the first
+    byte, O_NOFOLLOW), so neither a new nor an existing file is ever readable by others.
     """
     if not debug:
         return False
     try:
-        with private_umask():
-            await page.screenshot(path=path)
-        os.chmod(path, 0o600)
+        write_private(path, await page.screenshot())
         return True
     except Exception:
         return False
@@ -236,11 +263,9 @@ async def save_failure_evidence(page, debug, token_exposed):
     if await screenshot(page, ERROR_SCREENSHOT, True):
         saved.append(ERROR_SCREENSHOT)
     try:
-        html = await page.content()
-        with private_umask():
-            with open(ERROR_PAGE_HTML, "w") as f:
-                f.write(html)
-        os.chmod(ERROR_PAGE_HTML, 0o600)
+        # Local only, owner-only: the HTML also holds console session metadata (CSRF
+        # values, the account id in the navigation), not only what the screenshot shows.
+        write_private(ERROR_PAGE_HTML, await page.content())
         saved.append(ERROR_PAGE_HTML)
     except Exception:
         pass

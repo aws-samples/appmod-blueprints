@@ -27,8 +27,10 @@ from .browser import (
     goto_with_retry,
     save_failure_evidence,
     screenshot,
+    visible_texts,
     wait_for_stable,
 )
+from .evidence import write_private
 from .constants import (
     AWS_METADATA_FILE,
     KEYCLOAK_SAML_FILE,
@@ -41,6 +43,7 @@ from .keycloak import create_keycloak_saml_client
 from .provisioning import (
     ENABLE,
     EXTERNAL,
+    MAX_SCIM_TOKENS,
     GENERATE_TOKEN_SELECTORS,
     PROVIDER_NAME,
     PROVIDER_NAME_INPUT_SELECTORS,
@@ -52,10 +55,12 @@ from .provisioning import (
     enable_button_xpath,
     identity_source_state,
     is_identity_providers_layout,
+    page_excerpt,
     provider_link_selectors,
     provider_scim_failure,
     token_dialog_ready,
     undecided_source_exception,
+    wizard_confirm_error,
     wizard_did_not_advance,
 )
 from .resilience import poll_until
@@ -67,6 +72,69 @@ from .scim import (
     verify_users_provisioned,
 )
 from .selectors import OVERLAY_REMOVE_JS, selectors_for
+
+
+async def read_identity_source(page, attempts=10):
+    """Poll the open Identity source tab; return (source, tab_text).
+
+    ``source`` is EXTERNAL, DIRECTORY or None (undecided at the end of the polling), as
+    ``identity_source_state`` decides it. The providers table may render after the tab.
+    """
+    source, tab_text = None, ""
+    for _ in range(attempts):
+        tab_text = await page.evaluate("() => document.body.innerText")
+        provider_listed = is_identity_providers_layout(tab_text) and (
+            await find_first_visible(page, provider_link_selectors(PROVIDER_NAME), timeout=2000)
+            is not None
+        )
+        source = identity_source_state(tab_text, provider_listed)
+        if source is not None:
+            break
+        await page.wait_for_timeout(1000)
+    return source, tab_text
+
+
+async def open_identity_source(page, settings_url):
+    """Open Settings > Identity source and read it; return (source, tab_text)."""
+    await goto_with_retry(page, settings_url, wait_until="domcontentloaded")
+    await wait_for_stable(page)
+    await dismiss_overlays(page)
+    await click_first_visible(
+        page, selectors_for("identity_source_tab"), description="Identity source tab"
+    )
+    await wait_for_stable(page)
+    return await read_identity_source(page)
+
+
+async def wizard_confirm_failure(page):
+    """The Change identity source wizard's own error after Confirm, or None."""
+    return wizard_confirm_error(
+        await page.evaluate("() => document.body.innerText"),
+        await visible_texts(page, selectors_for("error_alert")),
+        await page.evaluate(VISIBLE_BUTTON_TEXTS_JS),
+    )
+
+
+async def confirm_identity_source_switched(page, settings_url):
+    """Fail unless the identity source change took effect; return the confirmation text.
+
+    The wizard's error flash is read first: its failure page ("3 of 3 failed to
+    complete") still contains "External identity provider", so no phrase on the page
+    proves success. Success is the Identity source tab, reloaded, showing the external
+    provider (the same decision as step 2b). No AWS API reads the identity source type.
+    """
+    error = await wizard_confirm_failure(page)
+    if error:
+        raise RuntimeError(f"Change identity source wizard failed: {error}")
+    source, tab_text = await open_identity_source(page, settings_url)
+    if source != EXTERNAL:
+        shown = {None: "neither the provider nor a known source"}.get(source, source)
+        raise RuntimeError(
+            "Change identity source not confirmed: after Confirm, the Identity source tab "
+            f"shows {shown}, not the external identity provider '{PROVIDER_NAME}'. "
+            f"Page: {page_excerpt(tab_text)!r}"
+        )
+    return f"the Identity source tab shows the external identity provider '{PROVIDER_NAME}'"
 
 
 async def download_retry_metadata(page, path, timeout=10000, download_timeout=10000):
@@ -111,14 +179,44 @@ async def download_retry_metadata(page, path, timeout=10000, download_timeout=10
 
 
 def persist_scim_data(endpoint, token, path=None, verify=verify_scim_token):
-    """Check the endpoint and token by API, then save them. Nothing is saved on failure."""
+    """Save the endpoint and token owner-only, check them by API, then mark them verified.
+
+    The token is written (0600, ``"verified": false``) before the check: IDC allows only
+    2 SCIM tokens, so a failed check must not throw away one that was generated. On
+    success the file is rewritten with ``"verified": true``.
+    """
+    path = path or SCIM_DATA_FILE
+    data = {"endpoint": endpoint, "token": token}
+    write_private(path, json.dumps({**data, "verified": False}))
     try:
         verify(endpoint, token)
     except (RuntimeError, requests.RequestException) as e:
-        raise RuntimeError(f"{e}; {UNREAD_TOKEN_HINT}") from e
-    data = {"endpoint": endpoint, "token": token}
-    with open(path or SCIM_DATA_FILE, "w") as f:
-        json.dump(data, f)
+        raise RuntimeError(f"{e}; {saved_token_hint(path)}") from e
+    write_private(path, json.dumps({**data, "verified": True}))
+    return data
+
+
+def saved_token_hint(path):
+    return (
+        f"the endpoint and token read from the console are kept, unverified, in {path} "
+        "(owner-only): re-run with --scim-only once the endpoint answers, or, if the value "
+        "is not the token, delete the token on the identity provider page (Access tokens) "
+        f"before re-running, or the next run stops at the {MAX_SCIM_TOKENS}-token maximum"
+    )
+
+
+def load_scim_data(path=None, verify=verify_scim_token):
+    """Read the saved endpoint and token; check by API one saved unverified, then mark it."""
+    path = path or SCIM_DATA_FILE
+    with open(path) as f:
+        saved = json.load(f)
+    data = {"endpoint": saved["endpoint"], "token": saved["token"]}
+    if saved.get("verified") is False:
+        try:
+            verify(data["endpoint"], data["token"])
+        except (RuntimeError, requests.RequestException) as e:
+            raise RuntimeError(f"{e}; {saved_token_hint(path)}") from e
+        write_private(path, json.dumps({**data, "verified": True}))
     return data
 
 
@@ -143,7 +241,7 @@ async def configure_identity_center(
 ) -> dict:
 
     if scim_only:
-        data = json.load(open(SCIM_DATA_FILE))
+        data = load_scim_data()
         export_and_verify(
             region, instance_id, keycloak_dns, keycloak_admin_password, data, verify_username
         )
@@ -204,33 +302,12 @@ async def configure_identity_center(
             # --- Step 2: Navigate to Settings → Identity source tab ---
             step = "identity source tab"
             print("Navigating to Identity source settings...", file=sys.stderr)
-            await goto_with_retry(page, settings_url, wait_until="domcontentloaded")
-            await wait_for_stable(page)
-            await dismiss_overlays(page)
-            # Click the Identity source tab — try data-testid first, then text
-            await click_first_visible(
-                page, selectors_for("identity_source_tab"), description="Identity source tab"
-            )
-            await wait_for_stable(page)
-            await screenshot(page, "/tmp/step2.png", debug)
-
             # --- Step 2b: identity source already switched by an earlier run? ---
             # A retry of task install (or of idc:configure) must not reopen the Change
             # identity source wizard once a first pass has switched to Keycloak: resume at
             # SCIM instead. The providers table may render after the tab, so poll.
-            source = None
-            for _ in range(10):
-                tab_text = await page.evaluate("() => document.body.innerText")
-                provider_listed = is_identity_providers_layout(tab_text) and (
-                    await find_first_visible(
-                        page, provider_link_selectors(PROVIDER_NAME), timeout=2000
-                    )
-                    is not None
-                )
-                source = identity_source_state(tab_text, provider_listed)
-                if source is not None:
-                    break
-                await page.wait_for_timeout(1000)
+            source, tab_text = await open_identity_source(page, settings_url)
+            await screenshot(page, "/tmp/step2.png", debug)
             if source is None:
                 # Fail closed: an undecided tab (a providers table whose rows never showed
                 # our provider, or no known signal) must not reopen the wizard. Neither
@@ -384,18 +461,12 @@ async def configure_identity_center(
                 await page.wait_for_timeout(3000)
                 await screenshot(page, "/tmp/step8.png", debug)
 
-                # Verify success — look for success banner or check we're back on settings
-                page_text = await page.evaluate("() => document.body.innerText")
-                if (
-                    "successfully changed" in page_text.lower()
-                    or "external identity provider" in page_text.lower()
-                ):
-                    print("Identity source change confirmed!", file=sys.stderr)
-                else:
-                    print(
-                        f"WARNING: Could not confirm success. Page text snippet: {page_text[:200]}",
-                        file=sys.stderr,
-                    )
+                # Verify success: the wizard's error flash first, then the Identity source
+                # tab, reloaded, must show the provider. Its failure page also says
+                # "External identity provider", so no phrase is proof (canary 2026-12-24).
+                step = "identity source confirmation"
+                confirmed = await confirm_identity_source_switched(page, settings_url)
+                print(f"Identity source change confirmed: {confirmed}.", file=sys.stderr)
 
             # --- Step 9: Enable automatic provisioning ---
             step = "automatic provisioning"

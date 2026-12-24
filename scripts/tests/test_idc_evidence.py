@@ -1,5 +1,5 @@
 """Unit tests for ``idc.evidence``: the always-on error screenshot must never capture
-the SCIM token without --debug, and screenshots are written owner-only. Stdlib only."""
+the SCIM token without --debug, and evidence files are written owner-only. Stdlib only."""
 
 import os
 import stat
@@ -7,7 +7,7 @@ import stat
 import pytest
 
 from idc.constants import ERROR_SCREENSHOT
-from idc.evidence import private_umask, should_take_error_screenshot
+from idc.evidence import should_take_error_screenshot, write_private
 
 
 @pytest.mark.parametrize(
@@ -23,16 +23,15 @@ def test_error_screenshot_policy(debug, token_exposed, expected):
     assert should_take_error_screenshot(debug, token_exposed) is expected
 
 
-def test_private_umask_writes_owner_only_and_restores(tmp_path):
+def test_write_private_is_owner_only_and_keeps_the_umask(tmp_path):
     before = os.umask(0o022)
-    os.umask(before)
-    with private_umask():
+    try:
         p = tmp_path / "shot.png"
-        p.write_bytes(b"x")
-    assert stat.S_IMODE(p.stat().st_mode) == 0o600
-    after = os.umask(before)
-    os.umask(after)
-    assert after == before
+        write_private(str(p), b"x")
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600
+        assert os.umask(0o022) == 0o022  # the process umask is not touched
+    finally:
+        os.umask(before)
 
 
 def test_error_screenshot_has_distinct_name():

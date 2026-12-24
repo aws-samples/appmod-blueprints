@@ -189,6 +189,13 @@ STEPS: dict[str, dict[str, list[str]]] = {
             'a:has-text("Show token")',
         ],
     },
+    # Step 8: the wizard's error flash after Confirm (read, never clicked). On failure the
+    # "Confirm change" page shows "N of M failed to complete." in a Cloudscape error flash.
+    "error_alert": {
+        "semantic": ["role=alert"],
+        "new": ['[data-testid*="flash"]', '[class*="flash-type-error"]'],
+        "old": ['[class*="alert-type-error"]', '.awsui-flash-type-error'],
+    },
     # Spinners that wait_for_stable waits to see gone (a semantic form would add nothing
     # the CSS role selector misses).
     "loading_spinner": {

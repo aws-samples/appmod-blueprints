@@ -65,6 +65,50 @@ def test_find_instance_matches_the_id_at_the_end_of_the_arn():
     assert inst["InstanceArn"] == ARN
 
 
+def _taskfile_instance_id(arn):
+    """The id workshop/Taskfile.yaml passes (IDC_INSTANCE_ID), by running its own sh: line."""
+    import os
+    import subprocess
+
+    taskfile = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "workshop", "Taskfile.yaml",
+    )
+    lines = open(taskfile).read().splitlines()
+    i = next(n for n, ln in enumerate(lines) if ln.strip() == "IDC_INSTANCE_ID:")
+    cmd = lines[i + 1].strip()
+    assert cmd.startswith("sh: ") and "{{.IDC_INSTANCE_ARN}}" in cmd, cmd
+    cmd = cmd[len("sh: "):].replace("{{.IDC_INSTANCE_ARN}}", arn)
+    return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def test_find_instance_accepts_the_bare_id_the_callers_pass():
+    # Pre-review r4 Blocking 1: workshop/Taskfile.yaml and ssm-setup-ide-logs.sh strip
+    # the ssoins- prefix; the ARN keeps it. Both forms must find the instance.
+    arn_id = "ssoins-0123abcdef456789"
+    sso = FakeSso(ids=("ssoins-1111111111111111", arn_id))
+    bare = _taskfile_instance_id(f"arn:aws:sso:::instance/{arn_id}")
+    assert bare == "0123abcdef456789"
+    assert scim.find_instance("us-west-2", bare, sso=sso)["InstanceArn"].endswith(arn_id)
+    assert scim.find_instance("us-west-2", arn_id, sso=sso)["InstanceArn"].endswith(arn_id)
+
+
+def test_find_instance_never_matches_another_instance():
+    sso = FakeSso(ids=("ssoins-0123abcdef456789",))
+    for other in ("0123abcdef45678", "123abcdef456789", "ssoins-0123abcdef45678",
+                  "0123abcdef4567896", "", "ssoins-"):
+        with pytest.raises(RuntimeError, match="not found"):
+            scim.find_instance("us-west-2", other, sso=sso)
+
+
+def test_users_provisioned_accepts_the_bare_id():
+    ids = FakeIds(["user1"])
+    assert scim.verify_users_provisioned(
+        "us-west-2", "0000000000000000", ["user1"], sso=FakeSso(), ids=ids
+    )
+
+
 def test_find_instance_fails_on_an_unknown_id():
     with pytest.raises(RuntimeError, match="ssoins-1111 not found in us-west-2"):
         scim.find_instance("us-west-2", "ssoins-1111", sso=FakeSso())
@@ -101,6 +145,9 @@ class Resp:
         return self._body
 
 
+NO_SLEEP = {"sleep": lambda s: None}
+
+
 @pytest.mark.parametrize(
     "code,match",
     [(401, "not the access token"), (403, "not the access token"), (404, "not a SCIM v2 endpoint")],
@@ -114,7 +161,7 @@ def test_scim_token_check_rejects_what_the_endpoint_refuses(monkeypatch, code, m
 
     monkeypatch.setattr(scim.requests, "get", get)
     with pytest.raises(RuntimeError, match=match):
-        scim.verify_scim_token("https://scim.example.invalid/x/scim/v2/", "tok")
+        scim.verify_scim_token("https://scim.example.invalid/x/scim/v2/", "tok", **NO_SLEEP)
     assert seen == {
         "url": "https://scim.example.invalid/x/scim/v2/ServiceProviderConfig",
         "auth": "Bearer tok",
@@ -126,7 +173,58 @@ def test_scim_token_check_accepts_200(monkeypatch):
     assert scim.verify_scim_token("https://scim.example.invalid/x/scim/v2", "tok")
 
 
-def test_scim_data_is_saved_only_after_the_api_check(tmp_path):
+def _sequence(monkeypatch, answers):
+    calls = []
+
+    def get(url, headers, timeout):
+        a = answers[min(len(calls), len(answers) - 1)]
+        calls.append(a)
+        if isinstance(a, Exception):
+            raise a
+        return Resp(a)
+
+    monkeypatch.setattr(scim.requests, "get", get)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "first", [429, 500, 503, 401, scim.requests.Timeout("t"), scim.requests.ConnectionError("c")]
+)
+def test_scim_token_check_retries_a_transient_answer(monkeypatch, first):
+    # Pre-review r4 Correctness 3: a 429, 5xx, timeout, or a 401 while a new token
+    # propagates, must not discard the token at the first try.
+    calls = _sequence(monkeypatch, [first, first, 200])
+    sleeps = []
+    assert scim.verify_scim_token("https://e/scim/v2", "t", sleep=sleeps.append)
+    assert len(calls) == 3 and sleeps == [2, 4]
+
+
+def test_scim_token_check_gives_up_on_a_401_that_stays(monkeypatch):
+    calls = _sequence(monkeypatch, [401])
+    with pytest.raises(RuntimeError, match="HTTP 401 after 6 tries.*not the access token"):
+        scim.verify_scim_token("https://e/scim/v2", "t", **NO_SLEEP)
+    assert len(calls) == 6
+
+
+def test_scim_token_check_gives_up_on_a_5xx_that_stays(monkeypatch):
+    calls = _sequence(monkeypatch, [503])
+    with pytest.raises(RuntimeError, match="did not answer.*last: HTTP 503"):
+        scim.verify_scim_token("https://e/scim/v2", "t", **NO_SLEEP)
+    assert len(calls) == 6
+
+
+def test_scim_token_check_total_wait_is_about_a_minute():
+    assert 45 <= sum(scim.SCIM_CHECK_DELAYS[: scim.SCIM_CHECK_ATTEMPTS - 1]) <= 90
+
+
+def _mode(p):
+    import os
+    import stat
+
+    return stat.S_IMODE(os.stat(p).st_mode)
+
+
+def test_scim_data_is_kept_owner_only_even_when_the_check_fails(tmp_path):
     out = tmp_path / "scim-data.json"
 
     def refuse(endpoint, token):
@@ -134,15 +232,70 @@ def test_scim_data_is_saved_only_after_the_api_check(tmp_path):
 
     with pytest.raises(RuntimeError) as ei:
         orchestrator.persist_scim_data("https://e", "t", path=str(out), verify=refuse)
-    assert "may have been generated but not read" in str(ei.value)  # the unread-token hint
-    assert not out.exists()
+    assert "kept, unverified" in str(ei.value) and "--scim-only" in str(ei.value)
+    assert "t" not in str(ei.value).split("; ")[0].split()  # the token is not in the error
+    assert json.loads(out.read_text()) == {"endpoint": "https://e", "token": "t", "verified": False}
+    assert _mode(out) == 0o600
 
     calls = []
     data = orchestrator.persist_scim_data(
         "https://e", "t", path=str(out), verify=lambda e, t: calls.append((e, t))
     )
     assert calls == [("https://e", "t")]
-    assert json.loads(out.read_text()) == data == {"endpoint": "https://e", "token": "t"}
+    assert data == {"endpoint": "https://e", "token": "t"}
+    assert json.loads(out.read_text()) == {**data, "verified": True}
+
+
+def test_scim_data_file_is_0600_under_umask_022_and_over_a_0644_file(tmp_path):
+    import os
+
+    old = os.umask(0o022)
+    try:
+        new = tmp_path / "new.json"
+        orchestrator.persist_scim_data("https://e", "t", path=str(new), verify=lambda e, t: None)
+        assert _mode(new) == 0o600
+        existing = tmp_path / "old.json"
+        existing.write_text("{}")
+        os.chmod(existing, 0o644)
+        orchestrator.persist_scim_data(
+            "https://e", "t", path=str(existing), verify=lambda e, t: None
+        )
+        assert _mode(existing) == 0o600
+    finally:
+        os.umask(old)
+
+
+def test_scim_data_never_follows_a_planted_symlink(tmp_path):
+    import os
+
+    target = tmp_path / "elsewhere"
+    target.write_text("keep")
+    link = tmp_path / "scim-data.json"
+    os.symlink(target, link)
+    with pytest.raises(OSError):
+        orchestrator.persist_scim_data("https://e", "t", path=str(link), verify=lambda e, t: None)
+    assert target.read_text() == "keep"
+
+
+def test_scim_only_rechecks_a_token_saved_unverified(tmp_path):
+    p = tmp_path / "scim-data.json"
+    p.write_text(json.dumps({"endpoint": "e", "token": "t", "verified": False}))
+    calls = []
+    assert orchestrator.load_scim_data(str(p), verify=lambda e, t: calls.append((e, t))) == {
+        "endpoint": "e", "token": "t",
+    }
+    assert calls == [("e", "t")]
+    assert json.loads(p.read_text())["verified"] is True
+
+    def refuse(e, t):
+        raise RuntimeError("HTTP 401")
+
+    p.write_text(json.dumps({"endpoint": "e", "token": "t", "verified": False}))
+    with pytest.raises(RuntimeError, match="kept, unverified"):
+        orchestrator.load_scim_data(str(p), verify=refuse)
+    # a file saved before r5 (no "verified" key) or verified is not checked again
+    p.write_text(json.dumps({"endpoint": "e", "token": "t"}))
+    assert orchestrator.load_scim_data(str(p), verify=refuse) == {"endpoint": "e", "token": "t"}
 
 
 def test_export_returns_every_keycloak_username(monkeypatch):
@@ -224,4 +377,5 @@ def test_the_browser_path_uses_the_api_checks():
     assert calls.count("persist_scim_data") == 1  # step 10
     assert calls.count("find_instance") == 1
     assert "export_to_aws_scim" not in calls and "verify_federation_active" not in calls
-    assert "json.dump" not in calls  # the SCIM data is only written after the check
+    assert "json.dump" not in calls and "json.load" not in calls  # via persist/load_scim_data
+    assert calls.count("load_scim_data") == 1  # --scim-only
