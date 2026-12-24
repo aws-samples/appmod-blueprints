@@ -272,8 +272,9 @@ def test_retry_on_a_fresh_host_gets_the_metadata_before_any_token():
     flag = src.index("already_external = source == EXTERNAL")
     guard = src.index("            if not already_external:\n")
     skip = src[flag:guard]
-    assert "if not os.path.exists(AWS_METADATA_FILE):" in skip
-    assert "METADATA_DOWNLOAD_SELECTORS" in skip
-    assert "save_as(AWS_METADATA_FILE)" in skip
-    assert "if not download_btn:\n                        raise RuntimeError(" in skip
+    assert (
+        "if not os.path.exists(AWS_METADATA_FILE):\n"
+        "                    await download_retry_metadata(page, AWS_METADATA_FILE)"
+    ) in skip
+    # Its behaviour (tab, then provider page, else raise) is in test_idc_retry_metadata.
     assert guard < src.rindex("GENERATE_TOKEN_SELECTORS,")  # the step-9 click, not the import

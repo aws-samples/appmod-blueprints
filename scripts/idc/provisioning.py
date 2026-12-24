@@ -102,11 +102,15 @@ GENERATE_TOKEN_SELECTORS = [
 
 
 def provider_link_selectors(name: str = PROVIDER_NAME) -> list[str]:
-    """Selectors for the identity provider's link in the "Identity providers" table."""
+    """Selectors for the identity provider's link in the "Identity providers" table.
+
+    Whole name, any case ("Keycloak" too, never "keycloak-old"), so every step that looks
+    for the provider (retry detection, metadata download, SCIM) agrees on the same link.
+    """
     return [
-        f'table >> role=link[name="{name}"]',
-        # Exact text, quoted: the console's link nests its label, which defeats :text-is().
-        f'table a >> text="{name}"',
+        f'table >> role=link[name="{name}" i]',
+        # Anchored regex: the console's link nests its label, which defeats :text-is().
+        f"table a >> text=/^{re.escape(name)}$/i",
     ]
 
 
