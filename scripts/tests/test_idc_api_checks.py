@@ -397,7 +397,9 @@ def test_export_and_verify_checks_the_exported_users_then_federation(monkeypatch
 
 def test_scim_only_runs_the_api_checks(monkeypatch, tmp_path):
     data = tmp_path / "scim-data.json"
-    data.write_text(json.dumps({"endpoint": "e", "token": "t"}))
+    # bound to this run's instance: --scim-only refuses an unbound file (round 11)
+    data.write_text(json.dumps({"endpoint": "e", "token": "t", "binding":
+                                orchestrator.cache_binding("us-west-2", "0123abcdef456789")}))
     monkeypatch.setattr(orchestrator, "SCIM_DATA_FILE", str(data))
     calls = []
     monkeypatch.setattr(orchestrator, "export_and_verify", lambda *a: calls.append(a))

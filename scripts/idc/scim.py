@@ -136,15 +136,43 @@ def find_instance(region, instance_id, sso=None):
     before any page is opened (sso:ListInstances, already used by the federation check).
     """
     sso = sso or boto3.client("sso-admin", region_name=region)
-    instances = sso.list_instances().get("Instances", [])
     wanted = bare_instance_id(instance_id)
-    for inst in instances:
+    listed = 0
+    for inst in _pages(sso.list_instances, "Instances"):
+        listed += 1
         if wanted and bare_instance_id(inst.get("InstanceArn")) == wanted:
             return inst
     raise RuntimeError(
         f"IAM Identity Center instance {instance_id} not found in {region} "
-        f"({len(instances)} instance(s) listed): check --instance-id and --region"
+        f"({listed} instance(s) listed): check --instance-id and --region"
     )
+
+
+def _pages(call, key, **kwargs):
+    """Every item under ``key`` of a paginated list call, following NextToken to the end.
+
+    The generator stops being read once the caller has what it needs, so no page is
+    requested past the one holding the match.
+    """
+    token = None
+    while True:
+        page = call(**kwargs, **({"NextToken": token} if token else {}))
+        yield from page.get(key) or []
+        token = page.get("NextToken")
+        if not token:
+            return
+
+
+def _users_named(ids, identity_store_id, username):
+    """The identity store users named ``username``, read across every ListUsers page.
+
+    A filtered ListUsers can still answer an empty page with a NextToken; stop at the
+    first page that holds the user.
+    """
+    for user in _pages(ids.list_users, "Users", IdentityStoreId=identity_store_id,
+                       Filters=[{"AttributePath": "UserName", "AttributeValue": username}]):
+        return [user]
+    return []
 
 
 # A token used seconds after Generate token can answer 401 while it propagates; AWS
@@ -227,11 +255,7 @@ def verify_users_provisioned(region, instance_id, usernames, sso=None, ids=None,
             sleep(delays[min(i - 1, len(delays) - 1)])
         still = []
         for name in missing:
-            users = ids.list_users(
-                IdentityStoreId=inst["IdentityStoreId"],
-                Filters=[{"AttributePath": "UserName", "AttributeValue": name}],
-            ).get("Users", [])
-            if not users:
+            if not _users_named(ids, inst["IdentityStoreId"], name):
                 still.append(name)
         missing = still
         if not missing:
@@ -263,10 +287,7 @@ def verify_federation_active(region: str, instance_id: str, expected_username: s
     ids = ids or boto3.client("identitystore", region_name=region)
     identity_store_id = find_instance(region, instance_id, sso=sso)["IdentityStoreId"]
 
-    users = ids.list_users(
-        IdentityStoreId=identity_store_id,
-        Filters=[{"AttributePath": "UserName", "AttributeValue": expected_username}],
-    ).get("Users", [])
+    users = _users_named(ids, identity_store_id, expected_username)
     if not users:
         raise RuntimeError(
             f"Federation verification FAILED: user '{expected_username}' not found in "

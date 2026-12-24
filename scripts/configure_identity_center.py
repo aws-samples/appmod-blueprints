@@ -20,6 +20,7 @@ Flow (see ``idc.orchestrator``):
 Shortcut flags:
   --scim-only            Skip browser automation; run SCIM export using /tmp/scim-data.json
   --keycloak-client-only Skip browser automation; create Keycloak SAML client using /tmp/aws-id.xml
+                         (both take only a file saved for this region, instance and provider)
 """
 
 import argparse

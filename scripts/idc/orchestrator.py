@@ -247,15 +247,26 @@ def cached_metadata_problem(path, binding):
 
 
 def check_manual_binding(saved, binding, what):
-    """The manual flags (--scim-only, --keycloak-client-only) refuse another instance's file.
+    """The manual flags (--scim-only, --keycloak-client-only) take only this run's file.
 
-    A file with no binding (written by main or an earlier round) is taken, as before:
-    these flags name the file to use, and nothing can be fetched again here.
+    These flags fetch nothing: they use the file a failed run left at a fixed /tmp path.
+    On a reused runner that file can belong to another installation, so it is taken only
+    when its binding (see ``cache_binding``) equals this run's. A file with no binding
+    (written by main or before round 10) cannot be told apart from another
+    installation's, so it is refused too, and the run must fetch the file again.
     """
-    if saved is not None and saved != binding:
+    if saved is None:
+        raise RuntimeError(
+            f"{what} has no instance binding (saved by an earlier version), so it may "
+            f"belong to another IAM Identity Center instance: run a full refresh, "
+            f"without --scim-only or --keycloak-client-only, to fetch it again for "
+            f"{binding['instance_id']} in {binding['region']}"
+        )
+    if saved != binding:
         raise RuntimeError(
             f"{what} was saved for another IAM Identity Center instance or provider "
-            f"({saved!r}, this run: {binding!r}): re-run without the flag to fetch it again"
+            f"({saved!r}, this run: {binding!r}): run a full refresh, without "
+            f"--scim-only or --keycloak-client-only, to fetch it again"
         )
 
 
@@ -298,6 +309,7 @@ def load_scim_data(path=None, verify=verify_scim_token, binding=None):
     with open(path) as f:
         saved = json.load(f)
     if binding is not None:
+        # an unbound or another installation's token: refused before any request
         check_manual_binding(saved.get("binding"), binding, f"The SCIM token in {path}")
     data = {"endpoint": saved["endpoint"], "token": saved["token"]}
     if saved.get("verified") is False:

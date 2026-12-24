@@ -26,6 +26,8 @@ from idc import orchestrator  # noqa: E402
 def _run(monkeypatch, tmp_path, create):
     metadata = tmp_path / "aws-id.xml"
     metadata.write_text("<EntityDescriptor/>")
+    # bound to this run's instance: --keycloak-client-only refuses an unbound file (round 11)
+    orchestrator.bind_metadata(str(metadata), orchestrator.cache_binding("us-west-2", "ssoins-test"))
     monkeypatch.setattr(orchestrator, "AWS_METADATA_FILE", str(metadata))
     monkeypatch.setattr(orchestrator, "create_keycloak_saml_client", create)
     monkeypatch.setenv("KC_ADMIN_PASSWORD", "test-only")

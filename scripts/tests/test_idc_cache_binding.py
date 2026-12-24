@@ -117,9 +117,10 @@ def test_scim_only_refuses_another_instance_token_before_any_request(tmp_path):
 
     with pytest.raises(RuntimeError, match="another IAM Identity Center instance"):
         orchestrator.load_scim_data(str(out), verify=no_request, binding=BINDING)
-    # an unbound file (main's format) is still taken: --scim-only names the file to use
+    # round 11: an unbound file (main's format) is refused too, before any request
     out.write_text(json.dumps(DATA))
-    assert orchestrator.load_scim_data(str(out), verify=no_request, binding=BINDING) == DATA
+    with pytest.raises(RuntimeError, match="no instance binding"):
+        orchestrator.load_scim_data(str(out), verify=no_request, binding=BINDING)
     out.write_text(json.dumps({**DATA, "binding": BINDING}))
     assert orchestrator.load_scim_data(str(out), verify=no_request, binding=BINDING) == DATA
 
@@ -214,8 +215,7 @@ def test_cached_metadata_problem(tmp_path):
     assert "without an instance binding" in orchestrator.cached_metadata_problem(path, BINDING)
     orchestrator.bind_metadata(path, OTHER_INSTANCE)
     assert "another IdC instance" in orchestrator.cached_metadata_problem(path, BINDING)
-    # an unreadable side file is a mismatch, never "no binding" (which --keycloak-client-only
-    # takes as main's format)
+    # an unreadable side file is a mismatch, never "no binding"
     open(orchestrator.metadata_binding_path(path), "w").write("{not json")
     assert "another IdC instance" in orchestrator.cached_metadata_problem(path, BINDING)
     orchestrator.bind_metadata(path, BINDING)
@@ -246,7 +246,9 @@ def test_keycloak_client_only_refuses_another_instance_metadata(monkeypatch, tmp
     orchestrator.bind_metadata(str(metadata), BINDING)
     assert run() == {"keycloak_client": "ok"} and len(created) == 1
     os.remove(orchestrator.metadata_binding_path(str(metadata)))  # main's unbound file
-    assert run() == {"keycloak_client": "ok"} and len(created) == 2
+    with pytest.raises(RuntimeError, match="no instance binding"):  # round 11
+        run()
+    assert len(created) == 1
 
 
 # --- 2. the final federation check reads the selected instance -----------------------
