@@ -597,20 +597,32 @@ is a second layer.
    namespace).
 5. **What IAM objects in an application namespace may say.** An admission rule accepts,
    whoever creates them:
-   - A selector targeting an application namespace is accepted only when its `spec.arn`
-     is the platform role for the API groups it lists: the apps role for `iam` (and `eks`,
-     as the section 8 traits use), and the role the platform configures for
-     `bedrockagentcorecontrol` (named by the OAP companion: the L1b AgentCore role,
-     bounded, from platform configuration, never the hub `iam` cluster-management role).
+   - an `IAMRoleSelector` targeting an application namespace only when its `spec.arn` is
+     the platform role for the API groups it lists. A group with no mapped role is
+     rejected. The mapping, from platform configuration, never names the hub `iam`
+     cluster-management role:
+     - `iam` and `eks` (as the section 8 traits use): the apps role of requirement 6;
+     - `bedrockagentcorecontrol`: the AgentCore management role of appmod-2 (#1348 L1b),
+       as the OAP companion cites it, bounded;
+     - `rds`, `ec2`, `s3` and `dynamodb`: a dedicated, bounded application role per
+       group; appmod-1b adds these groups and their roles to the mapping in the same PR
+       that ships the components that emit them;
    - an `iam.services.k8s.aws` `Role` only when `spec.permissionsBoundary` is the platform
      boundary and its name and path are under the prefix reserved for application roles.
 
    Selectors and roles for the `<cluster>` namespaces (`multi-acct`, `kro-clusters`) and
    for platform namespaces are unchanged (to verify: the namespace label that marks
-   application namespaces).
-6. **Application roles are bounded.** The local selectors of the traits and components
-   name a dedicated role, `<prefix>-cluster-mgmt-iam-apps` (name proposed), not
-   `<prefix>-cluster-mgmt-iam`. Its policy allows role and policy writes only on a name or
+   application namespaces). The selectors that the `AppmodService` and `cicd-pipeline`
+   kro RGDs emit in their instance namespaces
+   (`gitops/addons/charts/kro/resource-groups/manifests/appmod-service.yaml`,
+   `gitops/addons/charts/kro/resource-groups/manifests/cicd-pipeline/cicd-pipeline.yaml`) move to the
+   roles of this requirement in appmod-1b, which also adds their groups (such as `ecr`)
+   to the mapping; until that PR, the rule is not enforced on namespaces that hold those
+   kro instances (such as `team-java` and `team-nextjs`).
+6. **Application roles are bounded.** Each local selector of the traits and components
+   names the role of requirement 5 for its API groups, never
+   `<prefix>-cluster-mgmt-iam`. For `iam` and `eks` that is a dedicated apps role,
+   `<prefix>-cluster-mgmt-iam-apps` (name proposed). Its policy allows role and policy writes only on a name or
    path prefix reserved for application roles, only when the request sets the platform
    permissions boundary (`iam:PermissionsBoundary` condition), and does not allow removing
    or changing that boundary. Every ACK `Role` that a trait or component emits sets
@@ -621,7 +633,7 @@ is a second layer.
 7. **Checks**, added to the least-privilege criterion besides "no AccessDenied":
    - render test: every ACK `Role` rendered by an OAM definition carries
      `permissionsBoundary`, and every selector rendered for an application namespace
-     names the apps role; mutations removing either fail;
+     names the role of requirement 5 for its API groups; mutations removing either fail;
    - RBAC render test: the subjects with write verbs on `iamroleselectors` and on ACK
      `iam` kinds in application namespaces are exactly the platform identities;
    - project render test: the Argo CD project rendered by each Backstage template lists
@@ -637,11 +649,13 @@ is a second layer.
      `platform/oam/examples/example-agent-with-browser.yaml`) together with the selectors
      they emit; mutation: dropping one used type from the list fails;
    - IAM admission test: a selector for an application namespace that names a role other
-     than the platform role for its API groups is rejected, an ACK `Role` without the
-     platform boundary or outside the reserved prefix is rejected, and compliant objects
-     are accepted, with one compliant selector case per API group (`iam`, `eks`,
-     `bedrockagentcorecontrol`) (server-side dry run, both as a direct request and under
-     the Argo CD identity); mutation: either rule removed fails;
+     than the role of requirement 5 for its API groups is rejected, a selector that lists
+     a group with no mapped role is rejected, an ACK `Role` without the platform boundary
+     or outside the reserved prefix is rejected, and compliant objects are accepted, with
+     one compliant selector case per API group (`iam`, `eks`, `bedrockagentcorecontrol`,
+     and, from appmod-1b, `rds`, `ec2`, `s3`, `dynamodb` and the groups of the kro RGDs)
+     (server-side dry run, both as a direct request and under the Argo CD identity);
+     mutation: either rule removed fails;
    - live check (section 11.3, step 2): an IAM policy simulation of the apps role denies
      role creation without the boundary, role creation outside the prefix, and boundary
      removal; the workshop workloads still run with no AccessDenied.
@@ -850,8 +864,8 @@ Order:
 |---|---|---|---|---|
 | appmod-0 | appmod | none (outside #1348; extends the L1 matrix to the six label values) | every provider writes `provider: <name>` | none |
 | OAP-1..3 | OAP | L2 `oap_ack_identities`, L7 `oap_ack_agentcore` | identities, OAM CUE and AgentCore on ACK; `global.awsBackend` (L2) and `global.agentcoreBackend` (L7) = allowlist **and** the batch flag; fresh-install switching only (companion design) | appmod-0 for the six-value tests |
-| appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK branch of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5), on `oamIamBackend` (allowlist and L5 flag, section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the apps role, roles with `permissionsBoundary`, tenant RBAC, Backstage project kinds and the Application and IAM admission rules (section 8.1); unknown-provider guard in the charts (section 4.2); `identityBackend` rewritten in the shared form (section 4.3) | appmod-0, #1348 L1, #1330 (boundary policy) |
-| appmod-1b | appmod | L5 `oam_ack` | ACK branch of `s3-bucket`, `dynamodb-table` (`ddbtable-component`), `rds-cluster` (#1348 L5) and `rds-cluster-mysql`, each with its local selector; RDS wiring (section 7); Backstage `rds-cluster` skeleton through the OAM `rds-cluster` component; `s3-bucket` template renamed `s3-bucket-oam-template`, with a backend-neutral title and description (section 9); the Argo CD projects of the `s3-bucket` and `rds-cluster` templates list only the kinds they render (section 8.1, requirement 3) | appmod-1 |
+| appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK branch of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5), on `oamIamBackend` (allowlist and L5 flag, section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the role of requirement 5 for their API groups, roles with `permissionsBoundary`, tenant RBAC, Backstage project kinds and the Application and IAM admission rules (section 8.1); unknown-provider guard in the charts (section 4.2); `identityBackend` rewritten in the shared form (section 4.3) | appmod-0, #1348 L1, #1330 (boundary policy) |
+| appmod-1b | appmod | L5 `oam_ack` | ACK branch of `s3-bucket`, `dynamodb-table` (`ddbtable-component`), `rds-cluster` (#1348 L5) and `rds-cluster-mysql`, each with its local selector; the `rds`, `ec2`, `s3` and `dynamodb` roles and their requirement 5 mapping, and the move of the `AppmodService` and `cicd-pipeline` selectors to those roles (section 8.1); RDS wiring (section 7); Backstage `rds-cluster` skeleton through the OAM `rds-cluster` component; `s3-bucket` template renamed `s3-bucket-oam-template`, with a backend-neutral title and description (section 9); the Argo CD projects of the `s3-bucket` and `rds-cluster` templates list only the kinds they render (section 8.1, requirement 3) | appmod-1 |
 | appmod-2 | appmod | the AgentCore part of #1348 L1b; the rest of L1b (the conditional `prometheusservice` role, `mgmt-roles-verify.sh`, the multi-account trust) stays in #1348 | `<prefix>-cluster-mgmt-bedrockagentcore` role (name proposed in #1348 L1b; Taskfile path proposed there, choice in review) and its selectors in the hub namespace (`multi-acct`) and, if needed, the spoke namespace (`kro-clusters`). No namespace-label selectors for application namespaces: traits and components emit local selectors (appmod-1, appmod-1b) | #1348 L0 (D5 go) |
 | appmod-2b | appmod | L4 `observability_ack` (no #1348 batch names this exclusion; proposed under L4) | `grafana/**` excluded from `kro-manifests` on kro-ack spokes with the flag | live check |
 | (in #1348) | appmod | L3 `karpenter_ack`, L4 `observability_ack` | ACK branches of `karpenter` and `observability-aws` (section 6), designed in #1348 | #1348 L1 |
