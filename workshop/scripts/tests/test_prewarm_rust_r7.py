@@ -136,7 +136,7 @@ def test_post_refused_with_backend_failed_gives_restart_hint(tmp_path):
 
 
 # ── backstage-auth.sh helpers ──────────────────────────────────────────────────────────
-def helper_env(tmp_path, post_code, post_body, task_status="completed"):
+def helper_env(tmp_path, post_code, post_body, task_status="completed", processing_polls=0):
     """Fake curl: POST tasks -> post_body + post_code (as -w '\\n%{http_code}' prints it);
     GET tasks/<id> -> {"status": task_status}; catalog GET -> 200 with -L, 302 without."""
     b = tmp_path / "bin"
@@ -147,7 +147,10 @@ def helper_env(tmp_path, post_code, post_body, task_status="completed"):
         'printf "%s\\n" "$*" >> "$FAKE_T/curl.calls"\n'
         'case "$*" in\n'
         f'  *"-X POST"*"/api/scaffolder/v2/tasks"*) cat "$FAKE_T/post_body"; printf "\\n{post_code}";;\n'
-        f'  *"/api/scaffolder/v2/tasks/"*) printf \'{{"status":"{task_status}"}}\';;\n'
+        '  *"/api/scaffolder/v2/tasks/"*)\n'
+        '    poll=$(grep -c "/api/scaffolder/v2/tasks/" "$FAKE_T/curl.calls")\n'
+        f'    if (( poll <= {processing_polls} )); then echo \'{{"status":"processing"}}\';\n'
+        f'    else echo \'{{"status":"{task_status}"}}\'; fi;;\n'
         '  *"/api/catalog/entities/by-name/template/"*)\n'
         '     case "$*" in *-sLk*) printf 200;; *) printf 302;; esac;;\n'
         '  *) printf 000;;\n'
@@ -187,6 +190,16 @@ def test_scaffolder_success_path_unchanged(tmp_path):
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "abc-123"
     assert any("/api/scaffolder/v2/tasks/abc-123" in c for c in lines(tmp_path, "curl.calls"))
+
+
+@pytest.mark.parametrize("pending_polls,exit_code,sleeps", [(54, 0, 54), (60, 0, 60), (61, 1, 60)])
+def test_scaffolder_gives_a_slow_task_ten_minutes(tmp_path, pending_polls, exit_code, sleeps):
+    env = helper_env(tmp_path, "201", '{"id":"slow-java"}', processing_polls=pending_polls)
+    result = call_helper(tmp_path, env, 'backstage_scaffolder "template:default/cicd-pipeline-gitops" \'{"appname":"java"}\'')
+    assert result.returncode == exit_code, result.stderr
+    assert result.stdout.strip() == "slow-java"
+    assert lines(tmp_path, "sleep.calls") == ["sleep 10"] * sleeps
+    assert ("timed out" in result.stderr) == (exit_code == 1)
 
 
 def test_scaffolder_failed_task_still_returns_1(tmp_path):
