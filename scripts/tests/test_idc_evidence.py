@@ -88,4 +88,16 @@ def test_flag_set_before_generate_token_click():
 def test_flag_set_only_before_the_clicks_and_before_show_token():
     src = open(_ORCH).read()
     assert src.index("token_exposed = True") < src.index('Show token')
-    assert src.count("token_exposed = True") == 2
+    # Enable click, Manage-provisioning Generate token click, provider-page Generate token click.
+    assert src.count("token_exposed = True") == 3
+
+
+def test_flag_set_before_provider_page_generate_token_click():
+    # New console layout: provisioning is per identity provider (Access tokens > Generate token).
+    assert _flag_set_before("name='Generate token'")
+
+
+def test_no_screenshot_taken_while_the_token_dialog_may_be_open():
+    src = open(_ORCH).read()
+    assert "step10.png" not in src
+    assert "if not token_exposed:" in src
