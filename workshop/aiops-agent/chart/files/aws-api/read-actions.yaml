@@ -1,0 +1,142 @@
+# Actions the aws-api-mcp Pod Identity role may call: List*, Get* and Describe* only (a test
+# enforces it). Grouped by what the vendored ops skills need (workshop/aiops-agent/ops-skills).
+#
+# Left out ON PURPOSE (see the addon README, "What the role does not allow"):
+#   - reads whose response can carry data or secrets: bedrock-agentcore:GetAgentRuntime
+#     (environment variables), bedrock:GetAgent / GetAgentVersion / GetPrompt (instructions and
+#     prompt text), lambda/ecs/eks host configuration, CloudWatch Logs content (GetLogEvents,
+#     FilterLogEvents, StartQuery), bedrock-agentcore:ListMemoryRecords (memory content);
+#   - SageMaker descriptions that return container environment, hyperparameters or pipeline
+#     definitions (DescribeTrainingJob, DescribePipeline, DescribeInferenceRecommendationsJob,
+#     DescribeProject): the sagemaker-ai-ops-review check that uses them becomes a visibility limit;
+#   - actions whose verb is not List/Get/Describe even though they only read
+#     (iam:SimulatePrincipalPolicy, cloudtrail:LookupEvents).
+# STILL READABLE and possibly sensitive: sagemaker:DescribeModel and DescribeInferenceComponent
+# (container Environment, needed for the VpcConfig check) and IAM / Organizations policy
+# documents. The system message and the README say so.
+# Skills that need the left-out actions report a visibility limit. A deployment can add List/Get/Describe
+# actions with the chart value awsApiMcp.extraReadActions.
+bedrock:
+- GetFoundationModel
+- GetCustomModel
+- GetGuardrail
+- GetInferenceProfile
+- GetKnowledgeBase
+- GetDataSource
+- GetModelCustomizationJob
+- GetModelInvocationLoggingConfiguration
+- GetPromptRouter
+- GetProvisionedModelThroughput
+- ListAgentAliases
+- ListAgentVersions
+- ListAgents
+- ListCustomModels
+- ListDataSources
+- ListFoundationModels
+- ListGuardrails
+- ListInferenceProfiles
+- ListKnowledgeBases
+- ListModelCustomizationJobs
+- ListPromptRouters
+- ListPrompts
+- ListProvisionedModelThroughputs
+bedrock-agentcore:
+- GetGateway
+- GetGatewayTarget
+- GetMemory
+- ListAgentRuntimeEndpoints
+- ListAgentRuntimeVersions
+- ListAgentRuntimes
+- ListBrowsers
+- ListCodeInterpreters
+- ListGatewayTargets
+- ListGateways
+- ListMemories
+- ListWorkloadIdentities
+sagemaker:
+- DescribeDomain
+- DescribeEndpoint
+- DescribeEndpointConfig
+- DescribeInferenceComponent
+- DescribeModel
+- DescribeNotebookInstance
+- DescribeUserProfile
+- ListApps
+- ListDomains
+- ListEndpointConfigs
+- ListEndpoints
+- ListInferenceComponents
+- ListInferenceRecommendationsJobs
+- ListModels
+- ListNotebookInstanceLifecycleConfigs
+- ListNotebookInstances
+- ListPipelines
+- ListProcessingJobs
+- ListProjects
+- ListStudioLifecycleConfigs
+- ListTags
+- ListTrainingJobs
+- ListTransformJobs
+cloudwatch:
+- DescribeAlarms
+- GetMetricData
+- GetMetricStatistics
+- ListMetrics
+servicequotas:
+- GetAWSDefaultServiceQuota
+- GetServiceQuota
+- ListServiceQuotas
+- ListServices
+application-autoscaling:
+- DescribeScalableTargets
+- DescribeScalingPolicies
+logs:
+- DescribeDeliveries
+- DescribeDeliveryDestinations
+- DescribeDeliverySources
+- DescribeLogGroups
+- DescribeLogStreams
+- DescribeResourcePolicies
+xray:
+- GetTraceSegmentDestination
+ec2:
+- DescribeSubnets
+- DescribeVpcEndpoints
+cloudtrail:
+- GetEventSelectors
+organizations:
+- DescribeOrganization
+- DescribePolicy
+- ListPolicies
+- ListPoliciesForTarget
+iam:
+- GetGroup
+- GetGroupPolicy
+- GetInstanceProfile
+- GetPolicy
+- GetPolicyVersion
+- GetRole
+- GetRolePolicy
+- GetUser
+- GetUserPolicy
+- ListAttachedRolePolicies
+- ListRolePolicies
+- ListRoles
+s3:
+- GetBucketLocation
+- GetBucketPolicy
+kms:
+- DescribeKey
+- GetKeyPolicy
+ecr:
+- DescribeRepositories
+- GetRepositoryPolicy
+ce:
+- GetCostAndUsage
+- GetDimensionValues
+health:
+- DescribeAffectedEntities
+- DescribeEventDetails
+- DescribeEvents
+savingsplans:
+- DescribeSavingsPlans

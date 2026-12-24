@@ -13,6 +13,8 @@ directory only carries what is specific to PEEKS.
 | `chart/files/aiops-agent-app.yaml` | the canonical OAM Application manifest (the only copy); the chart substitutes the `REPLACE_*` tokens at render time. |
 | `chart/README.md` | chart values, image pinning, enable/disable, and placeholder reference. |
 | `skills-overlay/Dockerfile` | bakes `.kiro/skills` into the generic OAP `skills-mcp` image. |
+| `ops-skills/` | optional AI/ML review skills vendored from `aws/tools-for-devops-agent` (Apache-2.0, sample code, pinned commit); see `chart/README.md`, section "AWS read access and Ops skills". |
+| `src/aws-api-mcp/` | optional read-only AWS API MCP server image (off by default). |
 | `src/` | in-repo sources for the generic services (`a2a-chat-ui`, `eks-mcp`, `gitlab-mcp`, `skills-mcp`, `incident-bridge`) so images build without a cross-repo OAP clone. |
 | `buildspec.yaml` / `buildspec-public-ecr.yaml` | CodeBuild: build + push the images (pinned) to a private ECR / the public demo registry. |
 

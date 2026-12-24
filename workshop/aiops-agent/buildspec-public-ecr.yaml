@@ -35,6 +35,9 @@ env:
     EKS_MCP_TAG: "v1"
     GITLAB_MCP_TAG: "v2"
     INCIDENT_BRIDGE_TAG: "v1.6"
+    # v4 has no ops skills (/payload/skills-optional). A publish that carries them must use a NEW
+    # tag (not v1, v1.1, v2, v3, v4) and remove it from the opsSkills guard list in
+    # chart/templates/application.yaml; reusing v4 would make the guard refuse a valid image.
     SKILLS_MCP_TAG: "v4"
     # argocd-status-mcp: chart/values.yaml images.argocdStatusMcp.tag is EMPTY until this is
     # published (empty = component not rendered); set it to this value once pushed.
