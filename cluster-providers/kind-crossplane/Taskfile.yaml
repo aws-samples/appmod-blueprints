@@ -786,6 +786,24 @@ tasks:
       # the imperative argocd:capability Job (create-capability.yaml).
       - printf '{{.C_STEP}}▸ Waiting for EKS Capabilities (argocd/kro/ack) to be Ready...{{.C_RESET}}\n'
       - kubectl wait --for=condition=Ready --timeout=900s capabilities.eks.aws.upbound.io --all
+      # Same grant as kind-kro-ack hub:seed: the ACK capability's access entry carries only
+      # AmazonEKSACKPolicy, which cannot read Secrets, so the secretsmanager controller reports
+      # "kubernetes secret not found" for <spoke>/config and no spoke is registered in Argo CD.
+      # The role is read from the capability (the composition names it
+      # <cluster>-ack-capability-role); EKS created its access entry with the capability.
+      # Ref: https://docs.aws.amazon.com/eks/latest/userguide/capabilities-security.html
+      - cmd: |
+          ACK_ROLE=$(aws eks describe-capability --cluster-name {{.HUB_CLUSTER_NAME}} --capability-name ack --region {{.AWS_REGION}} --query 'capability.roleArn' --output text 2>/dev/null | grep '^arn:' || echo "arn:aws:iam::{{.AWS_ACCOUNT_ID}}:role/{{.HUB_CLUSTER_NAME}}-ack-capability-role")
+          if aws eks associate-access-policy \
+              --cluster-name {{.HUB_CLUSTER_NAME}} \
+              --principal-arn "$ACK_ROLE" \
+              --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSSecretReaderPolicy \
+              --access-scope type=cluster \
+              --region {{.AWS_REGION}} --output text >/dev/null 2>&1; then
+            echo "  ✓ AmazonEKSSecretReaderPolicy associated to $ACK_ROLE"
+          else
+            echo "  ⚠ Could not associate AmazonEKSSecretReaderPolicy to $ACK_ROLE; spokes will not register in Argo CD until it is." >&2
+          fi
       - task: hub:create-mgmt-roles
       - task: secrets-manager:seed
       - task: secrets-manager:seed-keycloak
