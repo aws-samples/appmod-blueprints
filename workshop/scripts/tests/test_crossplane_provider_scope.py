@@ -316,9 +316,10 @@ def docs_of(out, kind):
 @pytest.mark.parametrize("minimal, expected", [
     # The registry enables these five with createIdentity: true (iam/eks are false).
     (None, ("ec2", "rds", "dynamodb", "amp", "grafana")),
-    # kro-ack hub (minimalFootprint "true"): rds and dynamodb are switched off (enabled: false,
-    # see test_crossplane_minimal_footprint.py), so they get no role.
-    ("true", ("ec2", "amp", "grafana")),
+    # kro-ack hub (minimalFootprint "true"): dynamodb is switched off (enabled: false, see
+    # test_crossplane_minimal_footprint.py), so it gets no role. rds stays on the hub for the
+    # Backstage db-cluster-rds template.
+    ("true", ("ec2", "rds", "amp", "grafana")),
 ])
 def test_registry_render_has_no_admin_and_one_scoped_policy_per_provider(tmp_path, minimal, expected):
     vals = registry_values()

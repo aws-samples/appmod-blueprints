@@ -98,7 +98,12 @@ crossplane-base:
     # workload yet. Keep both functions until the trait has a kro/ACK backend. For the same
     # reason provider-aws-dynamodb stays on the spokes: the rust app's KubeVela manifest
     # (applications/rust/deployment/templates/kubevela) uses the dynamodb-table component,
-    # which emits a dynamodb.aws.upbound.io Table there.
+    # which emits a dynamodb.aws.upbound.io Table there. provider-aws-rds stays on the hub
+    # although the measured hub had no rds resource: the default Backstage catalog offers the
+    # db-cluster-rds template (templates/rds-cluster), whose rds.aws.upbound.io SubnetGroup,
+    # Cluster and ClusterInstance are synced to the hub. A Backstage template, or a kro RGD
+    # shipped to the hub, that emits a *.aws.upbound.io kind needs its provider rendered on a
+    # kro-ack hub; test_crossplane_minimal_footprint.py checks it.
     #   enabled: false       off on the hub and the spokes
     #   spokeEnabled: false  off on the spokes only
     #   spokeEnabled: true   with enabled: false, on the spokes only
@@ -107,8 +112,8 @@ crossplane-base:
     # crossplane-base.valuesObject. What stops working on kro-ack while a flag is off:
     #   dynamodb         (hub only) KubeVela component dynamodb-table (ddbtable-component),
     #                    composition dynamodb-table-composition
-    #   rds              KubeVela components rds-cluster and rds-cluster-mysql, the Backstage
-    #                    rds-cluster template, composition rds-aurora-mysql
+    #   rds              (spokes only) KubeVela components rds-cluster and rds-cluster-mysql,
+    #                    composition rds-aurora-mysql
     #   kubernetes       composition xplatformclusters (platform-cluster), provider-kubernetes
     #                    ProviderConfig and its RBAC
     #   celFilter        composition xplatformclusters (platform-cluster)
@@ -137,7 +142,7 @@ crossplane-base:
       rds:
         version: "v2.7.0"
         createIdentity: true
-        enabled: false
+        spokeEnabled: false
       dynamodb:
         version: "v2.7.0"
         createIdentity: true

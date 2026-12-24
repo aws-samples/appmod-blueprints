@@ -39,7 +39,7 @@ COMPOSITION_CHARTS = [os.path.join(REPO, "gitops", "abstractions", "crossplane",
                       for d in ("aws-resources", "platform-cluster", "pod-identity")]
 CORE_VALUES = os.path.join(REPO, "gitops", "addons", "configs", "crossplane", "values.yaml")
 
-HUB_OFF = {"providers": {"rds", "dynamodb", "kubernetes"}, "functions": {"celFilter"}}
+HUB_OFF = {"providers": {"dynamodb", "kubernetes"}, "functions": {"celFilter"}}
 SPOKE_OFF = {"providers": {"rds", "kubernetes", "amp", "ec2", "grafana"},
              "functions": {"celFilter"}}
 PROVIDER_PKG = {"family": "upbound-provider-family-aws", "iam": "provider-aws-iam", "ec2": "provider-aws-ec2",
@@ -126,7 +126,8 @@ def test_kro_ack_hub_renders_only_what_the_hub_uses(tmp_path):
     on_f = set(FUNCTION_PKG) - HUB_OFF["functions"]
     assert names(docs, "Provider") == pkg_names(on_p, PROVIDER_PKG)
     assert names(docs, "Function") == pkg_names(on_f, FUNCTION_PKG)
-    assert names(docs, "PodIdentityAssociation") == {"ec2-provider-pod-identity", "amp-provider-pod-identity",
+    assert names(docs, "PodIdentityAssociation") == {"ec2-provider-pod-identity", "rds-provider-pod-identity",
+                                                      "amp-provider-pod-identity",
                                                       "grafana-provider-pod-identity"}
     assert "function-drc" in names(docs, "DeploymentRuntimeConfig")
 
@@ -195,7 +196,8 @@ FULL_FUNCTIONS = set(FUNCTION_PKG.values())
 # Managed-resource API group -> crossplane-base provider key.
 GROUP_PROVIDER = {"iam.aws.upbound.io": "iam", "ec2.aws.upbound.io": "ec2", "eks.aws.upbound.io": "eks",
                   "rds.aws.upbound.io": "rds", "dynamodb.aws.upbound.io": "dynamodb",
-                  "s3.aws.upbound.io": "s3", "kubernetes.crossplane.io": "kubernetes"}
+                  "s3.aws.upbound.io": "s3", "amp.aws.upbound.io": "amp",
+                  "grafana.aws.upbound.io": "grafana", "kubernetes.crossplane.io": "kubernetes"}
 # Groups served by Crossplane core or by a function, not by a provider.
 CORE_GROUPS = {"protection.crossplane.io", "apiextensions.crossplane.io"}
 
@@ -415,6 +417,62 @@ def test_workshop_kubevela_apps_find_their_providers_on_a_spoke(tmp_path, minima
             for g in set(re.findall(r'"([a-z0-9.-]+\.aws\.upbound\.io)/v', defs[t])):
                 assert PROVIDER_PKG[GROUP_PROVIDER[g]] in provs, \
                     f"minimal={minimal}: {os.path.relpath(app, REPO)} {t} needs {GROUP_PROVIDER[g]} on spokes"
+
+
+BACKSTAGE_TEMPLATES = os.path.join(REPO, "platform", "backstage", "templates")
+KRO_RGDS = os.path.join(REPO, "gitops", "addons", "charts", "kro", "resource-groups", "manifests")
+UPBOUND_GROUP = re.compile(r"([a-z0-9-]+\.aws\.upbound\.io)/v")
+VELA_TYPE = re.compile(r"^\s*(?:- )?type:\s*([a-z0-9-]+)\s*$", re.M)
+
+
+def files_under(path):
+    return [f for f in glob.glob(os.path.join(path, "**", "*"), recursive=True) if os.path.isfile(f)]
+
+
+def hub_consumers():
+    """consumer -> provider keys, for what a hub serves: every Backstage template the default
+    catalog offers (its manifests and the KubeVela types they use are synced to the hub), and
+    every kro RGD (each subtree of resource-groups/manifests is shipped to the hub by one of the
+    kro-*-hub apps)."""
+    defs = kubevela_definitions()
+    catalog = load(os.path.join(BACKSTAGE_TEMPLATES, "catalog-info.yaml"))
+    out = {}
+    for target in catalog["spec"]["targets"]:
+        tdir = os.path.dirname(os.path.normpath(os.path.join(BACKSTAGE_TEMPLATES, target)))
+        if tdir == BACKSTAGE_TEMPLATES:
+            continue  # platform-entities.yaml: entities, no manifests
+        groups = set()
+        for f in files_under(tdir):
+            text = open(f).read()
+            groups |= set(UPBOUND_GROUP.findall(text))
+            if "core.oam.dev" in text:
+                for t in set(VELA_TYPE.findall(text)) & set(defs):
+                    groups |= set(re.findall(r'"([a-z0-9.-]+\.aws\.upbound\.io)/v', defs[t]))
+        out[f"backstage {os.path.relpath(tdir, BACKSTAGE_TEMPLATES)}"] = groups
+    for f in files_under(KRO_RGDS):
+        out[f"rgd {os.path.relpath(f, KRO_RGDS)}"] = set(UPBOUND_GROUP.findall(open(f).read()))
+    for name, groups in out.items():
+        unknown = groups - set(GROUP_PROVIDER)
+        assert not unknown, f"{name}: no provider mapped for {unknown}"
+        out[name] = {GROUP_PROVIDER[g] for g in groups}
+    return out
+
+
+@needs_helm
+@pytest.mark.parametrize("minimal", [False, True])
+def test_hub_backstage_templates_and_rgds_find_their_providers(tmp_path, minimal):
+    """What the default Backstage catalog offers lands on the hub (db-cluster-rds: rds
+    SubnetGroup, Cluster, ClusterInstance), and so do the kro RGDs: every Crossplane provider
+    they emit managed resources for must render on the hub, kro-ack included."""
+    consumers = hub_consumers()
+    assert "rds" in consumers["backstage rds-cluster"]
+    provs = names(render(tmp_path, registry_values(minimal=minimal), "hub"), "Provider")
+    # s3 is not listed in the registry at all (no version, same as before the flags): only the
+    # providers the registry lists are checked
+    listed = set(load(REGISTRY)["crossplane-base"]["valuesObject"]["providers"])
+    for name, keys in consumers.items():
+        for key in keys & listed:
+            assert PROVIDER_PKG[key] in provs, f"minimal={minimal}: {name} needs {PROVIDER_PKG[key]} on the hub"
 
 
 # ---- requests ------------------------------------------------------------------------------
