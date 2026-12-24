@@ -83,8 +83,10 @@ STEPS: dict[str, dict[str, list[str]]] = {
     # Step 5 (wizard) and a retry: the AWS SAML metadata download. Controls that say
     # "Download metadata" first. A control labelled exactly "Download" comes last, as a
     # fallback for a relabelled control: it may be another download on the same page, so
-    # it is tried only after every metadata control, and a control that starts no
-    # download is skipped (see download_metadata).
+    # it is tried only after every metadata control. download_metadata never clicks a
+    # match inside a table or row (a provider named "Partner-Downloads" or "Download"),
+    # skips a control that starts no download, and keeps a file only if it is SAML
+    # metadata (EntityDescriptor).
     "metadata_download": {
         "semantic": [
             'role=button[name=/^Download metadata( file)?$/i]',
@@ -262,6 +264,15 @@ OVERLAY_REMOVE_CSS = '[class*="popover"], [class*="hotspot"], [class*="tutorial-
 OVERLAY_REMOVE_JS = (
     f"document.querySelectorAll({OVERLAY_REMOVE_CSS!r}).forEach(e => e.remove())"
 )
+
+
+# download_metadata leaves out a match inside a table, grid or row: that is a row's
+# content (an identity provider's name link in the Identity providers table), never a
+# page-level download control.
+IN_TABLE_CSS = (
+    'table, [role="table"], [role="grid"], [role="treegrid"], [role="row"], [role="rowgroup"]'
+)
+IN_TABLE_JS = f"e => !!e.closest({IN_TABLE_CSS!r})"
 
 
 def selectors_for(step: str) -> list[str]:

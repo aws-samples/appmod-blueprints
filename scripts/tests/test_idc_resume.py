@@ -201,3 +201,30 @@ def test_a_resumed_run_on_a_fresh_host_gets_the_metadata_before_the_client(monke
     result, calls = _run(monkeypatch, tmp_path, {**DATA, "verified": True}, metadata_saved=False)
     assert result == DATA
     assert fetched == [str(tmp_path / "aws-id.xml")] and ("client",) in calls
+
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        pytest.param({"endpoint": None, "token": "t"}, id="endpoint-null"),
+        pytest.param({"endpoint": 123, "token": "t"}, id="endpoint-number"),
+        pytest.param({"endpoint": DATA["endpoint"], "token": None}, id="token-null"),
+        pytest.param({"endpoint": DATA["endpoint"], "token": ["t"]}, id="token-list"),
+        pytest.param({"endpoint": "", "token": "t"}, id="endpoint-empty"),
+    ],
+)
+def test_a_checked_file_with_a_non_string_value_gives_none_without_a_request(
+    tmp_path, monkeypatch, saved
+):
+    # Pre-review r7 point 1: the real verify_scim_token raised AttributeError on a
+    # non-string endpoint, so every re-run failed until the file was deleted.
+    import requests
+
+    def no_request(*a, **kw):
+        raise AssertionError("no SCIM request for a malformed saved file")
+
+    monkeypatch.setattr(requests, "get", no_request)
+    path = tmp_path / "scim-data.json"
+    path.write_text(json.dumps({**saved, "verified": True}))
+    assert orchestrator.resume_scim_data(str(path)) is None

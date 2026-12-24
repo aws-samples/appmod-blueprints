@@ -204,7 +204,11 @@ def _run_r4(settings_html, provider_html, tmp_path, monkeypatch):
 
     monkeypatch.setattr(orchestrator, "dismiss_overlays", no_overlays)
     out = str(tmp_path / "aws-id.xml")
-    log = {"provider_opened": False, "downloaded": False, "docs_opened": False}
+    log = {"provider_opened": False, "downloaded": False, "docs_opened": False,
+           "wrong_downloaded": False, "settings_loads": 0}
+    # A list serves one page per load of /settings (the last one repeats): the page a
+    # go_back brings back may differ from the first one.
+    pages = settings_html if isinstance(settings_html, list) else [settings_html]
 
     async def run():
         async with async_playwright() as p:
@@ -218,10 +222,25 @@ def _run_r4(settings_html, provider_html, tmp_path, monkeypatch):
             async def handle(route):
                 path = route.request.url[len(BASE):]
                 if path == "/settings":
-                    await route.fulfill(content_type="text/html", body=settings_html)
+                    body = pages[min(log["settings_loads"], len(pages) - 1)]
+                    log["settings_loads"] += 1
+                    # no-store: a go_back reloads the page instead of the back/forward cache
+                    await route.fulfill(
+                        content_type="text/html", body=body,
+                        headers={"Cache-Control": "no-store"},
+                    )
                 elif path == "/provider":
                     log["provider_opened"] = True
                     await route.fulfill(content_type="text/html", body=provider_html)
+                elif path == "/wrong.xml":
+                    log["wrong_downloaded"] = True
+                    await route.fulfill(
+                        body="<html>not the metadata</html>",
+                        headers={
+                            "Content-Type": "application/xml",
+                            "Content-Disposition": 'attachment; filename="wrong.xml"',
+                        },
+                    )
                 elif path == "/docs/saml-metadata":
                     log["docs_opened"] = True
                     await route.fulfill(content_type="text/html", body="<main><h1>Docs</h1></main>")
@@ -337,3 +356,62 @@ def test_the_known_label_still_wins_over_a_bare_download(tmp_path, monkeypatch):
     result, log, content = _run_r4(settings, PROVIDER_WITHOUT_DOWNLOAD, tmp_path, monkeypatch)
     assert result == "Identity source tab", result
     assert content == METADATA
+
+
+# --- r8 ---------------------------------------------------------------------------
+# Pre-review r7 point 4: a control that downloads a file that is not SAML metadata. The
+# file is deleted and the next control is tried; it never stays in place of the metadata.
+WRONG_FIRST = SETTINGS_OLD_WITH_DOWNLOAD.replace(
+    '<a href="/aws-id.xml">',
+    "<button onclick=\"location.href='/wrong.xml'\">Download metadata file</button>"
+    '<a href="/aws-id.xml">',
+)
+
+
+def test_a_downloaded_file_that_is_not_saml_metadata_is_replaced_by_the_next_control(
+    tmp_path, monkeypatch
+):
+    result, log, content = _run_r4(WRONG_FIRST, PROVIDER_WITHOUT_DOWNLOAD, tmp_path, monkeypatch)
+    assert result == "Identity source tab", result
+    assert log["wrong_downloaded"] and log["downloaded"]
+    assert content == METADATA
+
+
+def test_only_a_file_that_is_not_saml_metadata_is_deleted_and_a_console_change(
+    tmp_path, monkeypatch
+):
+    from idc.errors import ConsoleChangedError
+
+    settings = SETTINGS_OLD_NO_DOWNLOAD.replace(
+        "<h2>Provisioning</h2>",
+        "<button onclick=\"location.href='/wrong.xml'\">Download metadata file</button>"
+        "<h2>Provisioning</h2>",
+    )
+    result, log, content = _run_r4(settings, PROVIDER_WITHOUT_DOWNLOAD, tmp_path, monkeypatch)
+    assert isinstance(result, ConsoleChangedError), result
+    assert log["wrong_downloaded"]
+    assert content is None  # the wrong file is not left behind for the next run
+
+
+# Pre-review r7 point 3: the page a go_back brings back shows one control fewer (an SPA
+# still rendering). The loop stops on the bound instead of indexing past the list, and
+# the retry goes on to the provider page.
+TWO_CONTROLS = SETTINGS_PROVIDERS.format(name="keycloak").replace(
+    "<button>Delete</button>",
+    "<button onclick=\"location.href='/docs/saml-metadata'\">Download metadata file</button>"
+    "<button>Download metadata</button><button>Delete</button>",
+)
+ONE_CONTROL = SETTINGS_PROVIDERS.format(name="keycloak").replace(
+    "<button>Delete</button>",
+    "<button onclick=\"location.href='/docs/saml-metadata'\">Download metadata file</button>"
+    "<button>Delete</button>",
+)
+
+
+def test_one_control_fewer_after_go_back_goes_on_to_the_provider_page(tmp_path, monkeypatch):
+    result, log, content = _run_r4(
+        [TWO_CONTROLS, ONE_CONTROL], PROVIDER_WITH_DOWNLOAD, tmp_path, monkeypatch
+    )
+    assert result == "'keycloak' provider page", result
+    assert log["docs_opened"] and log["settings_loads"] >= 2
+    assert log["provider_opened"] and content == METADATA

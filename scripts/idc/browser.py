@@ -13,6 +13,7 @@ unit tests that only need the pure resilience layer.
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import sys
 
@@ -20,7 +21,7 @@ from .constants import ERROR_PAGE_HTML, ERROR_SCREENSHOT, privilege_prefix
 from .errors import ConsoleChangedError
 from .evidence import should_take_error_screenshot, write_private
 from .resilience import retry_nav
-from .selectors import selectors_for
+from .selectors import IN_TABLE_JS, selectors_for
 
 _CHROMIUM_YUM_DEPS = [
     "atk", "at-spi2-atk", "cups-libs", "libdrm", "libxkbcommon",
@@ -198,10 +199,16 @@ async def dismiss_overlays(page):
             break
 
 
-async def visible_candidates(page, selectors, timeout=5000):
+# Every AWS SAML metadata document is an EntityDescriptor (as the Keycloak one step 6
+# checks): any other downloaded file is not the metadata.
+SAML_METADATA_MARKER = b"EntityDescriptor"
+
+
+async def visible_candidates(page, selectors, timeout=5000, skip_in_table=False):
     """Every distinct visible element matching any selector, in selector order.
 
-    Waits up to ``timeout`` for the first one; returns [] when none shows up.
+    Waits up to ``timeout`` for the first one; returns [] when none shows up. With
+    ``skip_in_table``, an element inside a table, grid or row is left out.
     """
     if await find_first_visible(page, selectors, timeout=timeout) is None:
         return []
@@ -214,6 +221,8 @@ async def visible_candidates(page, selectors, timeout=5000):
         for el in handles:
             try:
                 if not await el.is_visible():
+                    continue
+                if skip_in_table and await el.evaluate(IN_TABLE_JS):
                     continue
                 key = await el.evaluate(
                     "e => { if (!e.dataset.idcCandidate) "
@@ -229,11 +238,14 @@ async def visible_candidates(page, selectors, timeout=5000):
 
 
 async def download_metadata(page, path, timeout=10000, download_timeout=10000):
-    """Click each visible metadata-download control until one starts a download.
+    """Click each visible metadata-download control until one downloads the SAML metadata.
 
-    A control that starts no download within ``download_timeout`` (another "Download"
-    on the page, a help link) is skipped, and when it navigated away the page is brought
-    back. Returns True once ``path`` is saved, False when no control downloaded.
+    Only page-level controls count: a match inside a table, grid or row (an identity
+    provider named "Partner-Downloads" or "Download" in the providers table) is never
+    clicked. A control that starts no download within ``download_timeout`` (a help link)
+    is skipped, and when it navigated away the page is brought back. A downloaded file
+    that is not SAML metadata (no ``EntityDescriptor``) is deleted and the next control
+    is tried. Returns True once ``path`` holds the metadata, False when no control gave it.
 
     The controls are looked up again before each click: a navigation (and the go_back)
     replaces the document, so a handle taken before it is detached and its click raises.
@@ -241,9 +253,9 @@ async def download_metadata(page, path, timeout=10000, download_timeout=10000):
     number of clicks.
     """
     selectors = selectors_for("metadata_download")
-    count = len(await visible_candidates(page, selectors, timeout))
+    count = len(await visible_candidates(page, selectors, timeout, skip_in_table=True))
     for i in range(count):
-        candidates = await visible_candidates(page, selectors, timeout)
+        candidates = await visible_candidates(page, selectors, timeout, skip_in_table=True)
         if i >= len(candidates):
             break
         url = page.url
@@ -251,13 +263,19 @@ async def download_metadata(page, path, timeout=10000, download_timeout=10000):
             async with page.expect_download(timeout=download_timeout) as dl:
                 await candidates[i].click()
             await (await dl.value).save_as(path)
-            return True
         except PlaywrightTimeoutError:
             print("A metadata download control started no download: trying the next one.",
                   file=sys.stderr)
             if page.url != url:
                 await page.go_back()
                 await wait_for_stable(page, timeout=download_timeout)
+            continue
+        with open(path, "rb") as f:
+            if SAML_METADATA_MARKER in f.read():
+                return True
+        os.remove(path)
+        print("A metadata download control downloaded a file that is not SAML metadata: "
+              "deleted it, trying the next one.", file=sys.stderr)
     return False
 
 

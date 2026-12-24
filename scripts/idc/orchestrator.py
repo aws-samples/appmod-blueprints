@@ -257,6 +257,8 @@ def resume_scim_data(path=None, verify=None):
         if saved.get("verified") is not True:
             return None
         data = {"endpoint": saved["endpoint"], "token": saved["token"]}
+        if not all(isinstance(v, str) and v for v in data.values()):
+            return None  # verify_scim_token would raise AttributeError on a non-string
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     try:
