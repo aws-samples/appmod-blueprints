@@ -68,8 +68,7 @@ kubectl get podidentityassociation -n {namespace}
 
 ### Kubernetes Native Resources
 
-#### Core Resources (7)
-- **Namespace**: `{namespace}` - Isolated environment for pipeline resources
+#### Core Resources (6)
 - **ServiceAccount**: `{name}-sa` - Service account with IAM role binding
 - **RBAC Role**: `{name}-role` - Kubernetes permissions for CI/CD operations
 - **RoleBinding**: `{name}-rolebinding` - Binds role to service account
@@ -265,17 +264,14 @@ kubectl get jobs -n team-java
 
 ### Cleanup
 
-To remove a CICDPipeline and all its resources:
+To retire the scaffolded pipeline, remove `manifests/kro-cicd-pipeline.yaml` from
+the application's GitOps repository and sync the change. Argo CD prunes the
+instance and kro deletes the resources it manages, including the pipeline's ECR
+repositories with their images. Keep any images you need before retiring it.
+Check the instance after the sync.
 
 ```bash
-# Delete the CICDPipeline instance
-kubectl delete cicdpipeline my-pipeline -n default
-
-# Verify namespace cleanup
-kubectl get namespace my-pipeline-ns
-
-# If namespace is stuck, force cleanup
-kubectl delete namespace my-pipeline-ns --force --grace-period=0
+kubectl get cicdpipeline -n team-java
 ```
 
 ## Development
