@@ -96,6 +96,17 @@ def test_webhook_rejects_http_errors_with_valid_bodies(tmp_path, webhook_contain
     assert "webhook configured" not in result.stdout
 
 
+def test_webhook_reports_only_a_bounded_gitlab_message(tmp_path, webhook_container):
+    detail = 'Invalid URL https://private.example/hook for fixture-token and key"&\n' + "x" * 400
+    body = {"message": {"url": [detail]}, "private_field": "private response data"}
+    result, _ = run_webhook(tmp_path, webhook_container, [(400, json.dumps(body))])
+    header, message = result.stderr.strip().splitlines()
+    assert "HTTP 400" in header
+    assert message.startswith("Invalid URL [URL] for [redacted] and [redacted] ")
+    assert len(message) == 240
+    assert "private" not in result.stderr
+
+
 @pytest.mark.parametrize("last_page,write,expected_method", [
     ((200, EXISTING), (200, '{"id":7}'), "PUT"),
     ((200, "[]"), (201, '{"id":7}'), "POST"),
