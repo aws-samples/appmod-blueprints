@@ -2860,6 +2860,8 @@ spec:
           # :initial hourly. A non-nil ttlStrategy on the Workflow spec overrides the
           # template's, so the object persists and the build runs exactly once.
           ttlStrategy: {}
+          # A failed build retains its original WorkflowTemplate in status. After a template
+          # update, use argo resubmit <failed-workflow> -n <team-namespace> for a fresh run.
           workflowTemplateRef:
               name: ${cicdworkflow.metadata.name}
               namespace: ${schema.metadata.namespace}
