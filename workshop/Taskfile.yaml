@@ -2928,14 +2928,16 @@ tasks:
         command -v jq >/dev/null 2>&1 || { echo "ERROR: idc:configure needs jq."; exit 1; }
         # A pin (WORKSHOP_STACK_NAME) that does not resolve to its stack's own Lambda stops the
         # IdC step here, before the instance-profile fallback below: that fallback would write
-        # the IDE profile's credentials into the workshop's credentials parameter. The failure
+        # the IDE profile's credentials into the workshop's credentials parameter. A pin whose
+        # console role is not found in the stack, or whose Lambda returns no credentials, stops
+        # the same way (below) rather than take a role by name or read an earlier session. The failure
         # is recorded in the status file first. IDC_STRICT=true (the standalone default) exits
         # 1; IDC_STRICT=false (post-install, install:remote:idc) exits 0 and the later steps of
         # this task, which read that marker, do nothing, so the install goes on.
         IDC_STATUS="${IDC_STATUS_FILE:-/tmp/idc-configure-status}"
         rm -f "$IDC_STATUS.stopped"
         idc_stop() {
-          echo "ERROR: $1 Nothing was invoked; /{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials was not written."
+          echo "ERROR: $1 ${2:-Nothing was invoked; /{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials was not written.}"
           echo "FAILED $(date -u +%FT%TZ)" > "$IDC_STATUS"
           : > "$IDC_STATUS.stopped"
           if [ "{{.IDC_STRICT | default "true"}}" = "true" ]; then exit 1; fi
@@ -3105,6 +3107,11 @@ tasks:
             fi
             case "$ROLE_ARN" in
               ""|None)
+                # Pinned: the first SharedRole by name may be another workshop's, and the Lambda
+                # would store that role's session in this workshop's credentials parameter.
+                if [ -n "${WORKSHOP_STACK_NAME:-}" ]; then
+                  idc_stop "the console role of stack $STACK could not be resolved (cache, IdcConsoleRole, SharedRoleArn output, SharedRole resource; see any WARN above); WORKSHOP_STACK_NAME is set, so it is not looked up by name."
+                fi
                 ROLE_ARN=$(aws iam list-roles --region {{.AWS_REGION}} \
                   --query "Roles[?contains(RoleName,'SharedRole')].Arn | [0]" \
                   --output text 2>/dev/null | grep -o 'arn:aws[a-z-]*:iam::[^[:space:]]*' | head -1) || ROLE_ARN=""
@@ -3126,10 +3133,12 @@ tasks:
             echo "  DEBUG: LAMBDA_ARN=$LAMBDA_ARN ROLE_ARN=$ROLE_ARN"
             case "$ROLE_ARN" in
               "")
-                echo "WARN: SharedRole ARN not found — falling back to instance profile."
+                echo "WARN: no console role found; the Lambda is not invoked. The run reads /{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials as it is (an earlier session, or nothing)."
               ;;
               *)
                 PAYLOAD=$(python3 -c "import json; print(json.dumps({'RequestType':'Update','RoleArn':'$ROLE_ARN','ParameterPrefix':'/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials','SessionDuration':'3600'}))")
+                # A response file left by an earlier run must not pass for this run's.
+                rm -f /tmp/lambda-response.json
                 aws lambda invoke --function-name "$LAMBDA_ARN" --payload "$PAYLOAD" \
                   --cli-binary-format raw-in-base64-out \
                   --region {{.AWS_REGION}} /tmp/lambda-response.json > /dev/null 2>&1 || true
@@ -3138,6 +3147,11 @@ tasks:
                 else
                   echo "WARN: Lambda invocation did not return credentials (the IDE role may not invoke it: use facilitator credentials)."
                   cat /tmp/lambda-response.json 2>/dev/null || true
+                  # Pinned: the parameter then holds an earlier session (or another workshop's
+                  # with the same prefix), not one from this run. Do not read it.
+                  if [ -n "${WORKSHOP_STACK_NAME:-}" ]; then
+                    idc_stop "the Lambda of stack $STACK returned no credentials." "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials is not read: it would hold an earlier session, not one from this run."
+                  fi
                 fi
               ;;
             esac

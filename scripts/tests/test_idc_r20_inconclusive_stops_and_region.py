@@ -222,7 +222,8 @@ def workshop(tmp_path):
     bindir.mkdir()
     for name, body in (("aws", FAKE_AWS.format(python=sys.executable)),
                        ("python3", FAKE_PY.format(python=sys.executable)),
-                       ("curl", FAKE_CURL), ("yum", "#!/bin/sh\nexit 0\n"),
+                       ("curl", FAKE_CURL),
+                       ("yum", '#!/bin/sh\necho "yum $*" >> "$FAKE_AWS_LOG"\n'),
                        ("sudo", '#!/bin/sh\n"$@"\n')):
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
@@ -252,12 +253,16 @@ UNRESOLVED = {
 }
 NEVER = ("ssm put-parameter", "curl ", "ssm get-parameter", "ssm delete-parameter",
          "lambda list-functions", "lambda invoke", "sso-admin", "identitystore",
-         "python3 -m pip", "python3 -m playwright")
+         "python3 -m pip", "python3 -m playwright", "yum ")
+# The progress lines of the skipped steps.
+NEVER_SAID = ("Installing Playwright", "Running IDC", "Syncing admin group members")
 
 
-def _assert_nothing_written(log):
+def _assert_nothing_written(log, out=""):
     for call in NEVER:
         assert call not in log, (call, log)
+    for line in NEVER_SAID:
+        assert line not in out, (line, out)
 
 
 @pytest.mark.parametrize("case", sorted(UNRESOLVED))
@@ -266,7 +271,7 @@ def test_install_records_the_failure_and_goes_on(workshop, case):
     assert rc == 0 and "AFTER-POST-INSTALL" in out, out
     assert status.startswith("FAILED "), (status, out)
     assert "/peeks/keycloak-idc-integration-credentials was not written" in out, out
-    _assert_nothing_written(log)
+    _assert_nothing_written(log, out)
 
 
 @pytest.mark.parametrize("case", sorted(UNRESOLVED))
@@ -276,7 +281,7 @@ def test_strict_run_records_the_failure_and_exits_1(workshop, case, how):
     rc, out, log, status = workshop(UNRESOLVED[case], pin="peeks-workshop", task=task, args=args)
     assert rc != 0 and "AFTER-POST-INSTALL" not in out, out
     assert status.startswith("FAILED "), (status, out)
-    _assert_nothing_written(log)
+    _assert_nothing_written(log, out)
 
 
 @pytest.fixture
