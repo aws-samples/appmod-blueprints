@@ -83,6 +83,19 @@ def test_webhook_setup(tmp_path, webhook_container, listing, write, methods, suc
             assert body["push_events"] and body["push_events_branch_filter"] == "main"
 
 
+@pytest.mark.parametrize("listing,write,method,code", [
+    ((500, "[]"), None, "GET", 500),
+    ((200, "[]"), (400, '{"id":7}'), "POST", 400),
+    ((200, EXISTING), (403, '{"id":7}'), "PUT", 403),
+])
+def test_webhook_rejects_http_errors_with_valid_bodies(tmp_path, webhook_container, listing, write, method, code):
+    result, calls = run_webhook(tmp_path, webhook_container, [listing], write)
+    assert result.returncode != 0
+    assert f"webhook {method} failed" in result.stderr and f"HTTP {code}" in result.stderr
+    assert calls[-1][0] == method
+    assert "webhook configured" not in result.stdout
+
+
 @pytest.mark.parametrize("last_page,write,expected_method", [
     ((200, EXISTING), (200, '{"id":7}'), "PUT"),
     ((200, "[]"), (201, '{"id":7}'), "POST"),
