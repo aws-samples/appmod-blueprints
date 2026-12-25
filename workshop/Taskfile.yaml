@@ -3195,7 +3195,7 @@ tasks:
           printf '{{.C_OK}}✓ IDC configured with Keycloak federation and SCIM sync.{{.C_RESET}}\n'
           echo "SUCCESS $(date -u +%FT%TZ)" > "$IDC_STATUS_FILE"
         else
-          printf '{{.C_ERR}}⚠ IDC configuration failed. Federation is NOT active — ArgoCD SSO will not work. Re-run from the workshop directory: %s, with credentials that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator credentials; the IDE role cannot). Plain task idc:configure skips once the git user is in the identity store; with IDC_CONFIGURE_SKIP=true the command does nothing.{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
+          printf '{{.C_ERR}}⚠ IDC configuration failed. Federation is NOT active — ArgoCD SSO will not work. Re-run from the workshop directory: %s, with credentials that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator credentials; the IDE role cannot). Plain task idc:configure skips once the git user is in the identity store; with IDC_CONFIGURE_SKIP=true the command does nothing. If the stack was installed with IDC_CONFIGURE_SKIP=true, run export IDC_CONFIGURE_SKIP=true in this shell first.{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
           echo "FAILED $(date -u +%FT%TZ)" > "$IDC_STATUS_FILE"
           # Standalone `task idc:configure` hard-fails by default (an operator re-run must
           # not report success on failure). `post-install` (the `task install` path)

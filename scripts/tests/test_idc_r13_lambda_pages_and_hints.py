@@ -77,9 +77,17 @@ class _FakeSSM:
         return {"Parameter": {"Value": json.dumps({"AccessKeyId": "AKIDEXAMPLE"})}}
 
 
+class _NoStacks:
+    """No workshop stack: the refresh falls back to the function name (round 16)."""
+
+    def describe_stacks(self, **kwargs):
+        return {"Stacks": []}
+
+
 def _run_refresh(monkeypatch, tmp_path, pages, ssm=None):
     lam = _FakeLambda(pages)
-    clients = {"lambda": lam, "ssm": ssm or _FakeSSM()}
+    clients = {"lambda": lam, "ssm": ssm or _FakeSSM(), "cloudformation": _NoStacks()}
+    monkeypatch.delenv("WORKSHOP_STACK_NAME", raising=False)
     monkeypatch.setattr(credentials.boto3, "client", lambda name, **k: clients[name])
     monkeypatch.setattr(credentials, "ASSUME_ROLE_CREDENTIALS_FILE", str(tmp_path / "c.json"))
     credentials._refresh_credentials_via_lambda()
@@ -102,13 +110,14 @@ def test_refresh_finds_the_integration_function_on_page_two(monkeypatch, tmp_pat
     assert lam.invoked == [TARGET]
 
 
-def test_refresh_stops_reading_pages_once_the_function_is_found(monkeypatch, tmp_path):
+def test_refresh_by_name_reads_every_page_to_rule_out_a_second_match(monkeypatch, tmp_path):
+    # round 16: the by-name fallback refuses two matches, so it reads to the last page
     pages = {
         None: {"Functions": [{"FunctionName": TARGET}], "NextMarker": "m1"},
-        "m1": {"Functions": [{"FunctionName": "never-read"}]},
+        "m1": {"Functions": [{"FunctionName": "not-a-match"}]},
     }
     lam = _run_refresh(monkeypatch, tmp_path, pages)
-    assert lam.markers == [None]
+    assert lam.markers == [None, "m1"]
     assert lam.invoked == [TARGET]
 
 
@@ -126,10 +135,10 @@ def test_refresh_finds_the_integration_function_mid_page_one(monkeypatch, tmp_pa
     first = _others("other", 25) + [{"FunctionName": TARGET}] + _others("tail", 24)
     pages = {
         None: {"Functions": first, "NextMarker": "m1"},
-        "m1": {"Functions": [{"FunctionName": "never-read"}]},
+        "m1": {"Functions": [{"FunctionName": "not-a-match"}]},
     }
     lam = _run_refresh(monkeypatch, tmp_path, pages)
-    assert lam.markers == [None]
+    assert lam.markers == [None, "m1"]
     assert lam.invoked == [TARGET]
 
 
@@ -230,7 +239,7 @@ def test_keycloak_client_only_without_metadata_says_missing(monkeypatch, tmp_pat
 
 def test_saved_token_hint_says_run_from_the_repository_root():
     hint = orchestrator.saved_token_hint("/tmp/scim-data.json")
-    assert "from the repository root, scripts/configure_identity_center.py" in hint
+    assert "from the repository root, python3 scripts/configure_identity_center.py" in hint
 
 
 # --- N4. re-export the skip knob in the retry shell ------------------------------------

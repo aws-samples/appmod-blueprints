@@ -311,7 +311,7 @@ def saved_token_hint(path):
     return (
         f"the endpoint and token read from the console are kept, unverified, in {path} "
         "(owner-only). Once the endpoint answers, finish with that token: re-run, from the "
-        "repository root, scripts/configure_identity_center.py with the arguments task idc:configure gives it "
+        "repository root, python3 scripts/configure_identity_center.py with the arguments task idc:configure gives it "
         "(--region, --instance-id, --keycloak-dns, --verify-username) and KC_ADMIN_PASSWORD "
         "set, plus --scim-only (never for a stack run with IDC_CONFIGURE_SKIP=true). If the "
         "value is not the token, delete that token on the identity provider page (Access "
