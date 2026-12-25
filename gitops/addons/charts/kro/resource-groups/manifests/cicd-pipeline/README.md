@@ -285,11 +285,13 @@ kubectl get jobs -n team-java
 
 ### Cleanup
 
-To retire the scaffolded pipeline, remove `manifests/kro-cicd-pipeline.yaml` from
-the application's GitOps repository and sync the change. Argo CD prunes the
-instance and kro deletes the resources it manages, including the pipeline's ECR
-repositories with their images. Keep any images you need before retiring it.
-Check the instance after the sync.
+To retire the Java pipeline, remove `manifests/kro-cicd-pipeline.yaml` from the
+`java-cicd` GitOps repository and sync the change. Argo CD prunes the instance
+and kro deletes its resources, including both ECR repositories and their images.
+Running pods keep running. Workloads managed by `java-dev-cd` and `java-prod-cd`
+will fail future pulls of an image deleted from the main repository. If those
+workloads must keep running, copy the images and update their deployment
+references before retiring the pipeline. Check the instance after the sync.
 
 ```bash
 kubectl get cicdpipeline -n team-java
