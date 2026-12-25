@@ -14,3 +14,28 @@ kargo:
   api:
     ingress:
       enabled: false
+    # Memory requests for every Kargo component (the upstream chart sets none, so the
+    # pods are BestEffort). Sized from observed use on a hub at rest: 18-28Mi each.
+    # No CPU request on purpose: the chart derives GOMAXPROCS from limits.cpu, or from
+    # requests.cpu when only a request is set, so a 10m CPU request would pin Kargo to a
+    # single core. With a memory request alone the pods are Burstable and GOMAXPROCS
+    # keeps following the node.
+    resources:
+      requests:
+        memory: 64Mi
+  controller:
+    resources:
+      requests:
+        memory: 64Mi
+  externalWebhooksServer:
+    resources:
+      requests:
+        memory: 48Mi
+  managementController:
+    resources:
+      requests:
+        memory: 48Mi
+  webhooksServer:
+    resources:
+      requests:
+        memory: 48Mi

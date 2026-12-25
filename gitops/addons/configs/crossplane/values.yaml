@@ -1,11 +1,42 @@
 # Crossplane Core HA Configuration
 replicas: 2
 
-resources:
+# Sizing, from a 25 min sample (n=50) of a hub at rest, working set (kubectl top). measured =
+# read from the cluster, inferred = chosen from it.
+#   crossplane memory request 640Mi: the leader's p95 is 598Mi (max 601Mi), the standby's
+#     15Mi (measured). Both replicas share one request, so the standby over-reserves.
+#     Was the 256Mi chart default, which the leader exceeds by 2.3x. The limit stays 1024Mi
+#     (leader p95 = 58% of it, measured); the core pod has no GOMEMLIMIT of its own, the chart
+#     sets it to the limit.
+#   crossplane cpu request 100m: leader p95 15m, max 124m (measured); unchanged chart default.
+#   rbac-manager memory request 64Mi: p95 31Mi, 10Mi on the standby (measured), about 2x. The
+#     512Mi limit and 100m cpu limit are unchanged: it generates roles for the provider
+#     CRDs at install (inferred), which was not measured. cpu request 50m is inferred (p95 2m).
+# None of this covers the install-time peak: the window is a hub at rest.
+# This file is the spoke spec (spoke leader recommendation 550Mi). On the hub the registry
+# (addons/registry/platform.yaml, crossplane valuesObject) raises the crossplane memory to
+# request 1100Mi / limit 1800Mi: a later fresh kro-ack hub ran its leader at 656Mi at rest and
+# 712Mi at install (2026-12, two hubs, 22 h), above the 640Mi here.
+#
+# Pod resources. The crossplane chart reads `resourcesCrossplane` and
+# `resourcesRBACManager` (top-level keys); a `resources:` key here, or one under
+# `rbacManager:`, is silently ignored and the chart defaults apply. The values below
+# are the chart defaults that already run today, made explicit so that this file is
+# where they are changed. `resourcesCrossplane` also sizes the crossplane-init container.
+resourcesCrossplane:
   requests:
     cpu: 100m
-    memory: 256Mi
+    memory: 640Mi
   limits:
+    cpu: 500m
+    memory: 1024Mi
+
+resourcesRBACManager:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 100m
     memory: 512Mi
 
 nodeSelector:
@@ -32,12 +63,7 @@ podDisruptionBudget:
 # RBAC Manager HA
 rbacManager:
   replicas: 2
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      memory: 256Mi
+  # Resources: see resourcesRBACManager above (not read under this key).
   nodeSelector:
     karpenter.sh/nodepool: system
   tolerations:
