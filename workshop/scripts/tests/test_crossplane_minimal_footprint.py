@@ -23,6 +23,7 @@ Run:  python -m pytest workshop/scripts/tests/test_crossplane_minimal_footprint.
 import copy
 import fnmatch
 import glob
+import json
 import os
 import re
 import shutil
@@ -477,12 +478,39 @@ def test_hub_backstage_templates_and_rgds_find_their_providers(tmp_path, minimal
             assert PROVIDER_PKG[key] in provs, f"minimal={minimal}: {name} needs {PROVIDER_PKG[key]} on the hub"
 
 
-def spoke_rgds():
-    """RGD file -> provider keys, for every RGD the kro-manifests app ships to spokes (the
-    resource-groups/manifests tree minus its `exclude` globs; dev, prod and every spoke built by
-    the EksclusterWithVpc RGD set enable_kro_manifests)."""
+def fill_go_template(tmp_path, expr, labels, name="tpl"):
+    """Fill an ApplicationSet goTemplate string for a cluster secret with these labels, through
+    Helm's `tpl` (Helm's sprig set is the one ArgoCD's goTemplate uses)."""
+    chart = tmp_path / f"{name}chart"
+    (chart / "templates").mkdir(parents=True, exist_ok=True)
+    (chart / "Chart.yaml").write_text("apiVersion: v2\nname: tpl\nversion: 0.1.0\n")
+    (chart / "templates" / "out.yaml").write_text(
+        'out: {{ tpl .Values.tmpl (dict "metadata" (dict "labels" .Values.labels)) | quote }}\n')
+    vals = tmp_path / f"{name}.json"
+    vals.write_text(json.dumps({"tmpl": expr, "labels": labels}))
+    out = subprocess.run(["helm", "template", "t", str(chart), "-f", str(vals)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return yaml.safe_load(out.stdout)["out"]
+
+
+# Labels of a spoke cluster secret, by provider. kro spokes get provider=kro-ack from the
+# EksclusterWithVpc RGD; kind-crossplane spokes and older or bring-your-own ones carry no
+# provider label, or another value.
+SPOKE_LABELS = {"kro-ack": {"fleet_member": "workload", "provider": "kro-ack"},
+                "crossplane": {"fleet_member": "workload", "provider": "crossplane"},
+                "unlabeled": {"fleet_member": "workload"}}
+GRAFANA_RGD = "grafana/amg-workspace-rgd.yaml"
+
+
+def spoke_rgds(tmp_path, labels):
+    """RGD file -> provider keys, for every RGD the kro-manifests app ships to a spoke with these
+    labels (the resource-groups/manifests tree minus its `exclude` globs, the go template filled
+    for that spoke; dev, prod and every spoke built by the EksclusterWithVpc RGD set
+    enable_kro_manifests)."""
     entry = load(REGISTRY)["kro-manifests"]
-    excl = entry["directory"]["exclude"].strip("{}").split(",")
+    excl = fill_go_template(tmp_path, entry["directory"]["exclude"], labels)
+    assert excl.startswith("{") and excl.endswith("}") and "{{" not in excl, excl
+    excl = excl.strip("{}").split(",")
     out = {}
     for f in files_under(KRO_RGDS):
         rel = os.path.relpath(f, KRO_RGDS)
@@ -496,18 +524,37 @@ def spoke_rgds():
 
 
 @needs_helm
-@pytest.mark.parametrize("minimal", [False, True])
-def test_spoke_rgds_find_their_providers(tmp_path, minimal):
+@pytest.mark.parametrize("spoke", ["kro-ack", "crossplane", "unlabeled"])
+def test_spoke_rgds_find_their_providers(tmp_path, spoke):
     """An RGD whose graph references a kind that is not installed stays Ready=False and holds the
     app's sync waves (see the amp-incident exclusion in the registry): every Crossplane provider
-    an RGD shipped to spokes references must render on a spoke, kro-ack included."""
-    rgds = spoke_rgds()
+    an RGD shipped to a spoke references must render on that spoke. minimalFootprint follows the
+    same provider=kro-ack label as the exclude."""
+    rgds = spoke_rgds(tmp_path, SPOKE_LABELS[spoke])
     assert "eks/rg-eks-vpc.yaml" in rgds, sorted(rgds)  # the scan is not empty
-    provs = names(render(tmp_path, registry_values(minimal=minimal), "spoke"), "Provider")
+    provs = names(render(tmp_path, registry_values(minimal=spoke == "kro-ack"), "spoke"), "Provider")
     listed = set(load(REGISTRY)["crossplane-base"]["valuesObject"]["providers"])
     for rel, keys in rgds.items():
         for key in keys & listed:
-            assert PROVIDER_PKG[key] in provs, f"minimal={minimal}: rgd {rel} needs {PROVIDER_PKG[key]} on spokes"
+            assert PROVIDER_PKG[key] in provs, f"{spoke}: rgd {rel} needs {PROVIDER_PKG[key]} on spokes"
+
+
+@needs_helm
+def test_spoke_rgd_exclusion_follows_the_provider_label(tmp_path):
+    """observability-aws can emit GrafanaWorkspaceWithVpc on any spoke: the grafana RGD leaves only
+    the kro-ack spokes, where its ec2 and grafana providers do not run. kind-crossplane and
+    unlabeled spokes keep it, and the three spokes get the same RGDs apart from it."""
+    shipped = {k: set(spoke_rgds(tmp_path, v)) for k, v in SPOKE_LABELS.items()}
+    assert GRAFANA_RGD not in shipped["kro-ack"], sorted(shipped["kro-ack"])
+    assert GRAFANA_RGD in shipped["crossplane"], sorted(shipped["crossplane"])
+    assert GRAFANA_RGD in shipped["unlabeled"], sorted(shipped["unlabeled"])
+    assert shipped["crossplane"] == shipped["unlabeled"]
+    grafana = {r for r in shipped["unlabeled"] if r.startswith("grafana/")}
+    assert shipped["kro-ack"] == shipped["unlabeled"] - grafana
+    # the same label test as minimalFootprint, which turns the ec2 and grafana providers off
+    v = load(REGISTRY)["crossplane-base"]["valuesObject"]
+    cond = regex_template(v["minimalFootprint"])[0]
+    assert load(REGISTRY)["kro-manifests"]["directory"]["exclude"].startswith("{{ if " + cond + " }}")
 
 
 # ---- requests ------------------------------------------------------------------------------

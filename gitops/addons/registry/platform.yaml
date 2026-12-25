@@ -291,12 +291,14 @@ kro-manifests:
   path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/kro/resource-groups/manifests'
   directory:
     recurse: true
-    # grafana/** is excluded like amp-incident/**: its graph references ec2.aws.upbound.io and
-    # grafana.aws.upbound.io, whose providers do not run on kro-ack spokes (crossplane-base
-    # spokeEnabled: false). A missing kind keeps the RGD Ready=False and holds this app's later
-    # sync waves (eks/rg-eks-vpc.yaml is wave 1). The RGD is only instantiated on the hub, by
-    # observability-aws, which kro-manifests-hub serves. Guarded by test_spoke_rgds_find_their_providers.
-    exclude: '{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,grafana/**}'
+    # On spokes labelled provider=kro-ack (same test as crossplane-base minimalFootprint) grafana/**
+    # is also excluded: its graph references ec2.aws.upbound.io and grafana.aws.upbound.io, whose
+    # providers do not run there (crossplane-base spokeEnabled: false). A missing kind keeps the
+    # RGD Ready=False and holds this app's later sync waves (eks/rg-eks-vpc.yaml is wave 1).
+    # kind-crossplane and unlabeled spokes run every provider and keep the RGD, as before.
+    # Keep the two lists identical apart from grafana/**. Guarded by
+    # test_spoke_rgd_exclusion_follows_the_provider_label and test_spoke_rgds_find_their_providers.
+    exclude: '{{ if eq (index .metadata.labels "provider" | default "") "kro-ack" }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,grafana/**}{{ else }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**}{{ end }}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
