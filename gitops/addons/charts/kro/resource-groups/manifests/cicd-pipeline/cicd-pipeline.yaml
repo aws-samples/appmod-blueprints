@@ -1101,6 +1101,13 @@ spec:
                        name: ${schema.spec.name}-config
 
              - name: setup-gitlab-webhook
+               retryStrategy:
+                 limit: "3"
+                 retryPolicy: Always
+                 expression: "lastRetry.status == 'Error' || lastRetry.exitCode == '75'"
+                 backoff:
+                   duration: "5s"
+                   factor: "2"
                metadata:
                  annotations:
                    karpenter.sh/do-not-disrupt: "true"
@@ -1130,9 +1137,9 @@ spec:
                      gitlab_request() {
                        method=$1 expected=$2 url=$3
                        shift 3
-                       code=$(curl -ksS -X "$method" -o "$response" -w '%{http_code}' \
+                       code=$(curl -ksS --max-time 30 -X "$method" -o "$response" -w '%{http_code}' \
                          -H "Authorization: Bearer $GITLAB_TOKEN" -H 'Content-Type: application/json' \
-                         "$@" "$url")
+                         "$@" "$url") || exit 75
                        if [ "$code" != "$expected" ]; then
                          detail=$(jq -nr '
                            input | .message // .error | [.. | strings] | join(" ")
@@ -1142,7 +1149,7 @@ spec:
                            | gsub("[[:cntrl:]]"; " ") | .[:240]' "$response" 2>/dev/null || true)
                          echo "GitLab webhook $method failed for $GITLAB_USERNAME/$APPLICATION_NAME (HTTP $code, expected $expected)" >&2
                          if [ -n "$detail" ]; then printf '%s\n' "$detail" >&2; fi
-                         exit 1
+                         case "$code" in 429|5??) exit 75 ;; *) exit 1 ;; esac
                        fi
                      }
 
