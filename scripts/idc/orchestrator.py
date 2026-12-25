@@ -248,7 +248,7 @@ def cached_metadata_problem(path, binding):
     return None
 
 
-def check_manual_binding(saved, binding, what):
+def check_manual_binding(saved, binding, what, missing=False):
     """The manual flags (--scim-only, --keycloak-client-only) take only this run's file.
 
     These flags fetch nothing: they use the file a failed run left at a fixed /tmp path.
@@ -261,7 +261,15 @@ def check_manual_binding(saved, binding, what):
     flag, and the workshop task is no such run once the git user is in the identity
     store (its status: gate skips it), so the hint is the guarded --force
     retry (``IDC_RETRY_HINT``), plus the token-slot advice, since that run generates a token.
+    ``missing`` says the file itself is absent, which gets the same advice under its own name.
     """
+    if missing:
+        raise RuntimeError(
+            f"{what} is missing: no earlier run of this flow saved it on this runner. "
+            f"Fetch it for {binding['instance_id']} in {binding['region']} with a full "
+            f"refresh, without --scim-only or --keycloak-client-only: {IDC_RETRY_HINT}. "
+            f"{TOKEN_SLOT_HINT[0].upper()}{TOKEN_SLOT_HINT[1:]}"
+        )
     if saved is None:
         raise RuntimeError(
             f"{what} has no instance binding (saved by an earlier version), so it may "
@@ -302,8 +310,8 @@ def persist_scim_data(endpoint, token, path=None, verify=verify_scim_token, bind
 def saved_token_hint(path):
     return (
         f"the endpoint and token read from the console are kept, unverified, in {path} "
-        "(owner-only). Once the endpoint answers, finish with that token: re-run "
-        "scripts/configure_identity_center.py with the arguments task idc:configure gives it "
+        "(owner-only). Once the endpoint answers, finish with that token: re-run, from the "
+        "repository root, scripts/configure_identity_center.py with the arguments task idc:configure gives it "
         "(--region, --instance-id, --keycloak-dns, --verify-username) and KC_ADMIN_PASSWORD "
         "set, plus --scim-only (never for a stack run with IDC_CONFIGURE_SKIP=true). If the "
         "value is not the token, delete that token on the identity provider page (Access "
@@ -319,11 +327,17 @@ def load_scim_data(path=None, verify=verify_scim_token, binding=None):
     request (``check_manual_binding``).
     """
     path = path or SCIM_DATA_FILE
-    with open(path) as f:
-        saved = json.load(f)
+    what = f"The SCIM token in {path}"
+    try:
+        with open(path) as f:
+            saved = json.load(f)
+    except FileNotFoundError:
+        if binding is None:
+            raise
+        check_manual_binding(None, binding, what, missing=True)
     if binding is not None:
         # an unbound or another installation's token: refused before any request
-        check_manual_binding(saved.get("binding"), binding, f"The SCIM token in {path}")
+        check_manual_binding(saved.get("binding"), binding, what)
     data = {"endpoint": saved["endpoint"], "token": saved["token"]}
     if saved.get("verified") is False:
         try:
@@ -420,6 +434,7 @@ async def configure_identity_center(
         check_manual_binding(
             read_metadata_binding(AWS_METADATA_FILE), binding,
             f"The AWS SAML metadata in {AWS_METADATA_FILE}",
+            missing=not os.path.exists(AWS_METADATA_FILE),
         )
         create_keycloak_saml_client(
             keycloak_dns, keycloak_admin_password, open(AWS_METADATA_FILE).read()

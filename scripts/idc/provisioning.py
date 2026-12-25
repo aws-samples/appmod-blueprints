@@ -83,7 +83,9 @@ IDC_RETRY_HINT = (
     f"from the workshop directory, with credentials that may invoke the IDC credentials "
     f"Lambda, run: {GUARDED_IDC_RETRY} (plain `task idc:configure` skips once the git user "
     f"is in the identity store; with IDC_CONFIGURE_SKIP=true this stack must not touch the "
-    f"IdC and the command does nothing)"
+    f"IdC and the command does nothing; if the stack was installed with "
+    f"IDC_CONFIGURE_SKIP=true, run `export IDC_CONFIGURE_SKIP=true` in the retry shell "
+    f"first, since the command reads the variable from that shell)"
 )
 # A full run generates a new SCIM token, and the provider holds at most MAX_SCIM_TOKENS.
 TOKEN_SLOT_HINT = (

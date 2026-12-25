@@ -34,6 +34,21 @@ def _write_credentials_file(content: str) -> None:
         f.write(content)
 
 
+def _all_functions(client):
+    """Every function ListFunctions returns, following NextMarker to the last page.
+
+    One page holds at most 50 functions, so in a busier account the integration
+    function can sit on a later page. Reading stops once the caller has its match.
+    """
+    marker = None
+    while True:
+        page = client.list_functions(**({"Marker": marker} if marker else {}))
+        yield from page.get("Functions") or []
+        marker = page.get("NextMarker")
+        if not marker:
+            return
+
+
 def _refresh_credentials_via_lambda() -> None:
     """Invoke the KeycloakIDCIntegration Lambda to refresh SSM credentials.
 
@@ -47,9 +62,9 @@ def _refresh_credentials_via_lambda() -> None:
 
     # Discover Lambda function name
     prefix = os.environ.get("RESOURCE_PREFIX", "peeks")
-    funcs = client.list_functions()["Functions"]
     func_name = next(
-        (f["FunctionName"] for f in funcs if "KeycloakIDCIntegration" in f["FunctionName"]),
+        (f["FunctionName"] for f in _all_functions(client)
+         if "KeycloakIDCIntegration" in f["FunctionName"]),
         None,
     )
 
