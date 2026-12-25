@@ -2928,24 +2928,25 @@ tasks:
         command -v jq >/dev/null 2>&1 || { echo "ERROR: idc:configure needs jq."; exit 1; }
         ROOTS=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
           --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, StackId: StackId, Outputs: Outputs}" \
-          --output json 2>"$IDC_ERR") || { warn_lookup "describe-stacks"; ROOTS=""; }
+          --output json 2>"$IDC_ERR") || { warn_lookup "describe-stacks"; ROOTS=""; ROOTS_FAILED=1; }
         [ -n "$ROOTS" ] || ROOTS='[]'
         STACK="${WORKSHOP_STACK_NAME:-}"
         if [ -n "$STACK" ]; then
           # Only a root stack found above: a typo or a nested stack would send the task to the
           # by-name fallbacks (another stack's Lambda, the account's first SharedRole).
           if ! echo "$ROOTS" | jq -e --arg s "$STACK" 'any(.[]; .StackName == $s)' >/dev/null 2>&1; then
-            echo "ERROR: WORKSHOP_STACK_NAME=$STACK is not a {{.RESOURCE_PREFIX}}-workshop root stack (found: $(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")'))."
+            if [ -n "${ROOTS_FAILED:-}" ]; then
+              echo "ERROR: WORKSHOP_STACK_NAME=$STACK could not be checked (describe-stacks failed, see the WARN above); nothing was invoked."
+            else
+              echo "ERROR: WORKSHOP_STACK_NAME=$STACK is not a {{.RESOURCE_PREFIX}}-workshop root stack (found: $(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")'))."
+            fi
             exit 1
           fi
         else
           STACK=$(echo "$ROOTS" | jq -r '.[0].StackName // empty' 2>/dev/null) || STACK=""
           N_ROOTS=$(echo "$ROOTS" | jq length 2>/dev/null) || N_ROOTS=0
-          # Several root stacks: the first could be another workshop's, whose Lambda and
-          # console role this task would use. Stop, as the Python credentials refresh does.
           if [ "${N_ROOTS:-0}" -gt 1 ]; then
-            echo "ERROR: Several {{.RESOURCE_PREFIX}}-workshop stacks ($(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")')): set WORKSHOP_STACK_NAME to the stack whose IDC credentials Lambda this refresh must invoke."
-            exit 1
+            echo "WARN: several workshop stacks ($(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")')); using $STACK. Set WORKSHOP_STACK_NAME to choose."
           fi
         fi
         # No root stack (a stack named otherwise, or describe-stacks failed): every lookup below
@@ -2977,35 +2978,26 @@ tasks:
         }
         # The stack's own IDC credentials Lambda (current stacks have no output for it); stacks
         # before v0.3.0 export it as KeycloakIDCCredentialsLambdaArn.
-        # Every such function, not the first: two would leave the choice to the listing order.
         LAMBDA_ARN=""
         if [ -n "$STACK" ]; then
-          if FNS=$(aws cloudformation list-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
-              --query "StackResourceSummaries[?ResourceType=='AWS::Lambda::Function' && contains(LogicalResourceId,'KeycloakIDCIntegration')].PhysicalResourceId" \
-              --output json 2>"$IDC_ERR"); then
-            if [ "$(echo "$FNS" | jq 'length' 2>/dev/null || echo 0)" -gt 1 ]; then
-              echo "ERROR: Stack $STACK has several KeycloakIDCIntegration functions ($(echo "$FNS" | jq -r 'join(", ")')); cannot tell which one refreshes the IDC credentials."
-              exit 1
-            fi
-            LAMBDA_ARN=$(echo "$FNS" | jq -r '.[0] // empty' 2>/dev/null) || LAMBDA_ARN=""
-          else
-            warn_lookup "list-stack-resources $STACK"
-          fi
+          LAMBDA_ARN=$(stack_resource AWS::Lambda::Function KeycloakIDCIntegration) || LAMBDA_ARN=""
         fi
         [ -n "$LAMBDA_ARN" ] || LAMBDA_ARN=$(stack_output KeycloakIDCCredentialsLambdaArn) || LAMBDA_ARN=""
-        # Fallback: by name, but only when exactly one function in the region matches.
         case "$LAMBDA_ARN" in
           ""|None)
-            FNS=$(aws lambda list-functions --region {{.AWS_REGION}} \
-              --query "Functions[?contains(FunctionName,'KeycloakIDCIntegration')].FunctionArn" \
-              --output json 2>/dev/null) || FNS='[]'
-            if [ "$(echo "$FNS" | jq 'length' 2>/dev/null || echo 0)" -gt 1 ]; then
-              if [ -n "$STACK" ]; then WHERE="and stack $STACK has no such function or output"; else WHERE="and no workshop stack to choose from"; fi
-              echo "ERROR: Several KeycloakIDCIntegration functions in the region ($(echo "$FNS" | jq -r 'join(", ")')) $WHERE: set WORKSHOP_STACK_NAME to the workshop stack."
-              exit 1
+            LAMBDA_ARN=""
+            if [ -n "${WORKSHOP_STACK_NAME:-}" ]; then
+              # Pinned: a function found by name cannot be this stack's own (it has none), so
+              # it would be another workshop's. Take the not-found path below instead.
+              echo "WARN: stack $STACK has no KeycloakIDCIntegration function or output (or its resources could not be listed); WORKSHOP_STACK_NAME is set, so the Lambda is not looked up by name."
+            else
+              [ -z "$STACK" ] || echo "WARN: stack $STACK has no KeycloakIDCIntegration function or output; using the first function by name."
+              # Fallback: the first function by name in the account
+              LAMBDA_ARN=$(aws lambda list-functions --region {{.AWS_REGION}} \
+                --query "Functions[?contains(FunctionName,'KeycloakIDCIntegration')].FunctionArn | [0]" \
+                --output json 2>/dev/null | jq -r '. // empty') || LAMBDA_ARN=""
+              case "$LAMBDA_ARN" in None) LAMBDA_ARN="" ;; esac
             fi
-            LAMBDA_ARN=$(echo "$FNS" | jq -r '.[0] // empty' 2>/dev/null) || LAMBDA_ARN=""
-            case "$LAMBDA_ARN" in None) LAMBDA_ARN="" ;; esac
           ;;
         esac
         case "$LAMBDA_ARN" in

@@ -2,7 +2,7 @@
 
 1. The credentials refresh invoked the first KeycloakIDCIntegration function of the region,
    which can belong to another workshop. It now takes the physical ID of the selected
-   workshop stack's function, as idc:configure does (list-stack-resources), and stops when
+   workshop stack's function (list-stack-resources, as idc:configure), and stops when
    the choice is ambiguous: several root stacks with no WORKSHOP_STACK_NAME, or, with no
    stack, several functions of that name.
 2. The --scim-only resume cites ``python3 scripts/configure_identity_center.py``: the script

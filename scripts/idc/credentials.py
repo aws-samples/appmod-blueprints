@@ -65,12 +65,13 @@ def _pages(call, token_key, result_key, **kwargs):
 
 
 def _workshop_stack(cfn, prefix):
-    """The workshop stack, picked by the same rules as idc:configure: a root stack whose
-    name starts with "<prefix>-workshop", or WORKSHOP_STACK_NAME. Returns (name, outputs)
-    or None.
+    """The workshop stack: a root stack whose name starts with "<prefix>-workshop", or
+    WORKSHOP_STACK_NAME. Returns (name, outputs) or None.
 
     Several root stacks and no WORKSHOP_STACK_NAME stop the run: a refresh must not invoke
-    another workshop's Lambda.
+    another workshop's Lambda. This is stricter than idc:configure, which takes the first
+    match: it warns on several root stacks, and takes the first without a warning on two
+    integration functions in one stack.
     """
     roots = [s for s in _pages(cfn.describe_stacks, "NextToken", "Stacks")
              if s.get("StackName", "").startswith(f"{prefix}-workshop") and not s.get("ParentId")]
@@ -94,15 +95,19 @@ def _workshop_stack(cfn, prefix):
 
 
 def _workshop_lambda(cfn, client, prefix):
-    """The IDC credentials Lambda of the workshop stack, chosen by the same rules as
-    idc:configure: the physical ID of the stack's AWS::Lambda::Function whose logical ID
-    contains KeycloakIDCIntegration, else the stack's KeycloakIDCCredentialsLambdaArn output
-    (stacks before v0.3.0), else the one function of that name in the region. Several
-    candidates at any step stop the run.
+    """The IDC credentials Lambda of the workshop stack: the physical ID of the stack's
+    AWS::Lambda::Function whose logical ID contains KeycloakIDCIntegration, else the stack's
+    KeycloakIDCCredentialsLambdaArn output (stacks before v0.3.0), else, without
+    WORKSHOP_STACK_NAME, the one function of that name in the region. Several candidates at
+    any step stop the run: stricter than idc:configure, which takes the first match (it
+    warns on several root stacks and on several functions by name, and prints no warning on
+    two integration functions in one stack).
 
-    With WORKSHOP_STACK_NAME set, a stack lookup that fails (denied, expired or missing
-    credentials) also stops the run: falling back by name could invoke another stack's
-    Lambda while the operator pinned theirs.
+    With WORKSHOP_STACK_NAME set there is never a fallback by name: the pinned stack has no
+    such function, so a function found by name would be another stack's. A failed stack
+    lookup stops the run. A failed resource listing tries the stack's output and stops only
+    when there is none; a stack with neither the function nor the output stops too. In each
+    case nothing is invoked.
     """
     pinned = os.environ.get("WORKSHOP_STACK_NAME", "")
     try:
@@ -129,7 +134,9 @@ def _workshop_lambda(cfn, client, prefix):
         except (BotoCoreError, ClientError) as e:
             print(f"WARN: listing the resources of {name} failed ({e}); trying its "
                   "KeycloakIDCCredentialsLambdaArn output.", file=sys.stderr)
-            found = []
+            found, list_error = [], e
+        else:
+            list_error = None
         if len(found) > 1:
             raise RuntimeError(
                 f"Stack {name} has several {LAMBDA_MARK} functions ({', '.join(found)}); "
@@ -141,6 +148,18 @@ def _workshop_lambda(cfn, client, prefix):
                   if o.get("OutputKey") == "KeycloakIDCCredentialsLambdaArn"]
         if legacy and legacy[0]:
             return legacy[0]
+        if pinned and list_error is not None:
+            raise RuntimeError(
+                f"WORKSHOP_STACK_NAME={pinned} could not be checked (listing its resources "
+                f"failed: {list_error}) and it has no KeycloakIDCCredentialsLambdaArn output; "
+                "nothing was invoked. Fix the credentials, or unset WORKSHOP_STACK_NAME to "
+                "look the Lambda up by name."
+            ) from list_error
+        if pinned:
+            raise RuntimeError(
+                f"stack {pinned} has no {LAMBDA_MARK} function or output; nothing was "
+                "invoked. Check WORKSHOP_STACK_NAME, or unset it to look the Lambda up by name."
+            )
         print(f"WARN: stack {name} has no {LAMBDA_MARK} function or output; looking the IDC "
               "credentials Lambda up by name.", file=sys.stderr)
     elif not pinned:

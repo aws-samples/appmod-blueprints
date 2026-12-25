@@ -7,10 +7,11 @@
 2. idc:configure resolves the stack with the config's resourcePrefix, but did not pass it to
    configure_identity_center.py, which read RESOURCE_PREFIX from the environment (default
    "peeks"). The call now sets RESOURCE_PREFIX, and the --scim-only resume says to set it.
-3. idc:configure took the first candidate where the Python refresh stops: several root
-   stacks without a pin, two KeycloakIDCIntegration functions in the stack, two functions
-   by name. It now stops too, with the same messages. Tested under go-task with a fake
-   `aws` that applies each --query with jmespath, as the CLI does.
+3. The lookup of idc:configure, run under go-task with a fake `aws` that applies each
+   --query with jmespath, as the CLI does. Round 18 kept its main behaviour where the
+   Python refresh is stricter: it takes the first match on several root stacks (with a
+   warning), on two functions in the stack (without a warning) and on several functions by
+   name (with a warning), so a local `task install` is not stopped there.
 """
 
 import json
@@ -84,7 +85,7 @@ def test_a_denied_resource_listing_uses_the_stack_output(monkeypatch, tmp_path):
     assert lam.markers == []
 
 
-def test_two_by_name_after_a_stack_without_the_function_names_the_stack(monkeypatch, tmp_path):
+def test_python_two_by_name_after_a_stack_without_the_function_names_the_stack(monkeypatch, tmp_path):
     cfn = _FakeCFN({None: {"Stacks": [_stack("peeks-workshop")]}},
                    {("peeks-workshop", None): {"StackResourceSummaries": []}})
     functions = {None: {"Functions": [{"FunctionName": THEIRS}, {"FunctionName": OURS}]}}
@@ -202,14 +203,11 @@ def test_taskfile_one_stack_one_function_is_unchanged(lookup):
     assert "lambda list-functions" not in calls
 
 
-def test_taskfile_stops_on_several_root_stacks_without_a_pin(lookup, monkeypatch, tmp_path):
-    rc, out, calls = lookup({"stacks": [ROOT, OTHER], "resources": {"peeks-workshop": FN}})
-    assert rc != 0, out
-    assert "cloudformation list-stack-resources" not in calls
-    # The same message as the Python refresh.
-    with pytest.raises(RuntimeError) as e:
-        _run(monkeypatch, tmp_path, _FakeCFN({None: {"Stacks": [ROOT, OTHER]}}))
-    assert f"ERROR: {e.value}" in out, (out, str(e.value))
+def test_taskfile_warns_and_takes_the_first_of_several_root_stacks(lookup):
+    rc, out, _ = lookup({"stacks": [ROOT, OTHER], "resources": {"peeks-workshop": FN}})
+    assert rc == 0, out
+    assert "WARN: several workshop stacks (peeks-workshop, peeks-workshop-other)" in out, out
+    assert f"LAMBDA={OURS}" in out, out
 
 
 def test_taskfile_takes_the_pinned_stack_among_several(lookup):
@@ -221,21 +219,18 @@ def test_taskfile_takes_the_pinned_stack_among_several(lookup):
     assert rc == 0 and f"LAMBDA={OURS}" in out, out
 
 
-def test_taskfile_stops_on_two_integration_functions_in_the_stack(lookup):
+def test_taskfile_takes_the_first_of_two_integration_functions_in_the_stack(lookup):
     rc, out, calls = lookup({"stacks": [ROOT],
                              "resources": {"peeks-workshop": FN + [
                                  _res("KeycloakIDCIntegrationFnB", THEIRS)]}})
-    assert rc != 0, out
-    assert "has several KeycloakIDCIntegration functions" in out, out
+    assert rc == 0 and f"LAMBDA={OURS}" in out, out
     assert "lambda list-functions" not in calls
 
 
-def test_taskfile_stops_on_two_functions_by_name(lookup):
+def test_taskfile_takes_the_first_of_two_functions_by_name(lookup):
     rc, out, _ = lookup({"stacks": [], "functions": [_fn(THEIRS, "o"), _fn("x", "-"),
                                                      _fn(OURS, "p")]})
-    assert rc != 0, out
-    assert ("Several KeycloakIDCIntegration functions in the region" in out
-            and "no workshop stack to choose from" in out), out
+    assert rc == 0 and f"LAMBDA=arn:{THEIRS}" in out, out
 
 
 def test_taskfile_takes_the_only_function_by_name(lookup):
