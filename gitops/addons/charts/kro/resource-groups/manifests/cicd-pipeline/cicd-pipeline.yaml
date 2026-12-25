@@ -1,4 +1,4 @@
-# kubectl get workflowtemplate,workflow,eventsource,sensor,ingress -n test-cicd-pipeline
+# kubectl get workflowtemplate,workflow,eventsource,sensor,ingress -n team-java
 ---
 apiVersion: kro.run/v1alpha1
 kind: ResourceGraphDefinition
