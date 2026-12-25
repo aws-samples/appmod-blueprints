@@ -39,7 +39,9 @@ kubectl get workflows,eventbus,eventsource,sensor -n team-java
 
 ## Resources Created
 
-When you create a `CICDPipeline` custom resource, the following resources are automatically created:
+In the names below, `{name}` is `spec.name` (for example, `java-cicd`),
+`{application}` is `spec.application.name` (`java`), and `{resourcePrefix}`
+is the hub's `spec.aws.resourcePrefix` on the pipeline instance.
 
 ### AWS Resources (via ACK Controllers)
 
@@ -52,8 +54,8 @@ kubectl get repository -n {namespace}
 ```
 
 #### IAM Resources (2)
-- **ECR Policy**: `{name}-ecr-policy` - Permissions for ECR access
-- **IAM Role**: `{name}-role` - Role with EKS pod identity trust policy
+- **ECR Policy**: `{resourcePrefix}-{application}-ecr-policy` - Permissions for ECR access
+- **IAM Role**: `{resourcePrefix}-{application}-role` - Role with EKS pod identity trust policy
 
 ```bash
 kubectl get policy.iam.services.k8s.aws,role.iam.services.k8s.aws -n {namespace}
