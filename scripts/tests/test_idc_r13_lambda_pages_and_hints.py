@@ -9,10 +9,16 @@ N2. --keycloak-client-only with no metadata said "no instance binding"; it now s
 N3. The saved-token hint says to run the script from the repository root.
 N4. The retry hint says to export IDC_CONFIGURE_SKIP=true in the retry shell when the
     stack was installed with it, since the guarded command reads it from that shell.
+
+Round 14 (pre-review of 50d554c58): the page-two target now sits mid-page behind
+non-matching functions, and the "absent" case has full pages, so a loop that reads only
+part of each page fails. The two Taskfile skip messages (Keycloak unreachable, SAML
+descriptor missing) carry the same export advice as N4.
 """
 
 import asyncio
 import json
+import os
 
 import pytest
 
@@ -64,11 +70,16 @@ def _run_refresh(monkeypatch, tmp_path, pages):
     return lam
 
 
+def _others(prefix, n):
+    return [{"FunctionName": f"{prefix}-{i}"} for i in range(n)]
+
+
 def test_refresh_finds_the_integration_function_on_page_two(monkeypatch, tmp_path):
-    first = [{"FunctionName": f"other-{i}"} for i in range(50)]
+    # mid-page, behind 25 non-matching functions: a loop reading only the head of a page fails
+    second = _others("later", 25) + [{"FunctionName": TARGET}] + _others("tail", 24)
     pages = {
-        None: {"Functions": first, "NextMarker": "m1"},
-        "m1": {"Functions": [{"FunctionName": TARGET}]},
+        None: {"Functions": _others("other", 50), "NextMarker": "m1"},
+        "m1": {"Functions": second},
     }
     lam = _run_refresh(monkeypatch, tmp_path, pages)
     assert lam.markers == [None, "m1"]
@@ -87,12 +98,23 @@ def test_refresh_stops_reading_pages_once_the_function_is_found(monkeypatch, tmp
 
 def test_refresh_reads_every_page_before_saying_not_found(monkeypatch, tmp_path):
     pages = {
-        None: {"Functions": [{"FunctionName": "a"}], "NextMarker": "m1"},
-        "m1": {"Functions": [{"FunctionName": "b"}], "NextMarker": "m2"},
+        None: {"Functions": _others("a", 50), "NextMarker": "m1"},
+        "m1": {"Functions": _others("b", 50), "NextMarker": "m2"},
         "m2": {"Functions": []},
     }
     with pytest.raises(RuntimeError, match="not found"):
         _run_refresh(monkeypatch, tmp_path, pages)
+
+
+def test_refresh_finds_the_integration_function_mid_page_one(monkeypatch, tmp_path):
+    first = _others("other", 25) + [{"FunctionName": TARGET}] + _others("tail", 24)
+    pages = {
+        None: {"Functions": first, "NextMarker": "m1"},
+        "m1": {"Functions": [{"FunctionName": "never-read"}]},
+    }
+    lam = _run_refresh(monkeypatch, tmp_path, pages)
+    assert lam.markers == [None]
+    assert lam.invoked == [TARGET]
 
 
 # --- N1. --scim-only with no file ------------------------------------------------------
@@ -140,3 +162,22 @@ def test_saved_token_hint_says_run_from_the_repository_root():
 def test_retry_hint_says_to_export_the_skip_knob_in_the_retry_shell():
     assert "export IDC_CONFIGURE_SKIP=true" in provisioning.IDC_RETRY_HINT
     assert "retry shell" in provisioning.IDC_RETRY_HINT
+
+
+# --- r14 N-b. the Taskfile skip messages carry the same export advice ------------------
+
+TASKFILE = os.path.join(os.path.dirname(__file__), "..", "..", "workshop", "Taskfile.yaml")
+EXPORT_ADVICE = ("If the stack was installed with IDC_CONFIGURE_SKIP=true, run export "
+                 "IDC_CONFIGURE_SKIP=true in this shell first.")
+
+
+@pytest.mark.parametrize("message", [
+    "IDC skipped: Keycloak not reachable (HTTP %s)",
+    "IDC skipped: Keycloak platform SAML descriptor not available after 5min",
+])
+def test_taskfile_skip_message_says_to_export_the_skip_knob(message):
+    with open(TASKFILE, encoding="utf-8") as f:
+        lines = [line for line in f if message in line]
+    assert len(lines) == 1, message
+    assert EXPORT_ADVICE in lines[0]
+    assert 'task --force idc:configure' in lines[0]
