@@ -14,7 +14,8 @@ NC='\033[0m' # No Color
 
 # Configuration
 RGD_NAME="cicdpipeline.kro.run"
-RGD_FILE="appmod-blueprints/gitops/addons/charts/kro/resource-groups/cicd-pipeline/cicd-pipeline.yaml"
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+RGD_FILE="$SCRIPT_DIR/../../../gitops/addons/charts/kro/resource-groups/manifests/cicd-pipeline/cicd-pipeline.yaml"
 
 # Function to print colored output
 print_status() {
