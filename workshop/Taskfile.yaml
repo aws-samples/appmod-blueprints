@@ -3137,16 +3137,25 @@ tasks:
               ;;
               *)
                 PAYLOAD=$(python3 -c "import json; print(json.dumps({'RequestType':'Update','RoleArn':'$ROLE_ARN','ParameterPrefix':'/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials','SessionDuration':'3600'}))")
-                # A response file left by an earlier run must not pass for this run's.
-                rm -f /tmp/lambda-response.json
-                aws lambda invoke --function-name "$LAMBDA_ARN" --payload "$PAYLOAD" \
-                  --cli-binary-format raw-in-base64-out \
-                  --region {{.AWS_REGION}} /tmp/lambda-response.json > /dev/null 2>&1 || true
-                if python3 -c "import json,sys; d=json.load(open('/tmp/lambda-response.json')); sys.exit(0 if 'ParameterName' in d else 1)" 2>/dev/null; then
+                # A response file of this run only: a fixed /tmp name could be a file left by an
+                # earlier run (or another user) that passes for this run's. Removed below, before
+                # any stop. Empty when mktemp fails: no invoke, read as "no credentials".
+                LAMBDA_RESP=$(mktemp "${TMPDIR:-/tmp}/lambda-response.XXXXXX" 2>/dev/null) || LAMBDA_RESP=""
+                if [ -n "$LAMBDA_RESP" ]; then
+                  aws lambda invoke --function-name "$LAMBDA_ARN" --payload "$PAYLOAD" \
+                    --cli-binary-format raw-in-base64-out \
+                    --region {{.AWS_REGION}} "$LAMBDA_RESP" > /dev/null 2>&1 || true
+                fi
+                LAMBDA_OK=false
+                if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'ParameterName' in d else 1)" "$LAMBDA_RESP" 2>/dev/null; then
+                  LAMBDA_OK=true
                   echo "Credentials refreshed via Lambda and stored in SSM"
                 else
                   echo "WARN: Lambda invocation did not return credentials (the IDE role may not invoke it: use facilitator credentials)."
-                  cat /tmp/lambda-response.json 2>/dev/null || true
+                  cat "$LAMBDA_RESP" 2>/dev/null || true
+                fi
+                [ -z "$LAMBDA_RESP" ] || rm -f "$LAMBDA_RESP"
+                if [ "$LAMBDA_OK" != "true" ]; then
                   # Pinned: the parameter then holds an earlier session (or another workshop's
                   # with the same prefix), not one from this run. Do not read it.
                   if [ -n "${WORKSHOP_STACK_NAME:-}" ]; then

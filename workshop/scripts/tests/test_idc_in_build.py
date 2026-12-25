@@ -265,7 +265,7 @@ case "$1 $2" in
   "cloudformation describe-stacks") echo '[{"StackName": "acme-workshop", "Outputs": [{"OutputKey": "SharedRoleArn", "OutputValue": "arn:aws:iam::000000000000:role/shared"}]}]' ;;
   "cloudformation list-stack-resources") echo null ;;
   "lambda list-functions") [ "$FAKE_LAMBDA" = 1 ] && echo '"arn:aws:lambda:us-west-2:000000000000:function:kc"' || echo null ;;
-  "lambda invoke") echo '{"ParameterName":"p"}' > "$LAST" ; echo "payload=$*" >> "$LOG" ;;
+  "lambda invoke") for last; do :; done; echo '{"ParameterName":"p"}' > "$last" ; echo "payload=$*" >> "$LOG" ;;
 esac
 exit 0
 """
@@ -278,7 +278,7 @@ def _run_cred(tmp_path, lambda_found, role_env):
         (tmp_path / "bin" / n).chmod(0o755)
     block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme").replace('{{.IDC_STRICT | default "true"}}', "true")
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
-               LAST=str(tmp_path / "lambda-response.json"), FAKE_LAMBDA="1" if lambda_found else "0")
+               TMPDIR=str(tmp_path), FAKE_LAMBDA="1" if lambda_found else "0")
     env.pop("IDC_CONSOLE_ROLE_ARN", None)
     if role_env:
         env["IDC_CONSOLE_ROLE_ARN"] = role_env
@@ -426,7 +426,7 @@ elif (svc, op) == ("lambda", "list-functions"):
     if opts.get("output") == "text":
         pages = [{"Functions": funcs[n:n + 50]} for n in range(0, len(funcs), 50)]
 elif (svc, op) == ("lambda", "invoke"):
-    open(os.environ["LAST"], "w").write('{"ParameterName":"p"}')
+    open(sys.argv[-1], "w").write('{"ParameterName":"p"}')  # the outfile, as the CLI does
     with open(os.environ["LOG"], "a") as f:
         f.write("payload=" + opts.get("payload", "") + "\n")
     sys.exit(0)
@@ -462,7 +462,7 @@ def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc
     if ssm_seed is not None:
         store.write_text(json.dumps({"/acme/idc-console-role-arn": ssm_seed}))
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
-               LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0",
+               TMPDIR=str(tmp_path), FAKE_CONSOLE="1" if console else "0",
                FAKE_SHAPE=shape, FAKE_FAIL=fail or "", SSM_STORE=str(store),
                FAKE_STACK_SHARED="1" if stack_shared else "0",
                FAKE_SSM_RO="1" if ssm_readonly else "0", FAKE_STACK_GEN=stack_gen)

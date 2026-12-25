@@ -25,7 +25,7 @@ from test_idc_r16_stack_lambda_and_hints import OURS, _res, _stack  # noqa: E402
 from test_idc_r17_pin_prefix_parity import TASK  # noqa: E402
 from test_idc_r20_inconclusive_stops_and_region import FAKE_PY, _idc_cmds  # noqa: E402
 
-RESPONSE = "/tmp/lambda-response.json"  # hard-coded in idc:configure
+RESPONSE = "/tmp/lambda-response.json"  # the fixed name before r22: a file there is never read
 OTHER = "arn:aws:iam::000000000000:role/peeks-workshop-OTHER-SharedRole"
 OWN_CONSOLE = "arn:aws:iam::000000000000:role/peeks-workshop-IdcConsoleRole-x"
 
@@ -60,6 +60,9 @@ elif op == "ssm get-parameter":
 elif op in ("ssm put-parameter", "ssm delete-parameter"):
     sys.exit(0)
 elif op == "lambda invoke":
+    if fx.get("lambda_funcerr"):  # the function ran and failed: the CLI exits 0
+        open(args[-1], "w").write(json.dumps({"errorMessage": "x", "errorType": "AccessDenied"}))
+        sys.exit(0)
     if not fx.get("lambda_ok"):
         fail()
     open(args[-1], "w").write(json.dumps({"ParameterName": "/peeks/x"}))
@@ -131,6 +134,8 @@ def workshop(tmp_path):
         (bindir / name).chmod(0o755)
     log, fixture, status = tmp_path / "aws.log", tmp_path / "fixture.json", tmp_path / "status"
     had_response = os.path.exists(RESPONSE)
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
 
     def run(fx, pin="peeks-workshop", task="install", args=(), stale_response=False):
         fixture.write_text(json.dumps(fx))
@@ -140,7 +145,7 @@ def workshop(tmp_path):
             with open(RESPONSE, "w") as f:
                 json.dump({"ParameterName": "/peeks/keycloak-idc-integration-credentials"}, f)
         env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
-                   FAKE_AWS_FIXTURE=str(fixture), IDC_STATUS_FILE=str(status))
+                   FAKE_AWS_FIXTURE=str(fixture), IDC_STATUS_FILE=str(status), TMPDIR=str(tmpdir))
         env.pop("IDC_CONSOLE_ROLE_ARN", None)
         env.pop("WORKSHOP_STACK_NAME", None)
         if pin:
@@ -149,6 +154,7 @@ def workshop(tmp_path):
                              text=True, timeout=120)
         st = status.read_text() if status.exists() else ""
         return res.returncode, res.stdout + res.stderr, log.read_text(), st
+    run.tmpdir, run.bindir = tmpdir, bindir
     yield run
     if not had_response and os.path.exists(RESPONSE):
         os.remove(RESPONSE)
