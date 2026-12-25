@@ -72,7 +72,7 @@ main() {
         print_status "Next steps:"
         echo "1. Apply the RGD to your cluster: kubectl apply -f $RGD_PATH"
         echo "2. Create a CICDPipeline instance to test functionality"
-        echo "3. Run the full deployment test: ./test-kro-deployment.sh"
+        echo "3. Inspect pipeline status: kubectl get cicdpipeline -A"
         exit 0
     else
         echo ""
