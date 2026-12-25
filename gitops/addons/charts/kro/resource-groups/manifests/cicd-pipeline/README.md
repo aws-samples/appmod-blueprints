@@ -4,7 +4,7 @@ This directory contains a Kro ResourceGraphDefinition (RGD) that creates a compl
 
 ## Overview
 
-The `CICDPipeline` custom resource creates **22+ Kubernetes and AWS resources** automatically, providing a complete CI/CD pipeline with:
+The `CICDPipeline` custom resource declares **38 resources**, providing a complete CI/CD pipeline with:
 - ECR repositories for container images
 - IAM roles and policies for secure access
 - Kubernetes RBAC and service accounts
@@ -68,6 +68,12 @@ kubectl get policy.iam.services.k8s.aws,role.iam.services.k8s.aws -n {namespace}
 kubectl get podidentityassociation -n {namespace}
 ```
 
+#### ACK role selectors and spoke access (5)
+
+Three `IAMRoleSelector` resources select credentials for the IAM, ECR and EKS
+controllers. Two EKS `AccessEntry` resources grant the pipeline role access to
+the dev and prod clusters.
+
 ### Kubernetes Native Resources
 
 #### Core Resources (6)
@@ -82,10 +88,22 @@ kubectl get podidentityassociation -n {namespace}
 kubectl get all,secrets,configmaps,roles,rolebindings,serviceaccounts -n {namespace}
 ```
 
-#### Workload Resources (3)
+#### Cluster RBAC (2)
+
+The `{name}-argocd-access` ClusterRole and ClusterRoleBinding grant the pipeline
+service account access to Argo CD Applications.
+
+#### External Secrets (3)
+
+The `gitlab-credentials` ExternalSecret supplies GitLab credentials. A Password
+generator and an ExternalSecret named `{name}-webhook-token` supply the webhook
+shared secret.
+
+#### Workload Resources (4)
 - **CronJob**: `{name}-ecr-refresh` - Refreshes ECR credentials every 6 hours
 - **Job**: `{name}-initial-ecr-setup` - Initial ECR credential setup
 - **Service**: `{name}-webhook-service` - Exposes webhook endpoint
+- **PodDisruptionBudget**: `eventbus-pdb` - Limits voluntary EventBus pod disruptions
 
 ### Argo Workflows & Events (12)
 
