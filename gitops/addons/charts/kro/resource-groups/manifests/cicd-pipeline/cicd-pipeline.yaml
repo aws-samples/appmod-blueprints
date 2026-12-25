@@ -1134,7 +1134,14 @@ spec:
                          -H "Authorization: Bearer $GITLAB_TOKEN" -H 'Content-Type: application/json' \
                          "$@" "$url")
                        if [ "$code" != "$expected" ]; then
+                         detail=$(jq -nr '
+                           input | .message // .error | [.. | strings] | join(" ")
+                           | split(env.GITLAB_TOKEN) | join("[redacted]")
+                           | split(env.WEBHOOK_SECRET_TOKEN) | join("[redacted]")
+                           | gsub("https?://[^[:space:]]+"; "[URL]")
+                           | gsub("[[:cntrl:]]"; " ") | .[:240]' "$response" 2>/dev/null || true)
                          echo "GitLab webhook $method failed for $GITLAB_USERNAME/$APPLICATION_NAME (HTTP $code, expected $expected)" >&2
+                         if [ -n "$detail" ]; then printf '%s\n' "$detail" >&2; fi
                          exit 1
                        fi
                      }
