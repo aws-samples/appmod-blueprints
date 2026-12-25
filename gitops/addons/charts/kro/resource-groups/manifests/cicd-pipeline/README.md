@@ -87,19 +87,25 @@ kubectl get all,secrets,configmaps,roles,rolebindings,serviceaccounts -n {namesp
 - **Job**: `{name}-initial-ecr-setup` - Initial ECR credential setup
 - **Service**: `{name}-webhook-service` - Exposes webhook endpoint
 
-### Argo Workflows & Events (6)
+### Argo Workflows & Events (12)
 
-#### WorkflowTemplates (3)
+#### WorkflowTemplates (7)
 - **Provisioning Workflow**: `{name}-provisioning-workflow` - Sets up infrastructure
 - **Cache Warmup Workflow**: `{name}-cache-warmup-workflow` - Warms build cache
 - **CI/CD Workflow**: `{name}-cicd-workflow` - Main build and deployment pipeline
+- `{name}-dora-deployment-workflow` records deployment events.
+- `{name}-dora-incident-workflow` records incident events.
+- `{name}-dora-pull-request-workflow` records merge request events.
+- `dora-setup-template` configures the DORA integration for the application.
 
 ```bash
 kubectl get workflowtemplate -n {namespace}
 ```
 
-#### Workflow Execution (1)
+#### Workflow Execution (3)
 - **Setup Workflow**: `{name}-setup-workflow` - Executes initial provisioning
+- `{name}-initial-build-workflow` runs the first application build.
+- `{name}-dora-setup-workflow` runs the DORA setup template.
 
 ```bash
 kubectl get workflow -n {namespace}
@@ -113,7 +119,7 @@ kubectl get workflow -n {namespace}
 kubectl get eventsource,sensor -n {namespace}
 ```
 
-#### Networking (1)
+### Networking (1)
 - **Ingress**: `{name}-webhook-ingress` - External access to webhook endpoint
 
 ```bash
