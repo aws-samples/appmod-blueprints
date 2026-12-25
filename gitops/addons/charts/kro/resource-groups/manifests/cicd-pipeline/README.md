@@ -90,8 +90,8 @@ kubectl get all,secrets,configmaps,roles,rolebindings,serviceaccounts -n {namesp
 
 #### Cluster RBAC (2)
 
-The `{name}-argocd-access` ClusterRole and ClusterRoleBinding grant the pipeline
-service account access to Argo CD Applications.
+The `{name}-argocd-access` ClusterRole and ClusterRoleBinding let the pipeline
+service account read the dev cluster's fleet Secret.
 
 #### External Secrets (3)
 
