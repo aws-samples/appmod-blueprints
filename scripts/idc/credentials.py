@@ -49,6 +49,26 @@ def _all_functions(client):
             return
 
 
+def _parameter_metadata(ssm, name):
+    """DescribeParameters for one name, following NextToken to the first non-empty page.
+
+    A page can hold fewer items than asked, even none, with a NextToken, so the
+    name filter alone does not guarantee the parameter is on the first page.
+    """
+    token = None
+    while True:
+        kwargs = {"ParameterFilters": [{"Key": "Name", "Values": [name]}]}
+        if token:
+            kwargs["NextToken"] = token
+        page = ssm.describe_parameters(**kwargs)
+        found = page.get("Parameters") or []
+        if found:
+            return found
+        token = page.get("NextToken")
+        if not token:
+            return []
+
+
 def _refresh_credentials_via_lambda() -> None:
     """Invoke the KeycloakIDCIntegration Lambda to refresh SSM credentials.
 
@@ -77,9 +97,7 @@ def _refresh_credentials_via_lambda() -> None:
 
     # Discover the RoleArn from the SSM parameter description
     param_name = f"/{prefix}/keycloak-idc-integration-credentials"
-    param_meta = ssm.describe_parameters(
-        ParameterFilters=[{"Key": "Name", "Values": [param_name]}]
-    )["Parameters"]
+    param_meta = _parameter_metadata(ssm, param_name)
     role_arn = ""
     if param_meta:
         desc = param_meta[0].get("Description", "")

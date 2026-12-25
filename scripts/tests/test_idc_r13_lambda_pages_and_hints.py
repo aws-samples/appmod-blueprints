@@ -14,6 +14,11 @@ Round 14 (pre-review of 50d554c58): the page-two target now sits mid-page behind
 non-matching functions, and the "absent" case has full pages, so a loop that reads only
 part of each page fails. The two Taskfile skip messages (Keycloak unreachable, SAML
 descriptor missing) carry the same export advice as N4.
+
+Round 15 (pre-review of 2bd060eef): DescribeParameters follows NextToken, since a page
+can come back empty with a token; the ListFunctions tests pin the end condition (a
+target on page 3, an "absent" case whose last page is non-empty with no NextMarker);
+the two other Taskfile messages giving the guarded command carry the export advice.
 """
 
 import asyncio
@@ -53,17 +58,28 @@ class _FakeLambda:
         return {}
 
 
+PARAM = {"Description": "role arn:aws:iam::111122223333:role/r"}
+
+
 class _FakeSSM:
+    def __init__(self, pages=None):
+        # default: the parameter on the first page
+        self.pages = pages or {None: {"Parameters": [PARAM]}}
+        self.tokens = []
+
     def describe_parameters(self, **kwargs):
-        return {"Parameters": [{"Description": "role arn:aws:iam::111122223333:role/r"}]}
+        token = kwargs.get("NextToken")
+        assert token not in self.tokens, f"page {token!r} requested twice"
+        self.tokens.append(token)
+        return self.pages[token]
 
     def get_parameter(self, **kwargs):
         return {"Parameter": {"Value": json.dumps({"AccessKeyId": "AKIDEXAMPLE"})}}
 
 
-def _run_refresh(monkeypatch, tmp_path, pages):
+def _run_refresh(monkeypatch, tmp_path, pages, ssm=None):
     lam = _FakeLambda(pages)
-    clients = {"lambda": lam, "ssm": _FakeSSM()}
+    clients = {"lambda": lam, "ssm": ssm or _FakeSSM()}
     monkeypatch.setattr(credentials.boto3, "client", lambda name, **k: clients[name])
     monkeypatch.setattr(credentials, "ASSUME_ROLE_CREDENTIALS_FILE", str(tmp_path / "c.json"))
     credentials._refresh_credentials_via_lambda()
@@ -115,6 +131,67 @@ def test_refresh_finds_the_integration_function_mid_page_one(monkeypatch, tmp_pa
     lam = _run_refresh(monkeypatch, tmp_path, pages)
     assert lam.markers == [None]
     assert lam.invoked == [TARGET]
+
+
+# --- r15 C2. ListFunctions end condition --------------------------------------------
+
+
+def test_refresh_finds_the_integration_function_on_page_three(monkeypatch, tmp_path):
+    third = _others("late", 10) + [{"FunctionName": TARGET}]
+    pages = {
+        None: {"Functions": _others("a", 50), "NextMarker": "m1"},
+        "m1": {"Functions": _others("b", 50), "NextMarker": "m2"},
+        "m2": {"Functions": third},
+    }
+    lam = _run_refresh(monkeypatch, tmp_path, pages)
+    assert lam.markers == [None, "m1", "m2"]
+    assert lam.invoked == [TARGET]
+
+
+def test_refresh_not_found_when_the_last_page_is_full_and_has_no_marker(monkeypatch, tmp_path):
+    # on a real account the last page is non-empty and simply has no NextMarker
+    pages = {
+        None: {"Functions": _others("a", 50), "NextMarker": "m1"},
+        "m1": {"Functions": _others("b", 30)},
+    }
+    with pytest.raises(RuntimeError, match="not found"):
+        _run_refresh(monkeypatch, tmp_path, pages)
+
+
+# --- r15 C1. DescribeParameters pagination -------------------------------------------
+
+LAMBDA_PAGES = {None: {"Functions": [{"FunctionName": TARGET}]}}
+
+
+def test_refresh_follows_describe_parameters_next_token(monkeypatch, tmp_path):
+    ssm = _FakeSSM({
+        None: {"Parameters": [], "NextToken": "t1"},
+        "t1": {"Parameters": [PARAM]},
+    })
+    lam = _run_refresh(monkeypatch, tmp_path, LAMBDA_PAGES, ssm=ssm)
+    assert ssm.tokens == [None, "t1"]
+    assert lam.invoked == [TARGET]
+
+
+def test_refresh_stops_describe_parameters_at_the_first_match(monkeypatch, tmp_path):
+    ssm = _FakeSSM({
+        None: {"Parameters": [], "NextToken": "t1"},
+        "t1": {"Parameters": [PARAM], "NextToken": "t2"},
+        "t2": {"Parameters": [{"Description": "never read"}]},
+    })
+    _run_refresh(monkeypatch, tmp_path, LAMBDA_PAGES, ssm=ssm)
+    assert ssm.tokens == [None, "t1"]
+
+
+def test_refresh_reads_every_describe_parameters_page_before_giving_up(monkeypatch, tmp_path):
+    ssm = _FakeSSM({
+        None: {"Parameters": [], "NextToken": "t1"},
+        "t1": {"Parameters": [], "NextToken": "t2"},
+        "t2": {"Parameters": []},
+    })
+    with pytest.raises(RuntimeError, match="Could not determine RoleArn"):
+        _run_refresh(monkeypatch, tmp_path, LAMBDA_PAGES, ssm=ssm)
+    assert ssm.tokens == [None, "t1", "t2"]
 
 
 # --- N1. --scim-only with no file ------------------------------------------------------
@@ -174,6 +251,8 @@ EXPORT_ADVICE = ("If the stack was installed with IDC_CONFIGURE_SKIP=true, run e
 @pytest.mark.parametrize("message", [
     "IDC skipped: Keycloak not reachable (HTTP %s)",
     "IDC skipped: Keycloak platform SAML descriptor not available after 5min",
+    "Once Keycloak is up, run from the workshop directory",
+    "Fix: set `domain` in config.local.yaml, then run from the workshop directory",
 ])
 def test_taskfile_skip_message_says_to_export_the_skip_knob(message):
     with open(TASKFILE, encoding="utf-8") as f:
