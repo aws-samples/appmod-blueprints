@@ -1444,7 +1444,8 @@ spec:
                      
                      # Clone with token authentication
                      REPO_URL=$(echo "{{workflow.parameters.git-url}}" | sed 's|https://|https://{{workflow.parameters.git-username}}:'$GITLAB_TOKEN'@|')
-                     # Argo retries reuse this workflow's PVC, including partial clones.
+                     # With no volumeClaimGC, OnWorkflowSuccess retains the PVC after failure.
+                     # An argo retry of checkout can find a partial clone on that volume.
                      rm -rf /workdir/source || exit 1
                      git clone "$REPO_URL" /workdir/source || exit 1
                      cd /workdir/source || exit 1
