@@ -141,6 +141,7 @@ def helper_env(tmp_path, post_code, post_body, task_status="completed", processi
     GET tasks/<id> -> {"status": task_status}; catalog GET -> 200 with -L, 302 without."""
     b = tmp_path / "bin"
     b.mkdir()
+    (tmp_path / "task_events").write_text("[]")
     (tmp_path / "post_body").write_text(post_body)
     (tmp_path / "clock").write_text("0")
     (b / "curl").write_text(
@@ -148,6 +149,7 @@ def helper_env(tmp_path, post_code, post_body, task_status="completed", processi
         'printf "%s\\n" "$*" >> "$FAKE_T/curl.calls"\n'
         'case "$*" in\n'
         f'  *"-X POST"*"/api/scaffolder/v2/tasks"*) cat "$FAKE_T/post_body"; printf "\\n{post_code}";;\n'
+        '  *"/events"*) test -f "$FAKE_T/task_events" || exit 22; cat "$FAKE_T/task_events";;\n'
         '  *"/api/scaffolder/v2/tasks/"*)\n'
         '    while [[ "$1" != "--max-time" ]]; do shift || exit 2; done\n'
         '    cap=$2; delay=${STATUS_LATENCY:-0}\n'
@@ -211,6 +213,31 @@ def test_scaffolder_gives_a_slow_task_ten_minutes(tmp_path, pending_polls, exit_
         expected_sleeps[-1] = "sleep 9"  # reserve one second for the final GET
     assert lines(tmp_path, "sleep.calls") == expected_sleeps
     assert ("timed out" in result.stderr) == (exit_code == 1)
+    assert any("/events" in c for c in lines(tmp_path, "curl.calls")) == (exit_code == 1)
+
+
+@pytest.mark.parametrize("events,expected", [
+    ('[{"body":{"stepId":"fetch"}},{"body":{"stepId":"publish","message":"private log"}},'
+     '{"body":{"message":"task update"}}]', "publish"),
+    ("[]", "unavailable"),
+    ("not JSON", "unavailable"),
+    (None, "unavailable"),
+])
+def test_scaffold_timeout_reports_last_recorded_step(tmp_path, events, expected):
+    env = helper_env(tmp_path, "201", '{"id":"abc-123"}', task_status="processing")
+    env["STATUS_LATENCY"] = "19"
+    path = tmp_path / "task_events"
+    if events is None:
+        path.unlink()
+    else:
+        path.write_text(events)
+    result = call_helper(tmp_path, env, 'backstage_scaffolder "t" "{}"')
+    assert result.returncode == 1 and result.stdout.strip() == "abc-123"
+    assert f"Last recorded scaffold step: {expected}" in result.stderr
+    assert "private log" not in result.stderr
+    event_calls = [c for c in lines(tmp_path, "curl.calls") if "/abc-123/events" in c]
+    assert len(event_calls) == 1
+    assert "--max-time 5 " in event_calls[0] and "Authorization: Bearer tok" in event_calls[0]
 
 
 def test_unresponsive_status_get_uses_remaining_budget(tmp_path):
@@ -228,6 +255,7 @@ def test_scaffolder_failed_task_still_returns_1(tmp_path):
     env = helper_env(tmp_path, "201", '{"id":"abc-123"}', task_status="failed")
     r = call_helper(tmp_path, env, 'backstage_scaffolder "t" \'{}\'')
     assert r.returncode == 1
+    assert not any("/events" in c for c in lines(tmp_path, "curl.calls"))
 
 
 def test_template_status_is_authenticated_and_follows_redirects(tmp_path):
