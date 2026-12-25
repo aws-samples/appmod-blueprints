@@ -264,7 +264,7 @@ echo "aws $*" >> "$LOG"
 case "$1 $2" in
   "cloudformation describe-stacks") echo '[{"StackName": "acme-workshop", "Outputs": [{"OutputKey": "SharedRoleArn", "OutputValue": "arn:aws:iam::000000000000:role/shared"}]}]' ;;
   "cloudformation list-stack-resources") echo null ;;
-  "lambda list-functions") [ "$FAKE_LAMBDA" = 1 ] && echo '"arn:aws:lambda:us-west-2:000000000000:function:kc"' || echo null ;;
+  "lambda list-functions") [ "$FAKE_LAMBDA" = 1 ] && echo '["arn:aws:lambda:us-west-2:000000000000:function:kc"]' || echo '[]' ;;
   "lambda invoke") echo '{"ParameterName":"p"}' > "$LAST" ; echo "payload=$*" >> "$LOG" ;;
 esac
 exit 0
@@ -503,10 +503,13 @@ def test_operator_rerun_finds_the_console_role_of_the_stack(tmp_path, shape, con
     assert "WARN" not in out, out
 
 
-def test_several_root_stacks_warn_and_can_be_chosen(tmp_path):
-    out, log, invoke, _ = _run_stack(tmp_path, True, "two-roots")
-    assert "WARN: several workshop stacks (acme-workshop-test, acme-workshop-team-stack)" in out, out
-    assert "WORKSHOP_STACK_NAME" in out and "KeycloakIDCIntegrationFun-test " in invoke, log
+def test_several_root_stacks_stop_unless_one_is_chosen(tmp_path):
+    # Without a pin the first stack could be another workshop's: stop, as the Python
+    # refresh does, before any stack resource or Lambda lookup.
+    out, log, _, _ = _run_stack(tmp_path, True, "two-roots", rc=1)
+    assert ("ERROR: Several acme-workshop stacks (acme-workshop-test, acme-workshop-team-stack): "
+            "set WORKSHOP_STACK_NAME") in out, out
+    assert "list-stack-resources" not in log and "list-functions" not in log, log
     out, log, invoke, payload = _run_stack(tmp_path, True, "two-roots", stack_env="acme-workshop-team-stack")
     assert "WARN" not in out, out
     assert "KeycloakIDCIntegrationFun-own " in invoke and "own-ACMEIdcConsoleRole-x" in payload, log

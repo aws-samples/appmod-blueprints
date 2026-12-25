@@ -2941,8 +2941,11 @@ tasks:
         else
           STACK=$(echo "$ROOTS" | jq -r '.[0].StackName // empty' 2>/dev/null) || STACK=""
           N_ROOTS=$(echo "$ROOTS" | jq length 2>/dev/null) || N_ROOTS=0
+          # Several root stacks: the first could be another workshop's, whose Lambda and
+          # console role this task would use. Stop, as the Python credentials refresh does.
           if [ "${N_ROOTS:-0}" -gt 1 ]; then
-            echo "WARN: several workshop stacks ($(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")')); using $STACK. Set WORKSHOP_STACK_NAME to choose."
+            echo "ERROR: Several {{.RESOURCE_PREFIX}}-workshop stacks ($(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")')): set WORKSHOP_STACK_NAME to the stack whose IDC credentials Lambda this refresh must invoke."
+            exit 1
           fi
         fi
         # No root stack (a stack named otherwise, or describe-stacks failed): every lookup below
@@ -2974,17 +2977,34 @@ tasks:
         }
         # The stack's own IDC credentials Lambda (current stacks have no output for it); stacks
         # before v0.3.0 export it as KeycloakIDCCredentialsLambdaArn.
+        # Every such function, not the first: two would leave the choice to the listing order.
         LAMBDA_ARN=""
         if [ -n "$STACK" ]; then
-          LAMBDA_ARN=$(stack_resource AWS::Lambda::Function KeycloakIDCIntegration) || LAMBDA_ARN=""
+          if FNS=$(aws cloudformation list-stack-resources --stack-name "$STACK" --region {{.AWS_REGION}} \
+              --query "StackResourceSummaries[?ResourceType=='AWS::Lambda::Function' && contains(LogicalResourceId,'KeycloakIDCIntegration')].PhysicalResourceId" \
+              --output json 2>"$IDC_ERR"); then
+            if [ "$(echo "$FNS" | jq 'length' 2>/dev/null || echo 0)" -gt 1 ]; then
+              echo "ERROR: Stack $STACK has several KeycloakIDCIntegration functions ($(echo "$FNS" | jq -r 'join(", ")')); cannot tell which one refreshes the IDC credentials."
+              exit 1
+            fi
+            LAMBDA_ARN=$(echo "$FNS" | jq -r '.[0] // empty' 2>/dev/null) || LAMBDA_ARN=""
+          else
+            warn_lookup "list-stack-resources $STACK"
+          fi
         fi
         [ -n "$LAMBDA_ARN" ] || LAMBDA_ARN=$(stack_output KeycloakIDCCredentialsLambdaArn) || LAMBDA_ARN=""
-        # Fallback: the first function by name in the account
+        # Fallback: by name, but only when exactly one function in the region matches.
         case "$LAMBDA_ARN" in
           ""|None)
-            LAMBDA_ARN=$(aws lambda list-functions --region {{.AWS_REGION}} \
-              --query "Functions[?contains(FunctionName,'KeycloakIDCIntegration')].FunctionArn | [0]" \
-              --output json 2>/dev/null | jq -r '. // empty') || LAMBDA_ARN=""
+            FNS=$(aws lambda list-functions --region {{.AWS_REGION}} \
+              --query "Functions[?contains(FunctionName,'KeycloakIDCIntegration')].FunctionArn" \
+              --output json 2>/dev/null) || FNS='[]'
+            if [ "$(echo "$FNS" | jq 'length' 2>/dev/null || echo 0)" -gt 1 ]; then
+              if [ -n "$STACK" ]; then WHERE="and stack $STACK has no such function or output"; else WHERE="and no workshop stack to choose from"; fi
+              echo "ERROR: Several KeycloakIDCIntegration functions in the region ($(echo "$FNS" | jq -r 'join(", ")')) $WHERE: set WORKSHOP_STACK_NAME to the workshop stack."
+              exit 1
+            fi
+            LAMBDA_ARN=$(echo "$FNS" | jq -r '.[0] // empty' 2>/dev/null) || LAMBDA_ARN=""
             case "$LAMBDA_ARN" in None) LAMBDA_ARN="" ;; esac
           ;;
         esac
@@ -3171,7 +3191,7 @@ tasks:
               printf '{{.C_ERR}}⚠ IDC skipped: Keycloak platform SAML descriptor not available after 5min. Run from the workshop directory: %s. If the stack was installed with IDC_CONFIGURE_SKIP=true, run export IDC_CONFIGURE_SKIP=true in this shell first.{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
             else
             printf '{{.C_INFO}}  Keycloak reachable (HTTP %s) — running IDC configuration...{{.C_RESET}}\n' "$KC_STATUS"
-            if python3 {{.REPO}}/scripts/configure_identity_center.py \
+            if RESOURCE_PREFIX={{.RESOURCE_PREFIX}} python3 {{.REPO}}/scripts/configure_identity_center.py \
                 --region {{.AWS_REGION}} \
                 --instance-id {{.IDC_INSTANCE_ID}} \
                 --keycloak-dns {{.KEYCLOAK_DNS}} \

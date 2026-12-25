@@ -65,8 +65,9 @@ def _pages(call, token_key, result_key, **kwargs):
 
 
 def _workshop_stack(cfn, prefix):
-    """The workshop stack, picked as idc:configure picks it: a root stack whose name starts
-    with "<prefix>-workshop", or WORKSHOP_STACK_NAME. Returns (name, outputs) or None.
+    """The workshop stack, picked by the same rules as idc:configure: a root stack whose
+    name starts with "<prefix>-workshop", or WORKSHOP_STACK_NAME. Returns (name, outputs)
+    or None.
 
     Several root stacks and no WORKSHOP_STACK_NAME stop the run: a refresh must not invoke
     another workshop's Lambda.
@@ -93,46 +94,67 @@ def _workshop_stack(cfn, prefix):
 
 
 def _workshop_lambda(cfn, client, prefix):
-    """The IDC credentials Lambda of the workshop stack, as idc:configure finds it: the
-    physical ID of the stack's AWS::Lambda::Function whose logical ID contains
-    KeycloakIDCIntegration, else the stack's KeycloakIDCCredentialsLambdaArn output (stacks
-    before v0.3.0). With no workshop stack, the one function of that name in the region;
-    several such functions stop the run.
+    """The IDC credentials Lambda of the workshop stack, chosen by the same rules as
+    idc:configure: the physical ID of the stack's AWS::Lambda::Function whose logical ID
+    contains KeycloakIDCIntegration, else the stack's KeycloakIDCCredentialsLambdaArn output
+    (stacks before v0.3.0), else the one function of that name in the region. Several
+    candidates at any step stop the run.
+
+    With WORKSHOP_STACK_NAME set, a stack lookup that fails (denied, expired or missing
+    credentials) also stops the run: falling back by name could invoke another stack's
+    Lambda while the operator pinned theirs.
     """
+    pinned = os.environ.get("WORKSHOP_STACK_NAME", "")
     try:
         stack = _workshop_stack(cfn, prefix)
-        if stack:
-            name, outputs = stack
+    except (BotoCoreError, ClientError) as e:
+        if pinned:
+            raise RuntimeError(
+                f"WORKSHOP_STACK_NAME={pinned} could not be checked ({e}); nothing was "
+                "invoked. Fix the credentials, or unset WORKSHOP_STACK_NAME to look the "
+                "Lambda up by name."
+            ) from e
+        print(f"WARN: workshop stack lookup failed ({e}); falling back to the function name.",
+              file=sys.stderr)
+        stack = None
+    name = None
+    if stack:
+        name, outputs = stack
+        try:
             found = [r.get("PhysicalResourceId") for r in
                      _pages(cfn.list_stack_resources, "NextToken", "StackResourceSummaries",
                             StackName=name)
                      if r.get("ResourceType") == "AWS::Lambda::Function"
                      and LAMBDA_MARK in r.get("LogicalResourceId", "")]
-            if len(found) > 1:
-                raise RuntimeError(
-                    f"Stack {name} has several {LAMBDA_MARK} functions ({', '.join(found)}); "
-                    "cannot tell which one refreshes the IDC credentials."
-                )
-            if found and found[0]:
-                return found[0]
-            legacy = [o.get("OutputValue") for o in outputs
-                      if o.get("OutputKey") == "KeycloakIDCCredentialsLambdaArn"]
-            if legacy and legacy[0]:
-                return legacy[0]
-    except (BotoCoreError, ClientError) as e:
-        print(f"WARN: workshop stack lookup failed ({e}); falling back to the function name.",
-              file=sys.stderr)
-    else:
-        if not stack:
-            print(f"WARN: no {prefix}-workshop root stack found; looking the IDC credentials "
-                  "Lambda up by name. Set WORKSHOP_STACK_NAME to pin the stack.", file=sys.stderr)
+        except (BotoCoreError, ClientError) as e:
+            print(f"WARN: listing the resources of {name} failed ({e}); trying its "
+                  "KeycloakIDCCredentialsLambdaArn output.", file=sys.stderr)
+            found = []
+        if len(found) > 1:
+            raise RuntimeError(
+                f"Stack {name} has several {LAMBDA_MARK} functions ({', '.join(found)}); "
+                "cannot tell which one refreshes the IDC credentials."
+            )
+        if found and found[0]:
+            return found[0]
+        legacy = [o.get("OutputValue") for o in outputs
+                  if o.get("OutputKey") == "KeycloakIDCCredentialsLambdaArn"]
+        if legacy and legacy[0]:
+            return legacy[0]
+        print(f"WARN: stack {name} has no {LAMBDA_MARK} function or output; looking the IDC "
+              "credentials Lambda up by name.", file=sys.stderr)
+    elif not pinned:
+        print(f"WARN: no {prefix}-workshop root stack found; looking the IDC credentials "
+              "Lambda up by name. Set WORKSHOP_STACK_NAME to pin the stack.", file=sys.stderr)
     # Fallback: by name, but only when exactly one function in the region matches.
     matches = [f["FunctionName"] for f in _all_functions(client)
                if LAMBDA_MARK in f["FunctionName"]]
     if len(matches) > 1:
+        where = (f"and stack {name} has no such function or output" if name
+                 else "and no workshop stack to choose from")
         raise RuntimeError(
-            f"Several {LAMBDA_MARK} functions in the region ({', '.join(matches)}) and no "
-            "workshop stack to choose from: set WORKSHOP_STACK_NAME to the workshop stack."
+            f"Several {LAMBDA_MARK} functions in the region ({', '.join(matches)}) {where}: "
+            "set WORKSHOP_STACK_NAME to the workshop stack."
         )
     return matches[0] if matches else None
 
