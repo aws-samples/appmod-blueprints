@@ -222,17 +222,17 @@ kubectl logs -n team-java -l eventsource-name=java-cicd-gitlab-eventsource
 # Check status and conditions
 kubectl describe cicdpipeline java-cicd-pipeline -n team-java
 
-# Check Kro controller logs
-kubectl logs -n kro-system -l app=kro --tail=100
+# Inspect readiness and dependency errors reported on the graph definition
+kubectl describe resourcegraphdefinition cicdpipeline.kro.run
 ```
 
 #### 2. AWS Resources Not Created
 ```bash
-# Verify ACK controllers are running
-kubectl get pods -n ack-system
-
-# Check ACK controller logs
-kubectl logs -n ack-system -l app.kubernetes.io/name=ecr-controller
+# Read the ACK conditions and events on the Java pipeline's ECR and IAM resources
+kubectl describe repository.ecr.services.k8s.aws java-cicd-main-repo -n team-java
+prefix=$(kubectl get cicdpipeline java-cicd-pipeline -n team-java -o jsonpath='{.spec.aws.resourcePrefix}')
+kubectl describe policy.iam.services.k8s.aws "${prefix}-java-ecr-policy" -n team-java
+kubectl describe role.iam.services.k8s.aws "${prefix}-java-role" -n team-java
 ```
 
 #### 3. Workflow Failures
