@@ -90,7 +90,7 @@ def _run_refresh(monkeypatch, tmp_path, pages, ssm=None):
     monkeypatch.delenv("WORKSHOP_STACK_NAME", raising=False)
     monkeypatch.setattr(credentials.boto3, "client", lambda name, **k: clients[name])
     monkeypatch.setattr(credentials, "ASSUME_ROLE_CREDENTIALS_FILE", str(tmp_path / "c.json"))
-    credentials._refresh_credentials_via_lambda()
+    credentials._refresh_credentials_via_lambda("us-west-2")
     return lam
 
 

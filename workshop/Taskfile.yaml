@@ -2926,6 +2926,22 @@ tasks:
         IDC_ERR=/tmp/idc-configure-lookup.err
         warn_lookup() { echo "WARN: $1 failed: $(head -1 "$IDC_ERR" 2>/dev/null)" >&2; }  # stderr: also called in $(...)
         command -v jq >/dev/null 2>&1 || { echo "ERROR: idc:configure needs jq."; exit 1; }
+        # A pin (WORKSHOP_STACK_NAME) that does not resolve to its stack's own Lambda stops the
+        # IdC step here, before the instance-profile fallback below: that fallback would write
+        # the IDE profile's credentials into the workshop's credentials parameter. The failure
+        # is recorded in the status file first. IDC_STRICT=true (the standalone default) exits
+        # 1; IDC_STRICT=false (post-install, install:remote:idc) exits 0 and the later steps of
+        # this task, which read that marker, do nothing, so the install goes on.
+        IDC_STATUS="${IDC_STATUS_FILE:-/tmp/idc-configure-status}"
+        rm -f "$IDC_STATUS.stopped"
+        idc_stop() {
+          echo "ERROR: $1 Nothing was invoked; /{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials was not written."
+          echo "FAILED $(date -u +%FT%TZ)" > "$IDC_STATUS"
+          : > "$IDC_STATUS.stopped"
+          if [ "{{.IDC_STRICT | default "true"}}" = "true" ]; then exit 1; fi
+          printf '{{.C_ERR}}⚠ IDC configuration failed (IDC_STRICT=false): the rest of idc:configure is skipped; the install goes on.{{.C_RESET}}\n'
+          exit 0
+        }
         ROOTS=$(aws cloudformation describe-stacks --region {{.AWS_REGION}} \
           --query "Stacks[?starts_with(StackName,'{{.RESOURCE_PREFIX}}-workshop') && !ParentId].{StackName: StackName, StackId: StackId, Outputs: Outputs}" \
           --output json 2>"$IDC_ERR") || { warn_lookup "describe-stacks"; ROOTS=""; ROOTS_FAILED=1; }
@@ -2936,11 +2952,10 @@ tasks:
           # by-name fallbacks (another stack's Lambda, the account's first SharedRole).
           if ! echo "$ROOTS" | jq -e --arg s "$STACK" 'any(.[]; .StackName == $s)' >/dev/null 2>&1; then
             if [ -n "${ROOTS_FAILED:-}" ]; then
-              echo "ERROR: WORKSHOP_STACK_NAME=$STACK could not be checked (describe-stacks failed, see the WARN above); nothing was invoked."
+              idc_stop "WORKSHOP_STACK_NAME=$STACK could not be checked (describe-stacks failed, see the WARN above)."
             else
-              echo "ERROR: WORKSHOP_STACK_NAME=$STACK is not a {{.RESOURCE_PREFIX}}-workshop root stack (found: $(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")'))."
+              idc_stop "WORKSHOP_STACK_NAME=$STACK is not a {{.RESOURCE_PREFIX}}-workshop root stack (found: $(echo "$ROOTS" | jq -r '[.[].StackName] | join(", ")'))."
             fi
-            exit 1
           fi
         else
           STACK=$(echo "$ROOTS" | jq -r '.[0].StackName // empty' 2>/dev/null) || STACK=""
@@ -2988,8 +3003,9 @@ tasks:
             LAMBDA_ARN=""
             if [ -n "${WORKSHOP_STACK_NAME:-}" ]; then
               # Pinned: a function found by name cannot be this stack's own (it has none), so
-              # it would be another workshop's. Take the not-found path below instead.
-              echo "WARN: stack $STACK has no KeycloakIDCIntegration function or output (or its resources could not be listed); WORKSHOP_STACK_NAME is set, so the Lambda is not looked up by name."
+              # it would be another workshop's; and the instance-profile fallback below would
+              # overwrite the workshop's credentials parameter. Stop the IdC step instead.
+              idc_stop "stack $STACK has no KeycloakIDCIntegration function or output (or its resources could not be listed); WORKSHOP_STACK_NAME is set, so the Lambda is not looked up by name."
             else
               [ -z "$STACK" ] || echo "WARN: stack $STACK has no KeycloakIDCIntegration function or output; using the first function by name."
               # Fallback: the first function by name in the account
@@ -3127,26 +3143,34 @@ tasks:
             esac
           ;;
         esac
-      - printf '{{.C_STEP}}▸ Installing Playwright...{{.C_RESET}}\n'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+        cmd: printf '{{.C_STEP}}▸ Installing Playwright...{{.C_RESET}}\n'
       # The console-role session the Lambda stored (valid 1 h) is only needed by this run:
       # delete it, and the local copy, when the task ends, whatever the outcome. The next run
       # gets a fresh one from the Lambda. A failed delete is reported, never fatal.
       - defer: |
+          [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ] && exit 0
           rm -f /tmp/keycloak-idc-integration-credentials.json
           aws ssm delete-parameter --name "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials" --region {{.AWS_REGION}} >/dev/null 2>&1 \
             || printf '{{.C_INFO}}  ⚠ could not delete SSM /{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials (it expires within 1 h).{{.C_RESET}}\n'
       # Pinned: these run under a role with Identity Center rights. The newest releases that
       # still support Python 3.9 (the IDE's python3); bump them together.
-      - python3 -m pip install playwright==1.60.0 boto3==1.42.97 requests==2.32.5 tenacity==9.1.2 --quiet
-      - python3 -m playwright install chromium --quiet 2>/dev/null || python3 -m playwright install chromium
-      - S=sudo; [ "$(id -u)" = 0 ] && S=""; $S yum install -y atk at-spi2-atk cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr mesa-libgbm pango alsa-lib nss nspr libXScrnSaver libXtst gtk3 --quiet 2>/dev/null || true
-      - printf '{{.C_STEP}}▸ Running IDC ↔ Keycloak SAML/SCIM configuration...{{.C_RESET}}\n'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+        cmd: python3 -m pip install playwright==1.60.0 boto3==1.42.97 requests==2.32.5 tenacity==9.1.2 --quiet
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+        cmd: python3 -m playwright install chromium --quiet 2>/dev/null || python3 -m playwright install chromium
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+        cmd: S=sudo; [ "$(id -u)" = 0 ] && S=""; $S yum install -y atk at-spi2-atk cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr mesa-libgbm pango alsa-lib nss nspr libXScrnSaver libXtst gtk3 --quiet 2>/dev/null || true
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+        cmd: printf '{{.C_STEP}}▸ Running IDC ↔ Keycloak SAML/SCIM configuration...{{.C_RESET}}\n'
       # Mode 600 before any content is written (go-task's shell has no umask builtin).
       - |
+        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ] && exit 0
         F=/tmp/keycloak-idc-integration-credentials.json
         rm -f "$F" && touch "$F" && chmod 600 "$F"
         aws ssm get-parameter --name "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials" --with-decryption --region {{.AWS_REGION}} --query 'Parameter.Value' --output text > "$F"
       - |
+        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ] && exit 0
         IDC_SUCCESS=false
         # Fail-fast: if KEYCLOAK_DNS is empty (no domain in config) don't waste time
         # curling — skip immediately with a clear message.
@@ -3215,8 +3239,10 @@ tasks:
           # tail; set IDC_STRICT=true to hard-fail there too, false to tolerate here.
           if [ "{{.IDC_STRICT | default "true"}}" = "true" ]; then exit 1; fi
         fi
-      - printf '{{.C_STEP}}▸ Syncing admin group members into IDC admin group...{{.C_RESET}}\n'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+        cmd: printf '{{.C_STEP}}▸ Syncing admin group members into IDC admin group...{{.C_RESET}}\n'
       - |
+        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ] && exit 0
         IDENTITY_STORE_ID=$(aws sso-admin list-instances --region {{.IDC_REGION}} --query 'Instances[0].IdentityStoreId' --output text | head -1)
         SCIM_ADMIN_GROUP=$(aws identitystore list-groups --identity-store-id "$IDENTITY_STORE_ID" --region {{.IDC_REGION}} \
           --query "Groups[?DisplayName=='admin'].GroupId | [0]" --output text 2>/dev/null)

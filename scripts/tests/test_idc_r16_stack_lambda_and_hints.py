@@ -80,7 +80,7 @@ def _run(monkeypatch, tmp_path, cfn, functions=REGION_FUNCTIONS, pinned=None):
     else:
         monkeypatch.delenv("WORKSHOP_STACK_NAME", raising=False)
     monkeypatch.delenv("RESOURCE_PREFIX", raising=False)
-    credentials._refresh_credentials_via_lambda()
+    credentials._refresh_credentials_via_lambda("us-west-2")
     return lam
 
 
@@ -199,11 +199,12 @@ def test_refresh_by_name_finds_the_only_match_on_page_two(monkeypatch, tmp_path)
     assert lam.invoked == [OURS]
 
 
-def test_refresh_falls_back_by_name_when_the_stack_lookup_is_denied(monkeypatch, tmp_path):
+def test_refresh_stops_when_the_stack_lookup_is_denied(monkeypatch, tmp_path):
+    # Round 20: an inconclusive stack lookup never falls back by name, pin or not.
     denied = ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "DescribeStacks")
     functions = {None: {"Functions": _others("a", 5) + [{"FunctionName": OURS}]}}
-    lam = _run(monkeypatch, tmp_path, _FakeCFN({}, error=denied), functions=functions)
-    assert lam.invoked == [OURS]
+    with pytest.raises(RuntimeError, match="the peeks-workshop stack could not be checked"):
+        _run(monkeypatch, tmp_path, _FakeCFN({}, error=denied), functions=functions)
 
 
 # --- 2. the --scim-only resume command runs as cited ----------------------------------

@@ -67,7 +67,7 @@ def test_pin_check_failure_lists_no_function(monkeypatch, tmp_path):
     monkeypatch.setenv("WORKSHOP_STACK_NAME", "peeks-workshop")
     monkeypatch.delenv("RESOURCE_PREFIX", raising=False)
     with pytest.raises(RuntimeError):
-        credentials._refresh_credentials_via_lambda()
+        credentials._refresh_credentials_via_lambda("us-west-2")
     assert lam.markers == [] and lam.invoked == []
 
 
@@ -85,11 +85,13 @@ def test_a_denied_resource_listing_uses_the_stack_output(monkeypatch, tmp_path):
     assert lam.markers == []
 
 
-def test_python_two_by_name_after_a_stack_without_the_function_names_the_stack(monkeypatch, tmp_path):
+def test_python_stack_without_the_function_stops_before_any_name_lookup(monkeypatch, tmp_path):
+    # Round 20: a selected stack without the function stops; no ListFunctions call.
     cfn = _FakeCFN({None: {"Stacks": [_stack("peeks-workshop")]}},
                    {("peeks-workshop", None): {"StackResourceSummaries": []}})
-    functions = {None: {"Functions": [{"FunctionName": THEIRS}, {"FunctionName": OURS}]}}
-    with pytest.raises(RuntimeError, match="stack peeks-workshop has no such function"):
+    functions = {}  # a ListFunctions call would raise KeyError in the fake
+    with pytest.raises(RuntimeError, match="stack peeks-workshop has no KeycloakIDCIntegration "
+                                           "function with a physical ID"):
         _run(monkeypatch, tmp_path, cfn, functions=functions)
 
 
@@ -178,7 +180,7 @@ def lookup(tmp_path):
         fixture.write_text(json.dumps(fx))
         log.write_text("")
         env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
-                   FAKE_AWS_FIXTURE=str(fixture))
+                   FAKE_AWS_FIXTURE=str(fixture), IDC_STATUS_FILE=str(tmp_path / "idc-status"))
         env.pop("WORKSHOP_STACK_NAME", None)
         if pin:
             env["WORKSHOP_STACK_NAME"] = pin

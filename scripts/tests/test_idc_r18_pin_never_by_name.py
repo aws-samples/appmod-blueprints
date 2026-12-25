@@ -13,6 +13,10 @@
    main behaviour there (a warning and the first stack): the install tail runs.
 3. A pin with a failed describe-stacks said "is not a root stack (found: )"; it now says
    the pin could not be checked.
+
+Round 20 changed points 1 and 3: without a pin too, the Python refresh stops on a stack
+without the function; in idc:configure an unresolved pin stops before the not-found path,
+records FAILED and honours IDC_STRICT (test_idc_r20_inconclusive_stops_and_region.py).
 """
 
 import json
@@ -60,8 +64,8 @@ def test_pin_without_stack_function_stops(monkeypatch, tmp_path):
                        _res("OtherFn", "x")]}})
     lam = _python(monkeypatch, tmp_path, cfn, "peeks-workshop")
     with pytest.raises(RuntimeError, match="stack peeks-workshop has no KeycloakIDCIntegration "
-                                           "function or output"):
-        credentials._refresh_credentials_via_lambda()
+                                           "function with a physical ID"):
+        credentials._refresh_credentials_via_lambda("us-west-2")
     assert lam.invoked == [] and lam.markers == []
     assert not (tmp_path / "c.json").exists()
 
@@ -69,18 +73,21 @@ def test_pin_without_stack_function_stops(monkeypatch, tmp_path):
 def test_pin_with_denied_listing_and_no_output_stops(monkeypatch, tmp_path):
     cfn = _DeniedResources({None: {"Stacks": [_stack("peeks-workshop")]}})
     lam = _python(monkeypatch, tmp_path, cfn, "peeks-workshop")
-    with pytest.raises(RuntimeError, match="WORKSHOP_STACK_NAME=peeks-workshop could not be "
+    with pytest.raises(RuntimeError, match="stack peeks-workshop could not be "
                                            "checked") as e:
-        credentials._refresh_credentials_via_lambda()
+        credentials._refresh_credentials_via_lambda("us-west-2")
     assert "nothing was invoked" in str(e.value)
     assert lam.invoked == [] and lam.markers == []
 
 
-def test_no_pin_single_root_without_function_still_falls_back_by_name(monkeypatch, tmp_path):
+def test_no_pin_single_root_without_function_stops(monkeypatch, tmp_path):
+    # Round 20: without a pin too, a selected stack without the function stops.
     cfn = _FakeCFN({None: {"Stacks": [_stack("peeks-workshop")]}},
                    {("peeks-workshop", None): {"StackResourceSummaries": []}})
-    lam = _run(monkeypatch, tmp_path, cfn, functions=ONLY_THEIRS)
-    assert lam.invoked == [THEIRS]
+    lam = _python(monkeypatch, tmp_path, cfn, None)
+    with pytest.raises(RuntimeError, match="Set WORKSHOP_STACK_NAME to the stack"):
+        credentials._refresh_credentials_via_lambda("us-west-2")
+    assert lam.invoked == [] and lam.markers == []
 
 
 # --- Taskfile: the lookup under go-task, with the workshop Taskfile's shell options ---
@@ -114,7 +121,7 @@ def chain(tmp_path):
         fixture.write_text(json.dumps(fx))
         log.write_text("")
         env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
-                   FAKE_AWS_FIXTURE=str(fixture))
+                   FAKE_AWS_FIXTURE=str(fixture), IDC_STATUS_FILE=str(tmp_path / "idc-status"))
         env.pop("WORKSHOP_STACK_NAME", None)
         if pin:
             env["WORKSHOP_STACK_NAME"] = pin
@@ -149,7 +156,8 @@ def test_taskfile_pin_never_looks_up_by_name(chain, fx):
     fx = dict(fx, functions=[_fn(THEIRS, "o")])
     rc, out, calls = chain(fx, pin="peeks-workshop")
     assert rc == 0 and "AFTER-POST-INSTALL" in out, out
-    assert "LAMBDA=" in out.splitlines(), out  # empty: the not-found path follows
+    # Round 20: the IdC step stops here (IDC_STRICT=false: exit 0), before the not-found path.
+    assert not any(x.startswith("LAMBDA=") for x in out.splitlines()), out
     assert "lambda list-functions" not in calls, calls
     assert "not looked up by name" in out, out
 

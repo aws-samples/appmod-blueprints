@@ -276,7 +276,7 @@ def _run_cred(tmp_path, lambda_found, role_env):
     for n, body in (("aws", FAKE_AWS_IDC), ("curl", 'echo "curl $*" >> "$LOG"')):
         (tmp_path / "bin" / n).write_text(body if body.startswith("#!") else "#!/bin/sh\n" + body + "\n")
         (tmp_path / "bin" / n).chmod(0o755)
-    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
+    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme").replace('{{.IDC_STRICT | default "true"}}', "true")
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
                LAST=str(tmp_path / "lambda-response.json"), FAKE_LAMBDA="1" if lambda_found else "0")
     env.pop("IDC_CONSOLE_ROLE_ARN", None)
@@ -457,7 +457,7 @@ def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc
                     ("curl", '#!/bin/sh\necho "curl $*" >> "$LOG"\n')):
         (tmp_path / "bin" / n).write_text(body)
         (tmp_path / "bin" / n).chmod(0o755)
-    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
+    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme").replace('{{.IDC_STRICT | default "true"}}', "true")
     store = tmp_path / "ssm.json"
     if ssm_seed is not None:
         store.write_text(json.dumps({"/acme/idc-console-role-arn": ssm_seed}))
@@ -705,7 +705,7 @@ def test_console_credentials_are_deleted_when_the_task_ends(tmp_path, later_rc, 
     (tmp_path / "bin" / "aws").write_text(FAKE_AWS_SSM)
     (tmp_path / "bin" / "aws").chmod(0o755)
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
-               FAKE_DELETE_FAIL="1" if delete_fail else "0")
+               FAKE_DELETE_FAIL="1" if delete_fail else "0", IDC_STATUS_FILE=str(tmp_path / "status"))
     r = subprocess.run([shutil.which("task"), "-d", str(tmp_path), "t"], env=env, capture_output=True,
                        text=True, timeout=60)
     assert (r.returncode == 0) is (later_rc == 0), r.stdout + r.stderr  # a failed delete is not fatal

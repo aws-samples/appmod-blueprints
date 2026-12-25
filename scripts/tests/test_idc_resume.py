@@ -114,7 +114,7 @@ def _run(monkeypatch, tmp_path, saved, token_works=True, source=EXTERNAL, metada
     monkeypatch.setattr(orchestrator, "find_instance", lambda *a: None)
     monkeypatch.setattr(orchestrator, "ensure_playwright_browsers", lambda: None)
     monkeypatch.setattr(orchestrator, "async_playwright", FakePlaywright)
-    monkeypatch.setattr(orchestrator, "get_console_signin_url", lambda url: url)
+    monkeypatch.setattr(orchestrator, "get_console_signin_url", lambda url, region: url)
     for name in ("goto_with_retry", "wait_for_stable", "dismiss_overlays", "screenshot"):
         monkeypatch.setattr(orchestrator, name, anoop)
     monkeypatch.setattr(orchestrator, "save_failure_evidence", evidence)

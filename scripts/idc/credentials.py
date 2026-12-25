@@ -97,85 +97,75 @@ def _workshop_stack(cfn, prefix):
 def _workshop_lambda(cfn, client, prefix):
     """The IDC credentials Lambda of the workshop stack: the physical ID of the stack's
     AWS::Lambda::Function whose logical ID contains KeycloakIDCIntegration, else the stack's
-    KeycloakIDCCredentialsLambdaArn output (stacks before v0.3.0), else, without
-    WORKSHOP_STACK_NAME, the one function of that name in the region. Several candidates at
-    any step stop the run: stricter than idc:configure, which takes the first match (it
-    warns on several root stacks and on several functions by name, and prints no warning on
-    two integration functions in one stack).
+    KeycloakIDCCredentialsLambdaArn output (stacks before v0.3.0). Several candidates at any
+    step stop the run: stricter than idc:configure, which takes the first match (it warns on
+    several root stacks and on several functions by name, and prints no warning on two
+    integration functions in one stack).
 
-    With WORKSHOP_STACK_NAME set there is never a fallback by name: the pinned stack has no
-    such function, so a function found by name would be another stack's. A failed stack
-    lookup stops the run. A failed resource listing tries the stack's output and stops only
-    when there is none; a stack with neither the function nor the output stops too. In each
-    case nothing is invoked.
+    The function name is used only when the stack lookup succeeded and found no root stack,
+    without WORKSHOP_STACK_NAME, and then only when exactly one function in the region
+    matches. Every inconclusive lookup stops the run and invokes nothing: a failed stack
+    lookup, a failed resource listing of the selected stack when it has no output, and a
+    selected stack that has neither a physical ID for the function nor the output. In those
+    cases a function found by name may be another workshop's.
     """
     pinned = os.environ.get("WORKSHOP_STACK_NAME", "")
+    what = f"WORKSHOP_STACK_NAME={pinned}" if pinned else f"the {prefix}-workshop stack"
     try:
         stack = _workshop_stack(cfn, prefix)
     except (BotoCoreError, ClientError) as e:
-        if pinned:
-            raise RuntimeError(
-                f"WORKSHOP_STACK_NAME={pinned} could not be checked ({e}); nothing was "
-                "invoked. Fix the credentials, or unset WORKSHOP_STACK_NAME to look the "
-                "Lambda up by name."
-            ) from e
-        print(f"WARN: workshop stack lookup failed ({e}); falling back to the function name.",
-              file=sys.stderr)
-        stack = None
-    name = None
-    if stack:
-        name, outputs = stack
-        try:
-            found = [r.get("PhysicalResourceId") for r in
-                     _pages(cfn.list_stack_resources, "NextToken", "StackResourceSummaries",
-                            StackName=name)
-                     if r.get("ResourceType") == "AWS::Lambda::Function"
-                     and LAMBDA_MARK in r.get("LogicalResourceId", "")]
-        except (BotoCoreError, ClientError) as e:
-            print(f"WARN: listing the resources of {name} failed ({e}); trying its "
-                  "KeycloakIDCCredentialsLambdaArn output.", file=sys.stderr)
-            found, list_error = [], e
-        else:
-            list_error = None
-        if len(found) > 1:
-            raise RuntimeError(
-                f"Stack {name} has several {LAMBDA_MARK} functions ({', '.join(found)}); "
-                "cannot tell which one refreshes the IDC credentials."
-            )
-        if found and found[0]:
-            return found[0]
-        legacy = [o.get("OutputValue") for o in outputs
-                  if o.get("OutputKey") == "KeycloakIDCCredentialsLambdaArn"]
-        if legacy and legacy[0]:
-            return legacy[0]
-        if pinned and list_error is not None:
-            raise RuntimeError(
-                f"WORKSHOP_STACK_NAME={pinned} could not be checked (listing its resources "
-                f"failed: {list_error}) and it has no KeycloakIDCCredentialsLambdaArn output; "
-                "nothing was invoked. Fix the credentials, or unset WORKSHOP_STACK_NAME to "
-                "look the Lambda up by name."
-            ) from list_error
-        if pinned:
-            raise RuntimeError(
-                f"stack {pinned} has no {LAMBDA_MARK} function or output; nothing was "
-                "invoked. Check WORKSHOP_STACK_NAME, or unset it to look the Lambda up by name."
-            )
-        print(f"WARN: stack {name} has no {LAMBDA_MARK} function or output; looking the IDC "
-              "credentials Lambda up by name.", file=sys.stderr)
-    elif not pinned:
+        raise RuntimeError(
+            f"{what} could not be checked ({e}); nothing was invoked. Fix the credentials "
+            "or the region, then retry."
+        ) from e
+    if not stack:
+        # Not reached with a pin: _workshop_stack stops when the pin is not a root stack.
         print(f"WARN: no {prefix}-workshop root stack found; looking the IDC credentials "
               "Lambda up by name. Set WORKSHOP_STACK_NAME to pin the stack.", file=sys.stderr)
-    # Fallback: by name, but only when exactly one function in the region matches.
-    matches = [f["FunctionName"] for f in _all_functions(client)
-               if LAMBDA_MARK in f["FunctionName"]]
-    if len(matches) > 1:
-        where = (f"and stack {name} has no such function or output" if name
-                 else "and no workshop stack to choose from")
+        matches = [f["FunctionName"] for f in _all_functions(client)
+                   if LAMBDA_MARK in f["FunctionName"]]
+        if len(matches) > 1:
+            raise RuntimeError(
+                f"Several {LAMBDA_MARK} functions in the region ({', '.join(matches)}) and "
+                "no workshop stack to choose from: set WORKSHOP_STACK_NAME to the workshop stack."
+            )
+        return matches[0] if matches else None
+    name, outputs = stack
+    try:
+        found = [r.get("PhysicalResourceId") for r in
+                 _pages(cfn.list_stack_resources, "NextToken", "StackResourceSummaries",
+                        StackName=name)
+                 if r.get("ResourceType") == "AWS::Lambda::Function"
+                 and LAMBDA_MARK in r.get("LogicalResourceId", "")]
+    except (BotoCoreError, ClientError) as e:
+        print(f"WARN: listing the resources of {name} failed ({e}); trying its "
+              "KeycloakIDCCredentialsLambdaArn output.", file=sys.stderr)
+        found, list_error = [], e
+    else:
+        list_error = None
+    if len(found) > 1:
         raise RuntimeError(
-            f"Several {LAMBDA_MARK} functions in the region ({', '.join(matches)}) {where}: "
-            "set WORKSHOP_STACK_NAME to the workshop stack."
+            f"Stack {name} has several {LAMBDA_MARK} functions ({', '.join(map(str, found))}); "
+            "cannot tell which one refreshes the IDC credentials."
         )
-    return matches[0] if matches else None
+    if found and found[0]:
+        return found[0]
+    legacy = [o.get("OutputValue") for o in outputs
+              if o.get("OutputKey") == "KeycloakIDCCredentialsLambdaArn"]
+    if legacy and legacy[0]:
+        return legacy[0]
+    if list_error is not None:
+        raise RuntimeError(
+            f"stack {name} could not be checked (listing its resources failed: {list_error}) "
+            "and it has no KeycloakIDCCredentialsLambdaArn output; nothing was invoked. Fix "
+            "the credentials, then retry."
+        ) from list_error
+    fix = ("Check WORKSHOP_STACK_NAME." if pinned else
+           "Set WORKSHOP_STACK_NAME to the stack that holds the credential-refresh Lambda.")
+    raise RuntimeError(
+        f"stack {name} has no {LAMBDA_MARK} function with a physical ID and no "
+        f"KeycloakIDCCredentialsLambdaArn output; nothing was invoked. {fix}"
+    )
 
 
 def _parameter_metadata(ssm, name):
@@ -198,20 +188,25 @@ def _parameter_metadata(ssm, name):
             return []
 
 
-def _refresh_credentials_via_lambda() -> None:
+def _refresh_credentials_via_lambda(region: str) -> None:
     """Invoke the KeycloakIDCIntegration Lambda to refresh SSM credentials.
+
+    ``region`` is the workshop region (``--region``): the stack, its Lambda and the
+    credentials parameter are looked up there, not in the SDK's default region.
 
     IMDS fallback is intentionally NOT used here — using EC2 instance profile
     credentials for console federation triggers Epoxy's
     programmatic-credentials-for-console-access detector on personal accounts.
     """
+    if not region:
+        raise RuntimeError("no region given for the IDC credentials refresh; nothing was invoked.")
     print("Refreshing IDC credentials via Lambda...", file=sys.stderr)
-    client = boto3.client("lambda")
-    ssm = boto3.client("ssm")
+    client = boto3.client("lambda", region_name=region)
+    ssm = boto3.client("ssm", region_name=region)
 
     # The workshop stack's own Lambda, not the first match by name in the region
     prefix = os.environ.get("RESOURCE_PREFIX", "peeks")
-    func_name = _workshop_lambda(boto3.client("cloudformation"), client, prefix)
+    func_name = _workshop_lambda(boto3.client("cloudformation", region_name=region), client, prefix)
 
     if not func_name:
         raise RuntimeError(
@@ -278,8 +273,8 @@ def _is_expired(creds) -> bool:
         return True
 
 
-def load_aws_credentials() -> dict:
-    """Load AWS credentials from file, refreshing via Lambda if expired."""
+def load_aws_credentials(region: str) -> dict:
+    """Load AWS credentials from file, refreshing via Lambda in ``region`` if expired."""
     creds = _load_credentials_file()
     if creds and not _is_expired(creds):
         print(f"Using cached credentials (expires {creds.get('Expiration')})", file=sys.stderr)
@@ -291,7 +286,7 @@ def load_aws_credentials() -> dict:
     else:
         print("No credentials file found, fetching via Lambda...", file=sys.stderr)
 
-    _refresh_credentials_via_lambda()
+    _refresh_credentials_via_lambda(region)
     creds = _load_credentials_file()
     if not creds:
         raise RuntimeError("Failed to load credentials after Lambda refresh")
@@ -322,9 +317,12 @@ def _fetch_signin_token(params: dict) -> str:
         raise TransientHTTPError(f"Bad federation response: {resp.text[:300]}") from e
 
 
-def get_console_signin_url(destination: str) -> str:
-    """Exchange loaded credentials for a federated AWS console sign-in URL."""
-    creds = load_aws_credentials()
+def get_console_signin_url(destination: str, region: str) -> str:
+    """Exchange loaded credentials for a federated AWS console sign-in URL.
+
+    ``region`` is the workshop region, used if the credentials must be refreshed.
+    """
+    creds = load_aws_credentials(region)
     session_data = json.dumps(
         {
             "sessionId": creds["AccessKeyId"],

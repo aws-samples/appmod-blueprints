@@ -480,7 +480,7 @@ async def configure_identity_center(
             if not logged_in:
                 print("Signing into AWS Console...", file=sys.stderr)
                 await goto_with_retry(
-                    page, get_console_signin_url(sso_url), wait_until="domcontentloaded"
+                    page, get_console_signin_url(sso_url, region), wait_until="domcontentloaded"
                 )
                 await wait_for_stable(page)
                 await context.storage_state(path=STORAGE_STATE_FILE)
