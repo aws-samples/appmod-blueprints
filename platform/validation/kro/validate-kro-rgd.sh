@@ -334,9 +334,8 @@ main() {
         print_success "✅ RGD is properly recognized by Kro"
         echo ""
         print_status "Next steps:"
-        echo "1. Run the deployment test: ./test-kro-deployment.sh"
-        echo "2. Create a CICDPipeline instance to test functionality"
-        echo "3. Monitor resource creation in the cluster"
+        echo "1. Inspect the graph conditions: kubectl describe resourcegraphdefinition $RGD_NAME"
+        echo "2. After scaffolding a pipeline in Backstage, check its status: kubectl get cicdpipeline -A"
     else
         print_error "❌ Some validations failed"
         print_error "❌ Please fix the issues before proceeding"
