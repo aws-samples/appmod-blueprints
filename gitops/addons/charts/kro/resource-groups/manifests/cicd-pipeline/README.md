@@ -143,10 +143,11 @@ kubectl get cicdpipeline java-cicd-pipeline -n team-java -o yaml
 ## Validating changes
 
 From the repository root, run the pipeline regression tests with Python, pytest,
-PyYAML, Git and jq installed.
+PyYAML, Git and jq installed. The YAML-based tests skip when PyYAML is missing.
+The skip summary gives the reason.
 
 ```bash
-python3 -m pytest -q workshop/scripts/tests/test_cicd_*.py
+python3 -m pytest -q -rs workshop/scripts/tests/test_cicd_*.py
 ```
 
 With kubectl pointed at a hub where kro is installed, you can also check whether
