@@ -1153,10 +1153,15 @@ spec:
                        fi
                      }
 
-                     gitlab_request GET 200 "$api_url"
-                     webhook_id=$(jq -ner --arg url "$WEBHOOK_ENDPOINT" '
-                       input | if type == "array" then first(.[] | select(.url == $url) | .id) // ""
-                       else error("expected a GitLab webhook list") end' "$response")
+                     page=1
+                     while :; do
+                       gitlab_request GET 200 "$api_url?per_page=100&page=$page"
+                       webhook_id=$(jq -ner --arg url "$WEBHOOK_ENDPOINT" '
+                         input | if type == "array" then first(.[] | select(.url == $url) | .id) // ""
+                         else error("expected a GitLab webhook list") end' "$response")
+                       if [ -n "$webhook_id" ] || [ "$(jq 'length' "$response")" -lt 100 ]; then break; fi
+                       page=$((page + 1))
+                     done
                      if [ -n "$webhook_id" ]; then
                        # Refresh the shared token without changing this hook's event filters.
                        jq -n '{url: env.WEBHOOK_ENDPOINT, token: env.WEBHOOK_SECRET_TOKEN}' |
