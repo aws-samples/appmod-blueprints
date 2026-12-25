@@ -2911,7 +2911,7 @@ tasks:
         done
         if [ "$KC_READY" != "true" ]; then
           printf '{{.C_ERR}}⚠ Keycloak still not reachable after %sx%ss (last HTTP %s) at %s{{.C_RESET}}\n' "$KC_WAIT_ATTEMPTS" "$KC_WAIT_INTERVAL" "$KC_STATUS" "$KC_URL"
-          printf '{{.C_INFO}}  Run: task idc:configure once Keycloak is up.{{.C_RESET}}\n'
+          printf '{{.C_INFO}}  Once Keycloak is up, run from the workshop directory: %s{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
           exit 1
         fi
       - printf '{{.C_STEP}}▸ Refreshing IDC integration credentials via Lambda...{{.C_RESET}}\n'
@@ -3141,7 +3141,7 @@ tasks:
         case "{{.KEYCLOAK_DNS}}" in
           ""|null|None)
             printf '{{.C_ERR}}⚠ IDC skipped: KEYCLOAK_DNS is empty — platform CloudFront domain not set.{{.C_RESET}}\n'
-            printf '{{.C_INFO}}  Fix: set `domain` in config.local.yaml, then run: task idc:configure{{.C_RESET}}\n'
+            printf '{{.C_INFO}}  Fix: set `domain` in config.local.yaml, then run from the workshop directory: %s{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
           ;;
           *)
         # Pre-check: if Keycloak returns 404/000 the ALB/LBC is not reconciled yet.
@@ -3149,7 +3149,7 @@ tasks:
         KC_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" "https://{{.KEYCLOAK_DNS}}/keycloak/realms/master" --max-time 30 2>/dev/null || echo "000")
         case "$KC_STATUS" in
           000|000000|404)
-            printf '{{.C_ERR}}⚠ IDC skipped: Keycloak not reachable (HTTP %s). Run: task idc:configure{{.C_RESET}}\n' "$KC_STATUS"
+            printf '{{.C_ERR}}⚠ IDC skipped: Keycloak not reachable (HTTP %s). Run from the workshop directory: %s{{.C_RESET}}\n' "$KC_STATUS" '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
           ;;
           *)
             # Also wait for the platform realm SAML descriptor — Keycloak needs extra time
@@ -3168,7 +3168,7 @@ tasks:
               sleep 15
             done
             if [ "$SAML_OK" = "false" ]; then
-              printf '{{.C_ERR}}⚠ IDC skipped: Keycloak platform SAML descriptor not available after 5min. Run: task idc:configure{{.C_RESET}}\n'
+              printf '{{.C_ERR}}⚠ IDC skipped: Keycloak platform SAML descriptor not available after 5min. Run from the workshop directory: %s{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
             else
             printf '{{.C_INFO}}  Keycloak reachable (HTTP %s) — running IDC configuration...{{.C_RESET}}\n' "$KC_STATUS"
             if python3 {{.REPO}}/scripts/configure_identity_center.py \
@@ -3195,7 +3195,7 @@ tasks:
           printf '{{.C_OK}}✓ IDC configured with Keycloak federation and SCIM sync.{{.C_RESET}}\n'
           echo "SUCCESS $(date -u +%FT%TZ)" > "$IDC_STATUS_FILE"
         else
-          printf '{{.C_ERR}}⚠ IDC configuration failed. Federation is NOT active — ArgoCD SSO will not work. Re-run: task idc:configure, with credentials that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator credentials; the IDE role cannot).{{.C_RESET}}\n'
+          printf '{{.C_ERR}}⚠ IDC configuration failed. Federation is NOT active — ArgoCD SSO will not work. Re-run from the workshop directory: %s, with credentials that may invoke the IDC credentials Lambda and read its SSM parameter (facilitator credentials; the IDE role cannot). Plain task idc:configure skips once the git user is in the identity store; with IDC_CONFIGURE_SKIP=true the command does nothing.{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
           echo "FAILED $(date -u +%FT%TZ)" > "$IDC_STATUS_FILE"
           # Standalone `task idc:configure` hard-fails by default (an operator re-run must
           # not report success on failure). `post-install` (the `task install` path)

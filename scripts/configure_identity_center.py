@@ -83,7 +83,9 @@ def main():
             "ERROR: --keycloak-dns is empty. Platform domain not set — cannot configure Keycloak.",
             file=sys.stderr,
         )
-        print("Fix: set 'domain' in config.local.yaml, then run: task idc:configure", file=sys.stderr)
+        from idc.provisioning import IDC_RETRY_HINT  # only here: the other paths need none of it
+
+        print(f"Fix: set 'domain' in config.local.yaml, then, {IDC_RETRY_HINT}", file=sys.stderr)
         sys.exit(1)
 
     try:

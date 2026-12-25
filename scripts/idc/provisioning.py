@@ -71,6 +71,27 @@ def decide_provisioning_action(page_text: str, enable_visible: bool) -> tuple[st
 
 MAX_SCIM_TOKENS = 2
 
+# How an operator re-runs the whole flow. Plain `task idc:configure` is no retry: its
+# status: gate skips the task as soon as the git user is in the identity store, which a
+# failed run can leave behind. --force skips that gate, so it is guarded by the skip knob
+# exactly as install:remote:idc guards its own retry (workshop/Taskfile.yaml): a stack run
+# with IDC_CONFIGURE_SKIP=true must never federate the account's IdC to its Keycloak.
+# Run from the workshop directory. The Taskfile messages quote the same command, and
+# scripts/tests/test_idc_cited_commands.py checks both against the Taskfile.
+GUARDED_IDC_RETRY = '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
+IDC_RETRY_HINT = (
+    f"from the workshop directory, with credentials that may invoke the IDC credentials "
+    f"Lambda, run: {GUARDED_IDC_RETRY} (plain `task idc:configure` skips once the git user "
+    f"is in the identity store; with IDC_CONFIGURE_SKIP=true this stack must not touch the "
+    f"IdC and the command does nothing)"
+)
+# A full run generates a new SCIM token, and the provider holds at most MAX_SCIM_TOKENS.
+TOKEN_SLOT_HINT = (
+    f"it generates a new SCIM access token: if the identity provider already holds "
+    f"{MAX_SCIM_TOKENS}, free a slot on its page (Access tokens) by deleting only a token "
+    f"you have confirmed unused, never one a running SCIM sync still uses"
+)
+
 # The selectors live in idc.selectors; these names stay for the callers and tests.
 PROVIDER_NAME_INPUT_SELECTORS = selectors_for("provider_name_input")
 GENERATE_TOKEN_SELECTORS = selectors_for("generate_token")
@@ -235,7 +256,8 @@ def decide_provider_scim_action(page_text: str) -> tuple[str, str]:
     if count >= MAX_SCIM_TOKENS:
         return ERROR, (
             f"the identity provider already has {count} SCIM access tokens (maximum "
-            f"{MAX_SCIM_TOKENS}): delete an unused one on its page, then re-run"
+            f"{MAX_SCIM_TOKENS}): delete on its page only a token you have confirmed unused, "
+            f"never one a running SCIM sync still uses, then {IDC_RETRY_HINT}"
         )
     if status == "disabled":
         return ENABLE, f"automatic provisioning disabled, {count} token(s): generate the first one"
@@ -305,8 +327,9 @@ def token_dialog_ready(strings: list[str]) -> bool:
 # counts toward the 2-token maximum even though nobody read it.
 UNREAD_TOKEN_HINT = (
     "a SCIM access token may have been generated but not read: delete it on the identity "
-    "provider page (Access tokens) before re-running, or the next run stops at the "
-    f"{MAX_SCIM_TOKENS}-token maximum"
+    "provider page (Access tokens) once you have confirmed it is that unread token (the "
+    "newest, created by this run) and nothing uses it, before re-running, or the next run "
+    f"stops at the {MAX_SCIM_TOKENS}-token maximum. To re-run, {IDC_RETRY_HINT}"
 )
 
 

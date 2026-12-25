@@ -47,9 +47,11 @@ from .provisioning import (
     EXTERNAL,
     MAX_SCIM_TOKENS,
     GENERATE_TOKEN_SELECTORS,
+    IDC_RETRY_HINT,
     PROVIDER_NAME,
     PROVIDER_NAME_INPUT_SELECTORS,
     REGENERATE,
+    TOKEN_SLOT_HINT,
     UNREAD_TOKEN_HINT,
     VISIBLE_BUTTON_TEXTS_JS,
     decide_provider_scim_action,
@@ -254,19 +256,26 @@ def check_manual_binding(saved, binding, what):
     when its binding (see ``cache_binding``) equals this run's. A file with no binding
     (written by main or before round 10) cannot be told apart from another
     installation's, so it is refused too, and the run must fetch the file again.
+
+    The refusal names the command that does that. A full refresh is a run without either
+    flag, and the workshop task is no such run once the git user is in the identity
+    store (its status: gate skips it), so the hint is the guarded --force
+    retry (``IDC_RETRY_HINT``), plus the token-slot advice, since that run generates a token.
     """
     if saved is None:
         raise RuntimeError(
             f"{what} has no instance binding (saved by an earlier version), so it may "
-            f"belong to another IAM Identity Center instance: run a full refresh, "
-            f"without --scim-only or --keycloak-client-only, to fetch it again for "
-            f"{binding['instance_id']} in {binding['region']}"
+            f"belong to another IAM Identity Center instance. Fetch it again for "
+            f"{binding['instance_id']} in {binding['region']} with a full refresh, without "
+            f"--scim-only or --keycloak-client-only: {IDC_RETRY_HINT}. "
+            f"{TOKEN_SLOT_HINT[0].upper()}{TOKEN_SLOT_HINT[1:]}"
         )
     if saved != binding:
         raise RuntimeError(
             f"{what} was saved for another IAM Identity Center instance or provider "
-            f"({saved!r}, this run: {binding!r}): run a full refresh, without "
-            f"--scim-only or --keycloak-client-only, to fetch it again"
+            f"({saved!r}, this run: {binding!r}). Fetch it again with a full refresh, "
+            f"without --scim-only or --keycloak-client-only: {IDC_RETRY_HINT}. "
+            f"{TOKEN_SLOT_HINT[0].upper()}{TOKEN_SLOT_HINT[1:]}"
         )
 
 
@@ -293,9 +302,13 @@ def persist_scim_data(endpoint, token, path=None, verify=verify_scim_token, bind
 def saved_token_hint(path):
     return (
         f"the endpoint and token read from the console are kept, unverified, in {path} "
-        "(owner-only): re-run with --scim-only once the endpoint answers, or, if the value "
-        "is not the token, delete the token on the identity provider page (Access tokens) "
-        f"before re-running, or the next run stops at the {MAX_SCIM_TOKENS}-token maximum"
+        "(owner-only). Once the endpoint answers, finish with that token: re-run "
+        "scripts/configure_identity_center.py with the arguments task idc:configure gives it "
+        "(--region, --instance-id, --keycloak-dns, --verify-username) and KC_ADMIN_PASSWORD "
+        "set, plus --scim-only (never for a stack run with IDC_CONFIGURE_SKIP=true). If the "
+        "value is not the token, delete that token on the identity provider page (Access "
+        "tokens) once you have confirmed it is the newest one, created by this run, or the "
+        f"next run stops at the {MAX_SCIM_TOKENS}-token maximum; then, {IDC_RETRY_HINT}"
     )
 
 
