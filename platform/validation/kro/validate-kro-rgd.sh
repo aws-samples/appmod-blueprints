@@ -109,7 +109,7 @@ validate_rgd_schema() {
     print_success "Schema kind is correct: $schema_kind"
     
     # Check required schema fields
-    local required_fields=("name" "namespace" "aws" "application" "ecr" "gitlab")
+    local required_fields=("name" "namespace" "aws" "application" "gitlab" "hub")
     for field in "${required_fields[@]}"; do
         local field_exists=$(yq eval ".spec.schema.spec.$field" "$RGD_FILE" 2>/dev/null | grep -v "null" | wc -l)
         if [ "$field_exists" -eq 0 ]; then
@@ -136,7 +136,6 @@ validate_rgd_resources() {
     
     # Check for key resource types
     local expected_resources=(
-        "appnamespace"
         "ecrmainrepo"
         "ecrcacherepo"
         "iampolicy"
@@ -236,12 +235,13 @@ spec:
   aws:
     region: us-west-2
     clusterName: test-cluster
+    accountId: "000000000000"
   application:
     name: dry-run-test
     dockerfilePath: "."
     deploymentPath: "./deployment"
-  ecr:
-    repositoryPrefix: "modengg"
+  hub:
+    hostname: "hub.example.com"
   gitlab:
     hostname: "test.example.com"
     username: "testuser"
