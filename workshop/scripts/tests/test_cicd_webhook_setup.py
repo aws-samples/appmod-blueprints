@@ -14,10 +14,15 @@ EXISTING = json.dumps([{"id": 3, "url": "https://other.example"}, {"id": 7, "url
 
 
 @pytest.fixture(scope="module")
-def webhook_container():
+def webhook_step():
     resources = yaml.safe_load(RGD.read_text())["spec"]["resources"]
     workflow = next(r["template"] for r in resources if r["id"] == "provisioningworkflow")
-    return next(step["container"] for step in workflow["spec"]["templates"] if step["name"] == "setup-gitlab-webhook")
+    return next(step for step in workflow["spec"]["templates"] if step["name"] == "setup-gitlab-webhook")
+
+
+@pytest.fixture(scope="module")
+def webhook_container(webhook_step):
+    return webhook_step["container"]
 
 
 def run_webhook(tmp_path, webhook_container, listings, write=None):
@@ -105,6 +110,18 @@ def test_webhook_reports_only_a_bounded_gitlab_message(tmp_path, webhook_contain
     assert message.startswith("Invalid URL [URL] for [redacted] and [redacted] ")
     assert len(message) == 240
     assert "private" not in result.stderr
+
+
+@pytest.mark.parametrize("listing,expected", [
+    (None, 75), ((429, "{}"), 75), ((503, "{}"), 75), ((403, "{}"), 1),
+])
+def test_webhook_retries_only_transient_errors(tmp_path, webhook_step, listing, expected):
+    result, _ = run_webhook(tmp_path, webhook_step["container"], [listing])
+    assert result.returncode == expected
+    retry = webhook_step["retryStrategy"]
+    assert int(retry["limit"]) == 3 and retry["backoff"] == {"duration": "5s", "factor": "2"}
+    assert retry["retryPolicy"] == "Always"
+    assert retry["expression"] == "lastRetry.status == 'Error' || lastRetry.exitCode == '75'"
 
 
 @pytest.mark.parametrize("last_page,write,expected_method", [
