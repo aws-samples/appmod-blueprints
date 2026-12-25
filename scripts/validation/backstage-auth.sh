@@ -114,17 +114,32 @@ backstage_scaffolder() (
 
   echo "Task ID: ${TASK_ID}" >&2
 
-  for i in $(seq 1 30); do
-    local STATUS
-    STATUS=$(curl -sLk "${BACKSTAGE_URL}/api/scaffolder/v2/tasks/${TASK_ID}" \
-      -H "Authorization: Bearer ${TOKEN}" | jq -r '.status')
-    echo "  [$i] status: ${STATUS}" >&2
+  local task_url="${BACKSTAGE_URL}/api/scaffolder/v2/tasks/${TASK_ID}"
+  local deadline remaining request_timeout delay STATUS
+  deadline=$(( $(date +%s) + 600 ))
+  while :; do
+    remaining=$(( deadline - $(date +%s) ))
+    if [ "$remaining" -le 0 ]; then break; fi
+    request_timeout=$(( remaining < 20 ? remaining : 20 ))
+    STATUS=$(curl -fsSLk --max-time "$request_timeout" "$task_url" \
+      -H "Authorization: Bearer ${TOKEN}" | jq -er '.status | strings') || STATUS=unavailable
+    echo "  status: ${STATUS}" >&2
     case "${STATUS}" in
       completed) echo "${TASK_ID}"; return 0 ;;
       failed|cancelled) echo "${TASK_ID}"; return 1 ;;
     esac
-    sleep 10
+
+    # Leave one second for the final status request when close to the deadline.
+    remaining=$(( deadline - $(date +%s) ))
+    if [ "$remaining" -le 1 ]; then break; fi
+    delay=$(( remaining > 10 ? 10 : remaining - 1 ))
+    sleep "$delay"
   done
+  echo "backstage_scaffolder: timed out waiting for task ${TASK_ID} (10-minute polling budget)" >&2
+  local last_step
+  last_step=$(curl -fsSLk --max-time 5 "$task_url/events" -H "Authorization: Bearer ${TOKEN}" |
+    jq -er 'last(.[] | .body.stepId? | strings | select(length > 0))') || last_step=""
+  printf '  Last recorded scaffold step: %s\n' "${last_step:-unavailable}" >&2
   echo "${TASK_ID}"; return 1
 )
 

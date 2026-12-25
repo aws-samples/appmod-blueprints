@@ -2,8 +2,8 @@
 
 A scaffold that fails fast (seen: 1 s) has nothing in flight server-side, so the task
 used to wait its full PIPE_T (600 s) for a CICDPipeline nobody would create. It now
-retries once after 30 s, then stops with a clear message. A slow failure (the helper's
-30x10s poll ran out) may still be wiring the repo, so it keeps the pipeline wait.
+retries once after 30 s, then stops with a clear message. When the Rust caller's
+six-minute scaffold budget expires, the remote task may still finish.
 
 Reuses the fakes and virtual clock of test_prewarm_rust_waits.py.
 
@@ -58,10 +58,10 @@ def test_fast_failure_then_success_on_retry(tmp_path):
 
 
 def test_slow_failure_keeps_pipeline_wait(tmp_path):
-    # The helper's poll ran out after 300 s: the task may still be wiring server-side.
-    r, clock = run(tmp_path, '  sleep 300; return 1')
+    # The outer timeout can stop the caller while Backstage continues the task.
+    r, clock = run(tmp_path, '  sleep 360; return 124')
     assert "continuing to wait for the pipeline anyway" in r.stdout, r.stdout
     assert "retrying once" not in r.stdout
     assert "waiting for CICDPipeline" in r.stdout
     assert len(lines(tmp_path, "scaffold.calls")) == 1
-    assert clock == 300 + 600, clock
+    assert clock == 360 + 600, clock
