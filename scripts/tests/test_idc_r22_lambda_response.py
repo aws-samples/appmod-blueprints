@@ -13,7 +13,7 @@ import os
 import pytest
 
 from test_idc_r21_pinned_console_role import (  # noqa: F401  (workshop is a fixture)
-    CONSOLE, FN, NEVER_SAID, RESPONSE, ROOT, workshop)
+    CONSOLE, FN, NEVER_SAID, ROOT, workshop)
 
 CRED_READ = "get-parameter --name /peeks/keycloak-idc-integration-credentials"
 RESOLVED = {"stacks": [ROOT], "resources": {"peeks-workshop": [FN, CONSOLE]}}
@@ -70,7 +70,8 @@ def test_without_a_pin_a_failing_lambda_keeps_mains_behaviour(workshop, case):
 def test_the_response_file_is_per_run_and_removed(workshop, case, pin):
     rc, out, log, status = workshop(LAMBDA[case], pin=pin, task="install")
     path = _outfile(log)
-    assert path != RESPONSE and path.startswith(f"{workshop.tmpdir}/lambda-response."), log
+    assert not path.endswith("/lambda-response.json"), log  # not the fixed name before r22
+    assert path.startswith(f"{workshop.tmpdir}/lambda-response."), log
     assert not os.path.exists(path), path
     _assert_no_response_left(workshop)
     rc2, _, log2, _ = workshop(LAMBDA[case], pin=pin, task="install")

@@ -67,7 +67,7 @@ def _run(tmp_path, password):
     secret = tmp_path / "secret.json"
     secret.write_text(json.dumps({"keycloak_admin_password": password.replace("CANARY", str(canary))}))
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_KC_SECRET_FILE=str(secret),
-               IDC_STATUS_FILE=str(tmp_path / "status"))
+               IDC_STATUS_FILE=str(tmp_path / "status"), XDG_CACHE_HOME=str(tmp_path / "cache"))
     for k in ("IDC_CONFIGURE_SKIP", "KC_ADMIN_PASSWORD"):
         env.pop(k, None)
     res = subprocess.run([TASK, "-d", str(ws), "idc:configure"], env=env, capture_output=True,

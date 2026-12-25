@@ -147,12 +147,30 @@ print(json.dumps(jmespath.search(q, data) if q else data))
 END = 'case "$LAMBDA_ARN" in\n  ""|None)\n    # In the CodeBuild'
 
 
-def _lookup_script():
+def in_test_dir(cmds, tmp_path):
+    """The task's commands with every /tmp/ path moved under tmp_path (round 23).
+
+    The commands write /tmp/idc-configure-lookup.err and remove and rewrite
+    /tmp/keycloak-idc-integration-credentials.json: run as they are, a test would touch
+    files outside its own directory, possibly a real run's.
+    """
+    d = tmp_path / "tmp"
+    d.mkdir(exist_ok=True)
+    if isinstance(cmds, str):
+        return cmds.replace("/tmp/", f"{d}/")
+    if isinstance(cmds, list):
+        return [in_test_dir(c, tmp_path) for c in cmds]
+    if isinstance(cmds, dict):
+        return {k: in_test_dir(v, tmp_path) for k, v in cmds.items()}
+    return cmds
+
+
+def _lookup_script(tmp_path):
     """The stack and Lambda lookup of idc:configure, up to the chosen LAMBDA_ARN."""
     (cmd,) = [c for c in yaml.safe_load(open(TASKFILE))["tasks"]["idc:configure"]["cmds"]
               if isinstance(c, str) and "idc-configure-lookup.err" in c]
     assert cmd.count(END) == 1, "lookup block end not found"
-    return cmd[:cmd.index(END)] + 'echo "LAMBDA=$LAMBDA_ARN"\n'
+    return in_test_dir(cmd[:cmd.index(END)] + 'echo "LAMBDA=$LAMBDA_ARN"\n', tmp_path)
 
 
 def _fn(name, stack):
@@ -168,7 +186,7 @@ def lookup(tmp_path):
     # silent: go-task would print the script, whose text holds every message checked here.
     taskfile = {"version": "3", "silent": True,
                 "vars": {"AWS_REGION": "us-west-2", "RESOURCE_PREFIX": "peeks"},
-                "tasks": {"lookup": {"cmds": [_lookup_script()]}}}
+                "tasks": {"lookup": {"cmds": [_lookup_script(tmp_path)]}}}
     (ws / "Taskfile.yaml").write_text(yaml.safe_dump(taskfile, sort_keys=False))
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -179,7 +197,8 @@ def lookup(tmp_path):
     def run(fx, pin=None):
         fixture.write_text(json.dumps(fx))
         log.write_text("")
-        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
+        env = dict(os.environ, XDG_CACHE_HOME=str(tmp_path / "cache"),  # go-task cache too
+                   PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
                    FAKE_AWS_FIXTURE=str(fixture), IDC_STATUS_FILE=str(tmp_path / "idc-status"))
         env.pop("WORKSHOP_STACK_NAME", None)
         if pin:

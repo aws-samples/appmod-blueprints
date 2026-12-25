@@ -188,11 +188,42 @@ def _parameter_metadata(ssm, name):
             return []
 
 
+def _check_lambda_result(resp, param_name):
+    """Stop unless the direct result names ``param_name``: the same check as idc:configure.
+
+    A FunctionError, an ``errorMessage``, an unreadable or non-object payload, a missing
+    ParameterName or another name all mean this run stored no session, so the parameter
+    would hold an earlier one (or another workshop's). Nothing is read from SSM then.
+    """
+    raw = resp["Payload"].read() if resp.get("Payload") is not None else b""
+    try:
+        result = json.loads(raw or b"null")
+    except ValueError:
+        result = None
+    problem = None
+    if resp.get("FunctionError"):
+        problem = f"FunctionError {resp['FunctionError']}"
+    elif not isinstance(result, dict):
+        problem = "no result object"
+    elif result.get("errorMessage"):
+        problem = f"errorMessage {result['errorMessage']!r}"
+    elif result.get("ParameterName") != param_name:
+        problem = f"ParameterName {result.get('ParameterName')!r}, expected {param_name!r}"
+    if problem:
+        if resp.get("FunctionError") or not isinstance(result, dict):
+            problem += "; a stack before v0.3.0 has no direct answer"
+        raise RuntimeError(
+            f"the IDC credentials Lambda returned no credentials ({problem}); "
+            f"{param_name} is not read: it would hold an earlier session, not one from this run."
+        )
+
+
 def _refresh_credentials_via_lambda(region: str) -> None:
     """Invoke the KeycloakIDCIntegration Lambda to refresh SSM credentials.
 
-    ``region`` is the workshop region (``--region``): the stack, its Lambda and the
-    credentials parameter are looked up there, not in the SDK's default region.
+    ``region`` is the workshop region (``--workshop-region``, ``--region`` when unset):
+    the stack, its Lambda and the credentials parameter are looked up there, not in the
+    SDK's default region.
 
     IMDS fallback is intentionally NOT used here — using EC2 instance profile
     credentials for console federation triggers Epoxy's
@@ -221,31 +252,25 @@ def _refresh_credentials_via_lambda(region: str) -> None:
     role_arn = ""
     if param_meta:
         desc = param_meta[0].get("Description", "")
-        m = re.search(r"(arn:aws:iam::\d+:role/\S+)", desc)
+        m = re.search(r"(arn:aws[a-z-]*:iam::\d+:role/\S+)", desc)  # every partition, as the shell
         if m:
             role_arn = m.group(1)
     if not role_arn:
         raise RuntimeError("Could not determine RoleArn from SSM parameter description")
 
-    # Invoke with a CFN-like event
+    # Direct invocation, the payload idc:configure sends: props at the top level and no
+    # ResponseURL. A CFN-like event (with a ResponseURL) makes the Lambda answer CloudFormation
+    # instead of the caller: its result is then null and a failure inside it is invisible.
     payload = json.dumps(
         {
             "RequestType": "Update",
-            "ResponseURL": "https://localhost/noop",
-            "ResourceProperties": {
-                "RoleArn": role_arn,
-                "ParameterPrefix": param_name,
-                "SessionDuration": "3600",
-            },
-            "StackId": "manual",
-            "RequestId": "manual-refresh",
-            "LogicalResourceId": "manual",
+            "RoleArn": role_arn,
+            "ParameterPrefix": param_name,
+            "SessionDuration": "3600",
         }
     )
     resp = client.invoke(FunctionName=func_name, Payload=payload.encode())
-    if resp.get("FunctionError"):
-        err = json.loads(resp["Payload"].read())
-        raise RuntimeError(f"Lambda invocation failed: {err}")
+    _check_lambda_result(resp, param_name)
 
     # Re-read the refreshed credentials from SSM
     fresh = ssm.get_parameter(Name=param_name, WithDecryption=True)["Parameter"]["Value"]

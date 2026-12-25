@@ -107,7 +107,7 @@ def chain(tmp_path):
             "install": {"cmds": [{"task": "post-install"}, "echo AFTER-POST-INSTALL"]},
             "post-install": {"cmds": [{"task": "idc:configure",
                                        "vars": {"IDC_STRICT": "false"}}]},
-            "idc:configure": {"cmds": [_lookup_script()]},
+            "idc:configure": {"cmds": [_lookup_script(tmp_path)]},
         },
     }
     (ws / "Taskfile.yaml").write_text(yaml.safe_dump(taskfile, sort_keys=False))
@@ -120,7 +120,8 @@ def chain(tmp_path):
     def run(fx, pin=None, task="install"):
         fixture.write_text(json.dumps(fx))
         log.write_text("")
-        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
+        env = dict(os.environ, XDG_CACHE_HOME=str(tmp_path / "cache"),  # go-task cache too
+                   PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
                    FAKE_AWS_FIXTURE=str(fixture), IDC_STATUS_FILE=str(tmp_path / "idc-status"))
         env.pop("WORKSHOP_STACK_NAME", None)
         if pin:

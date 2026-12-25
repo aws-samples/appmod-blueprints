@@ -312,7 +312,8 @@ def saved_token_hint(path):
         f"the endpoint and token read from the console are kept, unverified, in {path} "
         "(owner-only). Once the endpoint answers, finish with that token: re-run, from the "
         "repository root, python3 scripts/configure_identity_center.py with the arguments task idc:configure gives it "
-        "(--region, --instance-id, --keycloak-dns, --verify-username), KC_ADMIN_PASSWORD and "
+        "(--region, --workshop-region, --instance-id, --keycloak-dns, --verify-username), "
+        "KC_ADMIN_PASSWORD and "
         "RESOURCE_PREFIX (the resourcePrefix of the workshop config, which idc:configure passes) "
         "set, plus --scim-only (never for a stack run with IDC_CONFIGURE_SKIP=true). If the "
         "value is not the token, delete that token on the identity provider page (Access "
@@ -416,10 +417,16 @@ async def configure_identity_center(
     scim_only: bool = False,
     keycloak_client_only: bool = False,
     verify_username: str = "user1",
+    workshop_region: str = "",
 ) -> dict:
     # One form from here on: the bare id, whether the caller gave it, the ssoins- id or
     # the instance ARN (the console URL and find_instance both take the bare id).
     instance_id = bare_instance_id(instance_id)
+    # Two regions: ``region`` is IAM Identity Center's (sso-admin, identitystore, the console
+    # URL, the saved-file binding); ``workshop_region`` is the workshop stack's, where the
+    # credentials Lambda, its stack and its SSM parameter live. Unset, it is ``region`` (one
+    # region for both, as before --workshop-region existed).
+    workshop_region = workshop_region or region
     # The saved metadata and SCIM token are reused only for this region, instance and
     # provider (a reused runner can hold another installation's files).
     binding = cache_binding(region, instance_id)
@@ -480,7 +487,7 @@ async def configure_identity_center(
             if not logged_in:
                 print("Signing into AWS Console...", file=sys.stderr)
                 await goto_with_retry(
-                    page, get_console_signin_url(sso_url, region), wait_until="domcontentloaded"
+                    page, get_console_signin_url(sso_url, workshop_region), wait_until="domcontentloaded"
                 )
                 await wait_for_stable(page)
                 await context.storage_state(path=STORAGE_STATE_FILE)

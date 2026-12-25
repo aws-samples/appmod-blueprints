@@ -22,6 +22,7 @@ the two other Taskfile messages giving the guarded command carry the export advi
 """
 
 import asyncio
+import io
 import json
 import os
 
@@ -55,7 +56,9 @@ class _FakeLambda:
 
     def invoke(self, FunctionName, Payload):
         self.invoked.append(FunctionName)
-        return {}
+        # the direct result names the parameter it was given (round 23 checks it)
+        name = json.loads(Payload)["ParameterPrefix"]
+        return {"StatusCode": 200, "Payload": io.BytesIO(json.dumps({"ParameterName": name}).encode())}
 
 
 PARAM = {"Description": "role arn:aws:iam::111122223333:role/r"}

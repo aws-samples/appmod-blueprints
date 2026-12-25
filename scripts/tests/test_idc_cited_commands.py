@@ -191,7 +191,8 @@ def test_every_flag_an_idc_message_cites_exists():
               if isinstance(c, str) and "configure_identity_center.py" in c]
     call = cmd[cmd.index("configure_identity_center.py"):]
     passed = set(re.findall(r"(--[a-z-]+)\s", call[:call.index("; then")]))
-    assert passed == {"--region", "--instance-id", "--keycloak-dns", "--verify-username"}, passed
+    assert passed == {"--region", "--workshop-region", "--instance-id", "--keycloak-dns",
+                      "--verify-username"}, passed
     from idc.orchestrator import saved_token_hint
     assert all(f in saved_token_hint("/tmp/x") for f in passed)
 
@@ -228,7 +229,8 @@ def test_guarded_retry_runs_where_plain_task_is_skipped(tmp_path):
     (bindir / "aws").write_text(FAKE_AWS)
     (bindir / "aws").chmod(0o755)
     log = tmp_path / "aws.log"
-    base = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log))
+    base = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
+                XDG_CACHE_HOME=str(tmp_path / "cache"))  # go-task's cache too
     base.pop("IDC_CONFIGURE_SKIP", None)
 
     def sh(cmd, **env):

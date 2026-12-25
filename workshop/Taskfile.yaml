@@ -2851,9 +2851,11 @@ tasks:
         # to this stack's Keycloak and break the other stack's SSO. Without the knob, the check
         # below skips only if the git user happens to be in the identity store already.
         if [ "{{.IDC_CONFIGURE_SKIP | default "false"}}" = "true" ]; then exit 0; fi
-        IDENTITY_STORE_ID=$(aws sso-admin list-instances --region {{.AWS_REGION}} \
+        # Identity Center's own region (identityCenter.region), the workshop's when unset.
+        R='{{.IDC_REGION}}'; case "$R" in ""|null) R='{{.AWS_REGION}}' ;; esac
+        IDENTITY_STORE_ID=$(aws sso-admin list-instances --region "$R" \
           --query "Instances[?InstanceArn=='{{.IDC_INSTANCE_ARN}}'].IdentityStoreId" --output text 2>/dev/null)
-        aws identitystore list-users --identity-store-id "$IDENTITY_STORE_ID" --region {{.AWS_REGION}} \
+        aws identitystore list-users --identity-store-id "$IDENTITY_STORE_ID" --region "$R" \
           --filters "AttributePath=UserName,AttributeValue={{.GIT_USERNAME}}" \
           --query "Users[0].UserId" --output text 2>/dev/null | grep -qv "^None\|^$"
     vars:
@@ -2914,6 +2916,11 @@ tasks:
           printf '{{.C_INFO}}  Once Keycloak is up, run from the workshop directory: %s. If the stack was installed with IDC_CONFIGURE_SKIP=true, run export IDC_CONFIGURE_SKIP=true in this shell first.{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
           exit 1
         fi
+      # The stop marker below is this run's own: its name carries $$, the go-task process id,
+      # the same in every command of one run and different for a run started in parallel
+      # (a second `task` process). Removed when the task ends, whatever the outcome; declared
+      # first so that it runs last, after the defer below that reads it.
+      - defer: rm -f "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$"
       - printf '{{.C_STEP}}▸ Refreshing IDC integration credentials via Lambda...{{.C_RESET}}\n'
       - |
         [ "${DEBUG:-false}" = "true" ] && set -x
@@ -2935,11 +2942,11 @@ tasks:
         # 1; IDC_STRICT=false (post-install, install:remote:idc) exits 0 and the later steps of
         # this task, which read that marker, do nothing, so the install goes on.
         IDC_STATUS="${IDC_STATUS_FILE:-/tmp/idc-configure-status}"
-        rm -f "$IDC_STATUS.stopped"
+        rm -f "$IDC_STATUS.stopped.$$"
         idc_stop() {
           echo "ERROR: $1 ${2:-Nothing was invoked; /{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials was not written.}"
           echo "FAILED $(date -u +%FT%TZ)" > "$IDC_STATUS"
-          : > "$IDC_STATUS.stopped"
+          : > "$IDC_STATUS.stopped.$$"
           if [ "{{.IDC_STRICT | default "true"}}" = "true" ]; then exit 1; fi
           printf '{{.C_ERR}}⚠ IDC configuration failed (IDC_STRICT=false): the rest of idc:configure is skipped; the install goes on.{{.C_RESET}}\n'
           exit 0
@@ -3147,7 +3154,9 @@ tasks:
                     --region {{.AWS_REGION}} "$LAMBDA_RESP" > /dev/null 2>&1 || true
                 fi
                 LAMBDA_OK=false
-                if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'ParameterName' in d else 1)" "$LAMBDA_RESP" 2>/dev/null; then
+                # The direct result must name this workshop's parameter, the check the Python refresh
+                # makes too: an errorMessage (FunctionError), another name or none is no credentials.
+                if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d, dict) and not d.get('errorMessage') and d.get('ParameterName') == sys.argv[2] else 1)" "$LAMBDA_RESP" "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials" 2>/dev/null; then
                   LAMBDA_OK=true
                   echo "Credentials refreshed via Lambda and stored in SSM"
                 else
@@ -3166,34 +3175,34 @@ tasks:
             esac
           ;;
         esac
-      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ]'
         cmd: printf '{{.C_STEP}}▸ Installing Playwright...{{.C_RESET}}\n'
       # The console-role session the Lambda stored (valid 1 h) is only needed by this run:
       # delete it, and the local copy, when the task ends, whatever the outcome. The next run
       # gets a fresh one from the Lambda. A failed delete is reported, never fatal.
       - defer: |
-          [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ] && exit 0
+          [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ] && exit 0
           rm -f /tmp/keycloak-idc-integration-credentials.json
           aws ssm delete-parameter --name "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials" --region {{.AWS_REGION}} >/dev/null 2>&1 \
             || printf '{{.C_INFO}}  ⚠ could not delete SSM /{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials (it expires within 1 h).{{.C_RESET}}\n'
       # Pinned: these run under a role with Identity Center rights. The newest releases that
       # still support Python 3.9 (the IDE's python3); bump them together.
-      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ]'
         cmd: python3 -m pip install playwright==1.60.0 boto3==1.42.97 requests==2.32.5 tenacity==9.1.2 --quiet
-      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ]'
         cmd: python3 -m playwright install chromium --quiet 2>/dev/null || python3 -m playwright install chromium
-      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ]'
         cmd: S=sudo; [ "$(id -u)" = 0 ] && S=""; $S yum install -y atk at-spi2-atk cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr mesa-libgbm pango alsa-lib nss nspr libXScrnSaver libXtst gtk3 --quiet 2>/dev/null || true
-      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ]'
         cmd: printf '{{.C_STEP}}▸ Running IDC ↔ Keycloak SAML/SCIM configuration...{{.C_RESET}}\n'
       # Mode 600 before any content is written (go-task's shell has no umask builtin).
       - |
-        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ] && exit 0
+        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ] && exit 0
         F=/tmp/keycloak-idc-integration-credentials.json
         rm -f "$F" && touch "$F" && chmod 600 "$F"
         aws ssm get-parameter --name "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials" --with-decryption --region {{.AWS_REGION}} --query 'Parameter.Value' --output text > "$F"
       - |
-        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ] && exit 0
+        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ] && exit 0
         IDC_SUCCESS=false
         # Fail-fast: if KEYCLOAK_DNS is empty (no domain in config) don't waste time
         # curling — skip immediately with a clear message.
@@ -3230,8 +3239,12 @@ tasks:
               printf '{{.C_ERR}}⚠ IDC skipped: Keycloak platform SAML descriptor not available after 5min. Run from the workshop directory: %s. If the stack was installed with IDC_CONFIGURE_SKIP=true, run export IDC_CONFIGURE_SKIP=true in this shell first.{{.C_RESET}}\n' '[ "${IDC_CONFIGURE_SKIP:-false}" = "true" ] || task --force idc:configure'
             else
             printf '{{.C_INFO}}  Keycloak reachable (HTTP %s) — running IDC configuration...{{.C_RESET}}\n' "$KC_STATUS"
+            # --region: Identity Center's (identityCenter.region, the workshop's when unset);
+            # --workshop-region: the stack's, where the credentials Lambda and parameter live.
+            IDC_R='{{.IDC_REGION}}'; case "$IDC_R" in ""|null) IDC_R='{{.AWS_REGION}}' ;; esac
             if RESOURCE_PREFIX={{.RESOURCE_PREFIX}} python3 {{.REPO}}/scripts/configure_identity_center.py \
-                --region {{.AWS_REGION}} \
+                --region "$IDC_R" \
+                --workshop-region {{.AWS_REGION}} \
                 --instance-id {{.IDC_INSTANCE_ID}} \
                 --keycloak-dns {{.KEYCLOAK_DNS}} \
                 --verify-username "{{.GIT_USERNAME}}"; then
@@ -3262,21 +3275,22 @@ tasks:
           # tail; set IDC_STRICT=true to hard-fail there too, false to tolerate here.
           if [ "{{.IDC_STRICT | default "true"}}" = "true" ]; then exit 1; fi
         fi
-      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ]'
+      - if: '[ ! -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ]'
         cmd: printf '{{.C_STEP}}▸ Syncing admin group members into IDC admin group...{{.C_RESET}}\n'
       - |
-        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped" ] && exit 0
-        IDENTITY_STORE_ID=$(aws sso-admin list-instances --region {{.IDC_REGION}} --query 'Instances[0].IdentityStoreId' --output text | head -1)
-        SCIM_ADMIN_GROUP=$(aws identitystore list-groups --identity-store-id "$IDENTITY_STORE_ID" --region {{.IDC_REGION}} \
+        [ -e "${IDC_STATUS_FILE:-/tmp/idc-configure-status}.stopped.$$" ] && exit 0
+        R='{{.IDC_REGION}}'; case "$R" in ""|null) R='{{.AWS_REGION}}' ;; esac  # as --region above
+        IDENTITY_STORE_ID=$(aws sso-admin list-instances --region "$R" --query 'Instances[0].IdentityStoreId' --output text | head -1)
+        SCIM_ADMIN_GROUP=$(aws identitystore list-groups --identity-store-id "$IDENTITY_STORE_ID" --region "$R" \
           --query "Groups[?DisplayName=='admin'].GroupId | [0]" --output text 2>/dev/null)
         if [ -n "$SCIM_ADMIN_GROUP" ] && [ "$SCIM_ADMIN_GROUP" != "None" ]; then
           EXISTING_MEMBERS=$(aws identitystore list-group-memberships --identity-store-id "$IDENTITY_STORE_ID" \
-            --group-id "{{.IDC_ADMIN_GROUP_ID}}" --region {{.IDC_REGION}} --query 'GroupMemberships[].MemberId.UserId' --output text 2>/dev/null)
+            --group-id "{{.IDC_ADMIN_GROUP_ID}}" --region "$R" --query 'GroupMemberships[].MemberId.UserId' --output text 2>/dev/null)
           for USER_ID in $(aws identitystore list-group-memberships --identity-store-id "$IDENTITY_STORE_ID" \
-            --group-id "$SCIM_ADMIN_GROUP" --region {{.IDC_REGION}} --query 'GroupMemberships[].MemberId.UserId' --output text 2>/dev/null); do
+            --group-id "$SCIM_ADMIN_GROUP" --region "$R" --query 'GroupMemberships[].MemberId.UserId' --output text 2>/dev/null); do
             echo "$EXISTING_MEMBERS" | grep -q "$USER_ID" && continue
             aws identitystore create-group-membership --identity-store-id "$IDENTITY_STORE_ID" \
-              --group-id "{{.IDC_ADMIN_GROUP_ID}}" --member-id UserId="$USER_ID" --region {{.IDC_REGION}} 2>/dev/null || true
+              --group-id "{{.IDC_ADMIN_GROUP_ID}}" --member-id UserId="$USER_ID" --region "$R" 2>/dev/null || true
             echo "Added user $USER_ID to IDC admin group"
           done
           printf '{{.C_OK}}✓ Admin group members synced for ArgoCD access.{{.C_RESET}}\n'

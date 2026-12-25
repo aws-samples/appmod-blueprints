@@ -55,7 +55,10 @@ def main():
     parser = argparse.ArgumentParser(
         description="Configure AWS IAM Identity Center with Keycloak as external IdP"
     )
+    # --region: IAM Identity Center's region. --workshop-region: the workshop stack's, where the
+    # credentials Lambda and its SSM parameter live; defaults to --region.
     parser.add_argument("--region", required=True)
+    parser.add_argument("--workshop-region", default="")
     parser.add_argument("--instance-id", required=True)
     parser.add_argument("--keycloak-dns", required=True)
     # Prefer the KC_ADMIN_PASSWORD environment variable: a command-line value is visible to
@@ -101,6 +104,7 @@ def main():
                 scim_only=args.scim_only,
                 keycloak_client_only=args.keycloak_client_only,
                 verify_username=args.verify_username,
+                workshop_region=args.workshop_region,
             )
         )
     except ConsoleChangedError as e:

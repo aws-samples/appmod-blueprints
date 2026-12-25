@@ -34,7 +34,8 @@ from idc import credentials  # noqa: E402
 from test_idc_r13_lambda_pages_and_hints import _FakeLambda, _FakeSSM  # noqa: E402
 from test_idc_r16_stack_lambda_and_hints import (  # noqa: E402
     OURS, THEIRS, TASKFILE, _FakeCFN, _res, _stack)
-from test_idc_r17_pin_prefix_parity import FAKE_AWS, FN, TASK, _lookup_script  # noqa: E402
+from test_idc_r17_pin_prefix_parity import (  # noqa: E402
+    FAKE_AWS, FN, TASK, _lookup_script, in_test_dir)
 
 ONLY_THEIRS = {None: {"Functions": [{"FunctionName": THEIRS}]}}
 
@@ -165,13 +166,14 @@ def test_sign_in_url_refreshes_in_the_given_region(monkeypatch, tmp_path):
     assert seen == ["ap-south-1"] and "SigninToken=TOKEN" in url
 
 
-def test_orchestrator_passes_its_region_to_the_sign_in():
+def test_orchestrator_passes_the_workshop_region_to_the_sign_in():
+    """Round 23: the refresh runs in the workshop region, not Identity Center's."""
     from idc import orchestrator
 
     tree = ast.parse(open(orchestrator.__file__).read())
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
              and getattr(n.func, "id", None) == "get_console_signin_url"]
-    assert calls and all(len(c.args) == 2 and getattr(c.args[1], "id", None) == "region"
+    assert calls and all(len(c.args) == 2 and getattr(c.args[1], "id", None) == "workshop_region"
                          for c in calls), [ast.dump(c) for c in calls]
 
 
@@ -192,10 +194,11 @@ echo '{"AccessKeyId":"AKIDEXAMPLE","SecretAccessKey":"s","Token":"t","Expiration
 """
 
 
-def _idc_cmds():
-    """idc:configure without its Keycloak wait (the first command), as in the workshop."""
+def _idc_cmds(tmp_path):
+    """idc:configure without its Keycloak wait (the first command), as in the workshop, with
+    its /tmp/ paths under tmp_path."""
     task = yaml.safe_load(open(TASKFILE))["tasks"]["idc:configure"]
-    return task["cmds"][1:]
+    return in_test_dir(task["cmds"][1:], tmp_path)
 
 
 @pytest.fixture
@@ -214,7 +217,7 @@ def workshop(tmp_path):
             "install": {"cmds": [{"task": "post-install"}, "echo AFTER-POST-INSTALL"]},
             "post-install": {"cmds": [{"task": "idc:configure", "vars": {
                 "IDC_STRICT": '{{.IDC_STRICT | default "false"}}'}}]},
-            "idc:configure": {"cmds": _idc_cmds()},
+            "idc:configure": {"cmds": _idc_cmds(tmp_path)},
         },
     }
     (ws / "Taskfile.yaml").write_text(yaml.safe_dump(taskfile, sort_keys=False))
@@ -233,7 +236,8 @@ def workshop(tmp_path):
         fixture.write_text(json.dumps(fx))
         log.write_text("")
         status.unlink(missing_ok=True)
-        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
+        env = dict(os.environ, XDG_CACHE_HOME=str(tmp_path / "cache"),  # go-task cache too
+                   PATH=f"{bindir}:{os.environ['PATH']}", FAKE_AWS_LOG=str(log),
                    FAKE_AWS_FIXTURE=str(fixture), IDC_STATUS_FILE=str(status))
         env.pop("IDC_CONSOLE_ROLE_ARN", None)
         env["WORKSHOP_STACK_NAME"] = pin
@@ -293,7 +297,7 @@ def lookup(tmp_path):
     ws.mkdir()
     doc = {"version": "3", "silent": True, "set": ["errexit", "nounset", "pipefail"],
            "vars": {"AWS_REGION": "us-west-2", "RESOURCE_PREFIX": "peeks"},
-           "tasks": {"lookup": {"cmds": [_lookup_script()]}}}
+           "tasks": {"lookup": {"cmds": [_lookup_script(tmp_path)]}}}
     (ws / "Taskfile.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -304,7 +308,8 @@ def lookup(tmp_path):
     def run(fx, pin=None, args=()):
         (tmp_path / "fx.json").write_text(json.dumps(fx))
         (tmp_path / "aws.log").write_text("")
-        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
+        env = dict(os.environ, XDG_CACHE_HOME=str(tmp_path / "cache"),  # go-task cache too
+                   PATH=f"{bindir}:{os.environ['PATH']}",
                    FAKE_AWS_LOG=str(tmp_path / "aws.log"),
                    FAKE_AWS_FIXTURE=str(tmp_path / "fx.json"), IDC_STATUS_FILE=str(status))
         env.pop("WORKSHOP_STACK_NAME", None)
@@ -316,13 +321,15 @@ def lookup(tmp_path):
     return run
 
 
-def test_a_stale_stop_marker_is_cleared_by_the_next_run(lookup, tmp_path):
+def test_a_stale_stop_marker_does_not_stop_the_next_run(lookup, tmp_path):
+    # Round 23: a run's marker carries its go-task pid, so a marker left by another run (the
+    # pre-r23 name here) is neither read nor removed; the run's own is removed when it ends.
     marker = tmp_path / "status.stopped"
     marker.write_text("")
     rc, out, _ = lookup({"stacks": [ROOT], "resources": {"peeks-workshop": FN}},
                         pin="peeks-workshop")
     assert rc == 0 and f"LAMBDA={OURS}" in out, out
-    assert not marker.exists()
+    assert sorted(p.name for p in tmp_path.glob("status.stopped*")) == ["status.stopped"]
 
 
 def test_without_a_pin_the_taskfile_keeps_mains_first_match(lookup, tmp_path):
