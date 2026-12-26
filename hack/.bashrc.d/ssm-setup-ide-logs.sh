@@ -93,7 +93,15 @@ argocd-refresh-token() {
         echo "Token retrieval failed. Checking IDC-Keycloak federation..." >&2
 
         local idc_instance_arn idc_instance_id domain_name keycloak_admin_password
-        idc_instance_arn=$(aws sso-admin list-instances --query 'Instances[0].InstanceArn' --output text 2>/dev/null || echo "None")
+        # Two regions, as idc:configure (workshop/Taskfile.yaml) uses them: Identity Center's own
+        # (identityCenter.region in config.local.yaml, the workshop's when unset, empty or null)
+        # for the instance lookup and --region; the workshop stack's for --workshop-region, where
+        # the credentials Lambda and its parameter live.
+        local workshop_region idc_region
+        workshop_region="${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 2>/dev/null || echo us-west-2)}}"
+        idc_region=$(yq '.identityCenter.region' "${script_dir%/scripts}/config.local.yaml" 2>/dev/null || echo "")
+        case "$idc_region" in ""|null) idc_region="$workshop_region" ;; esac
+        idc_instance_arn=$(aws sso-admin list-instances --region "$idc_region" --query 'Instances[0].InstanceArn' --output text 2>/dev/null || echo "None")
         if [[ -n "$idc_instance_arn" && "$idc_instance_arn" != "None" ]]; then
             idc_instance_id=$(echo "$idc_instance_arn" | grep -oP '[0-9a-f]{16}$' || echo "")
             [[ -z "$idc_instance_id" ]] && idc_instance_id=$(echo "$idc_instance_arn" | awk -F'/' '{print $NF}' | sed 's/^ssoins-//')
@@ -109,7 +117,8 @@ argocd-refresh-token() {
             echo "Running IDC-Keycloak federation setup..." >&2
             # The password goes through the environment, not the command line (visible in ps).
             KC_ADMIN_PASSWORD="$keycloak_admin_password" python3 "$script_dir/configure_identity_center.py" \
-                --region "${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 2>/dev/null || echo us-west-2)}}" \
+                --region "$idc_region" \
+                --workshop-region "$workshop_region" \
                 --instance-id "$idc_instance_id" \
                 --keycloak-dns "$domain_name" 2>&1 | tail -5 >&2
 
