@@ -23,6 +23,7 @@ import json
 import os
 import sys
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -165,7 +166,13 @@ def _configure(monkeypatch, tmp_path, **kw):
 def test_identity_center_and_workshop_regions_are_used_apart(monkeypatch, tmp_path):
     seen = _configure(monkeypatch, tmp_path, workshop_region="us-west-2")
     assert seen["instance"] == "eu-west-1"
-    assert "https://eu-west-1.console.aws.amazon.com/" in seen["url"], seen
+    # Parse the URL instead of a substring check, which CodeQL flags
+    # (py/incomplete-url-substring-sanitization) and which also passes when that host
+    # appears later in the URL.
+    url = urlsplit(seen["url"])
+    assert (url.scheme, url.netloc) == ("https", "eu-west-1.console.aws.amazon.com"), seen
+    assert url.path == "/singlesignon/home", seen
+    assert parse_qs(url.query) == {"region": ["eu-west-1"]}, seen
     assert seen["signin"] == "us-west-2", seen
 
 
