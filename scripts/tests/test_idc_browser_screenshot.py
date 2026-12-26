@@ -19,6 +19,7 @@ except ImportError:
     sys.modules["playwright.async_api"] = _api
 
 from idc.browser import screenshot  # noqa: E402
+from idc.evidence import write_private  # noqa: E402
 
 
 class FakePage:
@@ -26,12 +27,14 @@ class FakePage:
         self.fail = fail
         self.calls = 0
 
-    async def screenshot(self, path):
+    async def screenshot(self, path=None):
+        # Playwright returns the image bytes when no path is given; idc.browser writes
+        # them itself (write_private), so a path is never passed.
         self.calls += 1
+        assert path is None
         if self.fail:
             raise RuntimeError("boom")
-        with open(path, "wb") as f:  # like Playwright: plain open(), keeps an existing mode
-            f.write(b"png")
+        return b"png"
 
 
 def _mode(p):
@@ -62,3 +65,41 @@ def test_no_debug_writes_nothing(tmp_path):
 
 def test_failure_returns_false(tmp_path):
     assert asyncio.run(screenshot(FakePage(fail=True), str(tmp_path / "x.png"), True)) is False
+
+
+def test_failure_never_follows_a_planted_symlink(tmp_path):
+    target = tmp_path / "target"
+    target.write_bytes(b"keep")
+    link = tmp_path / "idc-error.png"
+    os.symlink(target, link)
+    assert asyncio.run(screenshot(FakePage(), str(link), True)) is False
+    assert target.read_bytes() == b"keep"
+
+
+def test_write_private_sets_0600_before_the_first_byte(tmp_path, monkeypatch):
+    # Pre-review r4 Smaller 5: no window where an existing 0644 file holds the new content.
+    p = tmp_path / "f.html"
+    p.write_text("old")
+    os.chmod(p, 0o644)
+    seen = []
+    real_write = os.write
+
+    def spy(fd, data):
+        seen.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", spy)
+    old = os.umask(0o022)
+    try:
+        write_private(str(p), "new <token>")
+    finally:
+        os.umask(old)
+    assert seen and set(seen) == {0o600}
+    assert p.read_text() == "new <token>" and _mode(p) == 0o600
+
+
+def test_write_private_writes_bytes_and_str(tmp_path):
+    write_private(str(tmp_path / "a"), b"\x00\x01")
+    write_private(str(tmp_path / "b"), "é")
+    assert (tmp_path / "a").read_bytes() == b"\x00\x01"
+    assert (tmp_path / "b").read_text() == "é"
