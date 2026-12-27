@@ -217,6 +217,7 @@ def test_idc_wrapper_forwards_the_skip_knob_to_the_nested_task(tmp_path, args, e
     (ws / "Taskfile.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
     (tmp_path / "config.local.yaml").write_text("aws: {region: us-west-2}\nhub: {clusterName: acme-hub}\n")
     env = {k: v for k, v in os.environ.items() if k != "IDC_CONFIGURE_SKIP"}
+    env["XDG_CACHE_HOME"] = str(tmp_path / "cache")  # go-task's cache inside tmp_path
     if env_skip:
         env["IDC_CONFIGURE_SKIP"] = env_skip
     r = subprocess.run([shutil.which("task"), "-d", str(ws), "probe", *args], env=env,
@@ -248,6 +249,7 @@ def test_idc_retry_is_not_skipped_by_the_status_gate(tmp_path, skip, body_runs, 
     (tmp_path / "config.local.yaml").write_text("aws: {region: us-west-2}\nhub: {clusterName: acme-hub}\n")
     sf.write_text("FAILED 2026-11-30T18:50:31Z\n")
     env = {k: v for k, v in os.environ.items() if k not in ("IDC_CONFIGURE_SKIP", "IDC_RETRY")}
+    env["XDG_CACHE_HOME"] = str(tmp_path / "cache")  # go-task's cache inside tmp_path
     r = subprocess.run([shutil.which("task"), "-d", str(ws), "probe", "IDC_RETRY=true", f"IDC_CONFIGURE_SKIP={skip}"],
                        env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -265,7 +267,7 @@ case "$1 $2" in
   "cloudformation describe-stacks") echo '[{"StackName": "acme-workshop", "Outputs": [{"OutputKey": "SharedRoleArn", "OutputValue": "arn:aws:iam::000000000000:role/shared"}]}]' ;;
   "cloudformation list-stack-resources") echo null ;;
   "lambda list-functions") [ "$FAKE_LAMBDA" = 1 ] && echo '"arn:aws:lambda:us-west-2:000000000000:function:kc"' || echo null ;;
-  "lambda invoke") echo '{"ParameterName":"p"}' > "$LAST" ; echo "payload=$*" >> "$LOG" ;;
+  "lambda invoke") for last; do :; done; p=$(printf '%s' "$*" | sed -n 's/.*"ParameterPrefix": "\([^"]*\)".*/\1/p'); echo "{\"ParameterName\":\"$p\"}" > "$last" ; echo "payload=$*" >> "$LOG" ;;
 esac
 exit 0
 """
@@ -276,9 +278,9 @@ def _run_cred(tmp_path, lambda_found, role_env):
     for n, body in (("aws", FAKE_AWS_IDC), ("curl", 'echo "curl $*" >> "$LOG"')):
         (tmp_path / "bin" / n).write_text(body if body.startswith("#!") else "#!/bin/sh\n" + body + "\n")
         (tmp_path / "bin" / n).chmod(0o755)
-    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
+    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme").replace('{{.IDC_STRICT | default "true"}}', "true")
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
-               LAST=str(tmp_path / "lambda-response.json"), FAKE_LAMBDA="1" if lambda_found else "0")
+               TMPDIR=str(tmp_path), FAKE_LAMBDA="1" if lambda_found else "0")
     env.pop("IDC_CONSOLE_ROLE_ARN", None)
     if role_env:
         env["IDC_CONSOLE_ROLE_ARN"] = role_env
@@ -426,7 +428,8 @@ elif (svc, op) == ("lambda", "list-functions"):
     if opts.get("output") == "text":
         pages = [{"Functions": funcs[n:n + 50]} for n in range(0, len(funcs), 50)]
 elif (svc, op) == ("lambda", "invoke"):
-    open(os.environ["LAST"], "w").write('{"ParameterName":"p"}')
+    # the outfile, as the CLI does; the direct result names the parameter it was given
+    open(sys.argv[-1], "w").write(json.dumps({"ParameterName": json.loads(opts["payload"])["ParameterPrefix"]}))
     with open(os.environ["LOG"], "a") as f:
         f.write("payload=" + opts.get("payload", "") + "\n")
     sys.exit(0)
@@ -457,12 +460,12 @@ def _run_stack(tmp_path, console, shape="outputs", fail=None, stack_env=None, rc
                     ("curl", '#!/bin/sh\necho "curl $*" >> "$LOG"\n')):
         (tmp_path / "bin" / n).write_text(body)
         (tmp_path / "bin" / n).chmod(0o755)
-    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme")
+    block = CRED.replace("/tmp/", str(tmp_path) + "/").replace("{{.AWS_REGION}}", "us-west-2").replace("{{.RESOURCE_PREFIX}}", "acme").replace('{{.IDC_STRICT | default "true"}}', "true")
     store = tmp_path / "ssm.json"
     if ssm_seed is not None:
         store.write_text(json.dumps({"/acme/idc-console-role-arn": ssm_seed}))
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
-               LAST=str(tmp_path / "lambda-response.json"), FAKE_CONSOLE="1" if console else "0",
+               TMPDIR=str(tmp_path), FAKE_CONSOLE="1" if console else "0",
                FAKE_SHAPE=shape, FAKE_FAIL=fail or "", SSM_STORE=str(store),
                FAKE_STACK_SHARED="1" if stack_shared else "0",
                FAKE_SSM_RO="1" if ssm_readonly else "0", FAKE_STACK_GEN=stack_gen)
@@ -674,7 +677,8 @@ def _idc_task():
 
 def _creds_cmds():
     cmds = _idc_task()["cmds"]
-    (defer,) = [c for c in cmds if isinstance(c, dict) and "defer" in c]
+    # the parameter delete, not the stop-marker cleanup (round 23) which is also a defer
+    (defer,) = [c for c in cmds if isinstance(c, dict) and "defer" in c and "delete-parameter" in c["defer"]]
     # the credentials read, not the console-role cache read which is also an ssm get-parameter
     (get,) = [c for c in cmds if isinstance(c, str)
               and 'get-parameter --name "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials"' in c]
@@ -705,7 +709,8 @@ def test_console_credentials_are_deleted_when_the_task_ends(tmp_path, later_rc, 
     (tmp_path / "bin" / "aws").write_text(FAKE_AWS_SSM)
     (tmp_path / "bin" / "aws").chmod(0o755)
     env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", LOG=str(tmp_path / "log"),
-               FAKE_DELETE_FAIL="1" if delete_fail else "0")
+               FAKE_DELETE_FAIL="1" if delete_fail else "0", IDC_STATUS_FILE=str(tmp_path / "status"),
+               XDG_CACHE_HOME=str(tmp_path / "cache"))
     r = subprocess.run([shutil.which("task"), "-d", str(tmp_path), "t"], env=env, capture_output=True,
                        text=True, timeout=60)
     assert (r.returncode == 0) is (later_rc == 0), r.stdout + r.stderr  # a failed delete is not fatal

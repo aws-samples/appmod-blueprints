@@ -15,6 +15,8 @@ ASSUME_ROLE_CREDENTIALS_FILE = "/tmp/keycloak-idc-integration-credentials.json"
 # Written on a failure of the console automation, with or without --debug (unless the
 # SCIM token dialog was open, see idc.evidence). Distinct from other scripts' error.png.
 ERROR_SCREENSHOT = "/tmp/idc-error.png"
+# The page HTML saved next to it, under the same policy (it may hold the SCIM token too).
+ERROR_PAGE_HTML = "/tmp/idc-error.html"
 
 # Keycloak realm that fronts AWS IAM Identity Center federation.
 KEYCLOAK_REALM = "platform"

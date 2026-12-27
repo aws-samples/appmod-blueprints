@@ -5,6 +5,7 @@ post-configuration assertion that federation is actually active.
 from __future__ import annotations
 
 import sys
+import time
 
 import boto3
 import requests
@@ -27,10 +28,12 @@ def export_to_aws_scim(keycloak_dns, keycloak_password, scim_endpoint, scim_toke
     aws_user_map = {u["userName"]: u["id"] for u in existing_users}
 
     kc_user_map = {}
+    usernames = []
     for u in requests.get(
         f"{kc_base}/admin/realms/{realm}/users?max=1000", headers=kc_headers, verify=False
     ).json():
         username = u.get("username", "")
+        usernames.append(username)
         if username in aws_user_map:
             print(f"User already exists: {username}", file=sys.stderr)
             kc_user_map[u["id"]] = aws_user_map[username]
@@ -104,10 +107,174 @@ def export_to_aws_scim(keycloak_dns, keycloak_password, scim_endpoint, scim_toke
                     f"Failed to export group {name}: {resp.status_code} {resp.text[:200]}",
                     file=sys.stderr,
                 )
+    return usernames
 
 
-def verify_federation_active(region: str, expected_username: str = "user1"):
-    """Assert IDC is actually federated with an external IdP (SAML + SCIM).
+INSTANCE_ID_PREFIX = "ssoins-"
+
+
+def bare_instance_id(instance_id):
+    """``instance_id`` without its ARN path or ``ssoins-`` prefix, as the console URL uses it.
+
+    ``workshop/Taskfile.yaml`` and ``hack/.bashrc.d/ssm-setup-ide-logs.sh`` pass the id
+    stripped of the prefix (``sed 's/^ssoins-//'``); the ARN ends with ``ssoins-<id>``, and
+    the manual recovery may pass the whole ARN. All three forms give the same bare id.
+    """
+    instance_id = (instance_id or "").strip().rsplit("/", 1)[-1]
+    if instance_id.startswith(INSTANCE_ID_PREFIX):
+        return instance_id[len(INSTANCE_ID_PREFIX):]
+    return instance_id
+
+
+def find_instance(region, instance_id, sso=None):
+    """The sso-admin instance whose ARN ends with ``instance_id``; raise when absent.
+
+    ``instance_id`` may be the bare id (what the callers pass), the ``ssoins-`` id or the
+    instance ARN: all forms compare equal, and only the whole id matches, never a prefix
+    of another one.
+    Checked by API before the console is driven, so a wrong --instance-id stops the run
+    before any page is opened (sso:ListInstances, already used by the federation check).
+    """
+    sso = sso or boto3.client("sso-admin", region_name=region)
+    wanted = bare_instance_id(instance_id)
+    listed = 0
+    for inst in _pages(sso.list_instances, "Instances"):
+        listed += 1
+        if wanted and bare_instance_id(inst.get("InstanceArn")) == wanted:
+            return inst
+    raise RuntimeError(
+        f"IAM Identity Center instance {instance_id} not found in {region} "
+        f"({listed} instance(s) listed): check --instance-id and --region"
+    )
+
+
+def _pages(call, key, **kwargs):
+    """Every item under ``key`` of a paginated list call, following NextToken to the end.
+
+    The generator stops being read once the caller has what it needs, so no page is
+    requested past the one holding the match.
+    """
+    token = None
+    while True:
+        page = call(**kwargs, **({"NextToken": token} if token else {}))
+        yield from page.get(key) or []
+        token = page.get("NextToken")
+        if not token:
+            return
+
+
+def _users_named(ids, identity_store_id, username):
+    """The identity store users named ``username``, read across every ListUsers page.
+
+    A filtered ListUsers can still answer an empty page with a NextToken; stop at the
+    first page that holds the user.
+    """
+    for user in _pages(ids.list_users, "Users", IdentityStoreId=identity_store_id,
+                       Filters=[{"AttributePath": "UserName", "AttributeValue": username}]):
+        return [user]
+    return []
+
+
+# A token used seconds after Generate token can answer 401 while it propagates; AWS
+# documents 429 (ThrottlingException) and 5xx for ServiceProviderConfig. All of these,
+# and a timeout or connection error, are retried before the token is called bad.
+# 6 tries: 59 s of delays plus up to 15 s per try (the GET timeout), so up to about
+# 2.5 min at worst when every try times out.
+SCIM_CHECK_ATTEMPTS = 6
+SCIM_CHECK_DELAYS = (2, 4, 8, 15, 30)  # seconds between attempts
+_SCIM_RETRY_CODES = (401, 429)
+
+
+def verify_scim_token(scim_endpoint, scim_token, timeout=15, attempts=SCIM_CHECK_ATTEMPTS,
+                      delays=SCIM_CHECK_DELAYS, sleep=time.sleep):
+    """Prove by API that the endpoint and token read from the console work.
+
+    GET <endpoint>/ServiceProviderConfig with the bearer token must answer 200. A 401,
+    429, 5xx, timeout or connection error is retried (``attempts`` tries); a 401 still
+    there at the end means the string read from the dialog is not the token, a 403 means
+    the same at once, any other answer is a wrong endpoint.
+    """
+    url = f"{scim_endpoint.rstrip('/')}/ServiceProviderConfig"
+    last = None
+    for i in range(attempts):
+        if i:
+            sleep(delays[min(i - 1, len(delays) - 1)])
+        try:
+            resp = requests.get(
+                url, headers={"Authorization": f"Bearer {scim_token}"}, timeout=timeout
+            )
+        except requests.RequestException as e:
+            last = f"{type(e).__name__}"
+            continue
+        code = resp.status_code
+        if code == 200:
+            return True
+        if code in _SCIM_RETRY_CODES or code >= 500:
+            last = f"HTTP {code}"
+            continue
+        if code == 403:
+            raise RuntimeError(
+                "SCIM endpoint refused the token read from the console (HTTP 403): "
+                "the value read is not the access token"
+            )
+        raise RuntimeError(
+            f"SCIM endpoint {scim_endpoint} answered HTTP {code} to "
+            "ServiceProviderConfig: not a SCIM v2 endpoint"
+        )
+    if last == "HTTP 401":
+        raise RuntimeError(
+            f"SCIM endpoint refused the token read from the console (HTTP 401 after "
+            f"{attempts} tries, up to about 2.5 min): the value read is not the access token"
+        )
+    raise RuntimeError(
+        f"SCIM endpoint {scim_endpoint} did not answer ServiceProviderConfig after "
+        f"{attempts} tries, up to about 2.5 min (last: {last})"
+    )
+
+
+# The identity store may list a user a few seconds after its SCIM POST (eventual
+# consistency): users still missing are looked up again, 4 tries, 14 s of delays at most.
+USERS_CHECK_ATTEMPTS = 4
+USERS_CHECK_DELAYS = (2, 4, 8)  # seconds between attempts
+
+
+def verify_users_provisioned(region, instance_id, usernames, sso=None, ids=None,
+                             attempts=USERS_CHECK_ATTEMPTS, delays=USERS_CHECK_DELAYS,
+                             sleep=time.sleep):
+    """Prove by API that every Keycloak user exported by SCIM is in the identity store.
+
+    The SCIM export only logs a failed user; this check fails the run instead, listing
+    the missing users (identitystore:ListUsers, already used by the federation check).
+    Users not listed yet are looked up again (``attempts`` tries) before the run fails.
+    """
+    inst = find_instance(region, instance_id, sso=sso)
+    ids = ids or boto3.client("identitystore", region_name=region)
+    missing = list(usernames)
+    for i in range(attempts):
+        if i:
+            sleep(delays[min(i - 1, len(delays) - 1)])
+        still = []
+        for name in missing:
+            if not _users_named(ids, inst["IdentityStoreId"], name):
+                still.append(name)
+        missing = still
+        if not missing:
+            break
+    if missing:
+        raise RuntimeError(
+            f"SCIM export incomplete: {len(missing)} of {len(usernames)} Keycloak user(s) "
+            f"missing from the identity store after {attempts} tries: {missing}"
+        )
+    print(f"✓ {len(usernames)} Keycloak user(s) present in the identity store.", file=sys.stderr)
+    return True
+
+
+def verify_federation_active(region: str, instance_id: str, expected_username: str = "user1",
+                             sso=None, ids=None):
+    """Assert the selected IDC instance is federated with an external IdP (SAML + SCIM).
+
+    ``instance_id`` is the instance the run configured (any form ``find_instance``
+    takes): its identity store is read, never the first instance the account lists.
 
     The browser automation can report success while the identity source silently
     reverted or SCIM never provisioned — the failure mode that let a broken
@@ -117,16 +284,10 @@ def verify_federation_active(region: str, expected_username: str = "user1"):
     an external IdP with automatic provisioning enabled. A native IDC-directory
     user has no such ExternalIds. Raises on failure so the caller exits non-zero.
     """
-    sso = boto3.client("sso-admin", region_name=region)
-    ids = boto3.client("identitystore", region_name=region)
+    ids = ids or boto3.client("identitystore", region_name=region)
+    identity_store_id = find_instance(region, instance_id, sso=sso)["IdentityStoreId"]
 
-    instance = sso.list_instances()["Instances"][0]
-    identity_store_id = instance["IdentityStoreId"]
-
-    users = ids.list_users(
-        IdentityStoreId=identity_store_id,
-        Filters=[{"AttributePath": "UserName", "AttributeValue": expected_username}],
-    ).get("Users", [])
+    users = _users_named(ids, identity_store_id, expected_username)
     if not users:
         raise RuntimeError(
             f"Federation verification FAILED: user '{expected_username}' not found in "
