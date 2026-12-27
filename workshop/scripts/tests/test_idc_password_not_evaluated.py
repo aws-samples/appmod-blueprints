@@ -67,7 +67,7 @@ def _run(tmp_path, password):
     secret = tmp_path / "secret.json"
     secret.write_text(json.dumps({"keycloak_admin_password": password.replace("CANARY", str(canary))}))
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_KC_SECRET_FILE=str(secret),
-               IDC_STATUS_FILE=str(tmp_path / "status"))
+               IDC_STATUS_FILE=str(tmp_path / "status"), XDG_CACHE_HOME=str(tmp_path / "cache"))
     for k in ("IDC_CONFIGURE_SKIP", "KC_ADMIN_PASSWORD"):
         env.pop(k, None)
     res = subprocess.run([TASK, "-d", str(ws), "idc:configure"], env=env, capture_output=True,
@@ -124,6 +124,9 @@ def _real_script(tmp_path, env_pw, flag_pw=None):
     (d / "idc" / "__init__.py").write_text("")
     (d / "idc" / "constants.py").write_text("SCIM_DATA_FILE = '/nonexistent'\n")
     (d / "idc" / "orchestrator.py").write_text(FAKE_ORCH)
+    # The script imports idc.errors (exit code 3); it is stdlib-only, so the real one keeps
+    # the stand-in package hermetic.
+    shutil.copy(os.path.join(REPO, "scripts", "idc", "errors.py"), d / "idc" / "errors.py")
     out = tmp_path / "kw.json"
     env = {k: v for k, v in os.environ.items() if k != "KC_ADMIN_PASSWORD"}
     env["FAKE_ORCH_OUT"] = str(out)

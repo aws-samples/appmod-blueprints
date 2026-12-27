@@ -95,10 +95,19 @@ def _bash(tmp_path, script, env):
                           text=True, timeout=60)
 
 
+def _functions(tmp_path):
+    """A copy of the functions file with every /tmp/ path moved under tmp_path, so a test writes
+    nothing outside its own directory (the function logs to /tmp/argocd-token-debug.log)."""
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    copy = tmp_path / "ssm-setup-ide-logs.sh"
+    copy.write_text(open(FUNCTIONS).read().replace("/tmp/", f"{tmp_path}/tmp/"))
+    return copy
+
+
 def _refresh(tmp_path, preamble="", **extra):
     """Run `argocd-refresh-token` in a fresh bash; returns (result, recorded calls)."""
     env, log, _ = _env(tmp_path, **extra)
-    res = _bash(tmp_path, f'{preamble}\nsource "{FUNCTIONS}"\nargocd-refresh-token\n', env)
+    res = _bash(tmp_path, f'{preamble}\nsource "{_functions(tmp_path)}"\nargocd-refresh-token\n', env)
     return res, log.read_text().splitlines()
 
 
@@ -129,7 +138,7 @@ def test_without_knob_the_fallback_still_configures_identity_center(tmp_path, kn
     extra = {"IDC_CONFIGURE_SKIP": knob} if knob else {}
     res, calls = _refresh(tmp_path, **extra)
     assert res.returncode == 1, res.stderr  # the fake's retry fails too
-    assert "aws sso-admin list-instances --query Instances[0].InstanceArn --output text" in calls
+    assert "aws sso-admin list-instances --region us-west-2 --query Instances[0].InstanceArn --output text" in calls
     (idc,) = [c for c in calls if "configure_identity_center.py" in c]
     assert "--instance-id 1111111111111111" in idc and "--keycloak-dns d111111abcdef8.cloudfront.net" in idc
     assert sum("argocd_token_automation.py" in c for c in calls) == 2, calls
@@ -242,3 +251,56 @@ def test_install_ide_is_the_only_caller_that_marks_the_ide():
     for name in ("install", "install:codebuild"):
         for c in tasks[name]["cmds"]:
             assert not (isinstance(c, dict) and c.get("task") == "setup-env" and "IDC_CONFIGURE_REMOTE" in (c.get("vars") or {})), name
+
+
+# ---------------------------------------------------------------- the fallback's two regions
+# Identity Center can live in another region than the workshop stack (identityCenter.region in
+# config.local.yaml). The fallback looks the instance up and passes --region in Identity Center's
+# region, the workshop's when the key is unset, empty or null (as idc:configure does), and always
+# passes the workshop's region as --workshop-region (credentials Lambda and parameter).
+YQ = shutil.which("yq")
+
+
+def _fallback_regions(tmp_path, config, path=None):
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    if config is not None:
+        (repo / "config.local.yaml").write_text(config)
+    env, log, _ = _env(tmp_path)
+    if path:
+        env["PATH"] = f"{tmp_path / 'bin'}:{path}"
+    res = _bash(tmp_path, f'source "{_functions(tmp_path)}"\nargocd-refresh-token\n', env)
+    calls = log.read_text().splitlines()
+    (lookup,) = [c for c in calls if c.startswith("aws sso-admin list-instances")]
+    (idc,) = [c for c in calls if "configure_identity_center.py" in c]
+    return res, lookup, idc
+
+
+@pytest.mark.skipif(not YQ, reason="needs yq on PATH")
+@pytest.mark.parametrize("config, expected", [
+    ("identityCenter:\n  region: eu-west-1\n", "eu-west-1"),         # set, differs from the workshop's
+    ("aws: {region: us-west-2}\n", "us-west-2"),                        # key unset
+    ("identityCenter:\n  region: null\n", "us-west-2"),                # null
+    ("identityCenter:\n  region: \"\"\n", "us-west-2"),              # empty
+    (None, "us-west-2"),                                                 # no config file
+])
+def test_fallback_uses_the_identity_center_region(tmp_path, config, expected):
+    res, lookup, idc = _fallback_regions(tmp_path, config)
+    assert f" --region {expected} " in f"{lookup} ", lookup
+    assert f"--region {expected} --workshop-region us-west-2 " in idc, idc
+    assert idc.count("--region ") == 1 and idc.count("--workshop-region ") == 1, idc
+    assert "--region null" not in lookup + idc and "--region  " not in lookup + idc, (lookup, idc)
+
+
+def test_fallback_without_yq_uses_the_workshop_region(tmp_path):
+    # no yq on PATH: Identity Center's region cannot be read, so the workshop's is used
+    bare = tmp_path / "sysbin"
+    bare.mkdir()
+    for tool in ("bash", "grep", "awk", "sed", "base64", "cat", "tail", "printf", "env"):
+        found = shutil.which(tool)
+        if found:
+            (bare / tool).symlink_to(found)
+    res, lookup, idc = _fallback_regions(tmp_path, "identityCenter:\n  region: eu-west-1\n",
+                                         path=str(bare))
+    assert " --region us-west-2 " in f"{lookup} ", lookup
+    assert "--region us-west-2 --workshop-region us-west-2 " in idc, idc
