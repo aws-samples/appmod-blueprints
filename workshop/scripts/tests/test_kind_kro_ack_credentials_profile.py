@@ -1,9 +1,10 @@
-"""#1259: kind-kro-ack ACK credentials and the shipped `aws.profile: "default"`.
+"""#1259, #1397: provider credentials and the shipped `aws.profile: "default"`.
 
 config.yaml ships `profile: "default"`. credentials:refresh used to treat it like "no
 profile" and, on any EC2 host, write the host's instance role into the ACK secret, even
 when that role is in another account than aws.accountId. ACK then provisioned in the
 wrong account, and check-and-refresh (validity only) kept that secret across re-runs.
+kind-crossplane had the same gap (#1397): groups 1-3 run against both providers.
 
 What these tests pin, with fakes only (fake `aws`, `curl`, `kubectl` on PATH; no AWS,
 no network), running the REAL Taskfile blocks under go-task's own shell:
@@ -17,7 +18,7 @@ no network), running the REAL Taskfile blocks under go-task's own shell:
 5. kind-kro-ack exports AWS_PROFILE / AWS_CONFIG_FILE exactly like kind-crossplane
    (README "AWS credential resolution"), and the env a kind-kro-ack task sees is the
    same as a kind-crossplane task sees (rendered with the real root Taskfile).
-6. shellcheck on the two blocks (when shellcheck is on PATH).
+6. shellcheck on the blocks (when shellcheck is on PATH).
 
 Run:  python -m pytest workshop/scripts/tests/test_kind_kro_ack_credentials_profile.py -q
 """
@@ -49,6 +50,19 @@ def tasks(path):
 def block(task, index):
     cmd = tasks(KRO)["tasks"][task]["cmds"][index]
     return cmd["cmd"] if isinstance(cmd, dict) else cmd
+
+
+def refresh_block(path):
+    """The credentials:refresh command that resolves and checks the credentials."""
+    found = [c for c in tasks(path)["tasks"]["credentials:refresh"]["cmds"]
+             if isinstance(c, str) and "export-credentials" in c]
+    assert len(found) == 1, found
+    return found[0]
+
+
+@pytest.fixture(params=[KRO, XP], ids=["kind-kro-ack", "kind-crossplane"])
+def provider(request):
+    return request.param
 
 
 # Credentials are fake strings that carry their account: AKI-<account>-<source>.
@@ -90,6 +104,7 @@ echo "unexpected aws call: $*" >&2; exit 2
 
 FAKE_CURL = r"""#!/bin/sh
 echo "curl $*" >> "$FAKE_LOG"
+case "$*" in *"-H @-"*) cat >/dev/null ;; esac
 [ -n "${FAKE_IMDS_ACCOUNT:-}" ] || exit 7
 case "$*" in
   *api/token*) echo "tok" ;;
@@ -106,7 +121,7 @@ exit 0
 """
 
 
-def harness(tmp_path, profile):
+def harness(tmp_path, profile, provider=KRO):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in (("aws", FAKE_AWS), ("curl", FAKE_CURL), ("kubectl", FAKE_KUBECTL)):
@@ -129,7 +144,7 @@ def harness(tmp_path, profile):
             **{c: "" for c in ("C_INFO", "C_OK", "C_STEP", "C_ERR", "C_WARN", "C_RESET")},
         },
         "tasks": {
-            "under-test-refresh": {"cmds": [block("credentials:refresh", 1)]},
+            "under-test-refresh": {"cmds": [refresh_block(provider)]},
             "under-test-check": {"cmds": [block("credentials:check-and-refresh", 0)]},
             # stub the nested refresh of check-and-refresh. It must be reached through the
             # ROOT Taskfile ({{.ROOT_DIR}} = tmp_path here): a bare `credentials:refresh`
@@ -171,8 +186,8 @@ pytestmark = [needs_task, needs_tools]
 
 # ------------------------------------------------- 1. profile "default"
 
-def test_default_profile_present_and_instance_role_on_other_account(tmp_path):
-    b = harness(tmp_path, "default")
+def test_default_profile_present_and_instance_role_on_other_account(tmp_path, provider):
+    b = harness(tmp_path, "default", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"default:{WANT}", imds=OTHER)
     assert r.returncode == 0, out
     assert secret_key(tmp_path) == f"AKI-{WANT}-default"
@@ -182,17 +197,17 @@ def test_default_profile_present_and_instance_role_on_other_account(tmp_path):
     assert lookups and all("private/aws-config" not in x for x in lookups), lookups
 
 
-def test_default_profile_instance_role_on_intended_account_is_kept(tmp_path):
+def test_default_profile_instance_role_on_intended_account_is_kept(tmp_path, provider):
     """Workshop IDE: instance role on aws.accountId -> same source as before."""
-    b = harness(tmp_path, "default")
+    b = harness(tmp_path, "default", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"default:{WANT}", imds=WANT)
     assert r.returncode == 0, out
     assert secret_key(tmp_path) == f"AKI-{WANT}-imds"
     assert "export-credentials" not in calls(tmp_path)
 
 
-def test_default_profile_not_configured_and_instance_role_on_other_account_fails(tmp_path):
-    b = harness(tmp_path, "default")
+def test_default_profile_not_configured_and_instance_role_on_other_account_fails(tmp_path, provider):
+    b = harness(tmp_path, "default", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles="", imds=OTHER)
     assert r.returncode != 0
     assert f"resolves to account {OTHER}, not aws.accountId {WANT}" in out
@@ -201,16 +216,16 @@ def test_default_profile_not_configured_and_instance_role_on_other_account_fails
     assert secret_key(tmp_path) is None
 
 
-def test_default_profile_off_ec2_on_other_account_fails(tmp_path):
-    b = harness(tmp_path, "default")
+def test_default_profile_off_ec2_on_other_account_fails(tmp_path, provider):
+    b = harness(tmp_path, "default", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"default:{OTHER}", imds=None)
     assert r.returncode != 0
     assert "AWS profile default resolves to account" in out
     assert secret_key(tmp_path) is None
 
 
-def test_default_profile_off_ec2_on_intended_account(tmp_path):
-    b = harness(tmp_path, "default")
+def test_default_profile_off_ec2_on_intended_account(tmp_path, provider):
+    b = harness(tmp_path, "default", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"default:{WANT}", imds=None)
     assert r.returncode == 0, out
     assert secret_key(tmp_path) == f"AKI-{WANT}-default"
@@ -218,34 +233,34 @@ def test_default_profile_off_ec2_on_intended_account(tmp_path):
 
 # ------------------------------------------------- 2. named profile
 
-def test_named_profile_is_used_even_on_ec2(tmp_path):
-    b = harness(tmp_path, "dev")
+def test_named_profile_is_used_even_on_ec2(tmp_path, provider):
+    b = harness(tmp_path, "dev", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"default:{OTHER} dev:{WANT}", imds=OTHER)
     assert r.returncode == 0, out
     assert secret_key(tmp_path) == f"AKI-{WANT}-dev"
     assert "api/token" not in calls(tmp_path)
 
 
-def test_install_profile_never_reads_imds_credentials(tmp_path):
+def test_install_profile_never_reads_imds_credentials(tmp_path, provider):
     """Remote install (CodeBuild): aws.profile is the named profile `install`. Even if an IMDS
     answers (another account's role on a shared fleet), its credentials are never fetched."""
-    b = harness(tmp_path, "install")
+    b = harness(tmp_path, "install", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"default:{OTHER} install:{WANT}", imds=OTHER)
     assert r.returncode == 0, out
     assert secret_key(tmp_path) == f"AKI-{WANT}-install"
     assert "security-credentials" not in calls(tmp_path) and "api/token" not in calls(tmp_path)
 
 
-def test_named_profile_on_other_account_fails(tmp_path):
-    b = harness(tmp_path, "dev")
+def test_named_profile_on_other_account_fails(tmp_path, provider):
+    b = harness(tmp_path, "dev", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"dev:{OTHER}")
     assert r.returncode != 0
     assert "AWS profile dev resolves to account" in out
     assert secret_key(tmp_path) is None
 
 
-def test_named_profile_missing_fails_clearly(tmp_path):
-    b = harness(tmp_path, "dev")
+def test_named_profile_missing_fails_clearly(tmp_path, provider):
+    b = harness(tmp_path, "dev", provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles="")
     assert r.returncode != 0
     assert "cannot resolve AWS credentials for profile dev" in out
@@ -254,16 +269,16 @@ def test_named_profile_missing_fails_clearly(tmp_path):
 # ------------------------------------------------- 3. no profile
 
 @pytest.mark.parametrize("profile", [None, ""])
-def test_no_profile_uses_instance_role_on_intended_account(tmp_path, profile):
-    b = harness(tmp_path, profile)
+def test_no_profile_uses_instance_role_on_intended_account(tmp_path, provider, profile):
+    b = harness(tmp_path, profile, provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"default:{WANT}", imds=WANT)
     assert r.returncode == 0, out
     assert secret_key(tmp_path) == f"AKI-{WANT}-imds"
 
 
-def test_no_profile_never_falls_back_and_refuses_other_account(tmp_path):
+def test_no_profile_never_falls_back_and_refuses_other_account(tmp_path, provider):
     """No profile = IMDS chosen on purpose: no silent switch to another source."""
-    b = harness(tmp_path, None)
+    b = harness(tmp_path, None, provider)
     r, out = run(tmp_path, b, "under-test-refresh", profiles=f"default:{WANT}", imds=OTHER)
     assert r.returncode != 0
     assert "EC2 instance role (IMDS) resolves to account" in out
@@ -271,8 +286,8 @@ def test_no_profile_never_falls_back_and_refuses_other_account(tmp_path):
     assert secret_key(tmp_path) is None
 
 
-def test_placeholder_account_id_skips_check(tmp_path):
-    b = harness(tmp_path, None)
+def test_placeholder_account_id_skips_check(tmp_path, provider):
+    b = harness(tmp_path, None, provider)
     tf = tmp_path / "Taskfile.yml"
     tf.write_text(tf.read_text().replace(f"AWS_ACCOUNT_ID: '{WANT}'", "AWS_ACCOUNT_ID: <12-digit-account-id>"))
     r, out = run(tmp_path, b, "under-test-refresh", imds=OTHER)
@@ -360,9 +375,11 @@ def test_rendered_env_matches_kind_crossplane(tmp_path, profile):
 # ------------------------------------------------- 6. shellcheck
 
 @pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck not on PATH")
-@pytest.mark.parametrize("task,index", [("credentials:refresh", 1), ("credentials:check-and-refresh", 0)])
-def test_shellcheck(tmp_path, task, index):
-    text = re.sub(r"\{\{\.[A-Z_]+\}\}", "X", block(task, index))
+@pytest.mark.parametrize("text", [refresh_block(KRO), refresh_block(XP),
+                                  block("credentials:check-and-refresh", 0)],
+                         ids=["kro-refresh", "crossplane-refresh", "kro-check"])
+def test_shellcheck(tmp_path, text):
+    text = re.sub(r"\{\{\.[A-Z_]+\}\}", "X", text)
     f = tmp_path / "block.sh"
     f.write_text("#!/bin/sh\n" + text)
     r = subprocess.run(["shellcheck", "-s", "sh", str(f)], capture_output=True, text=True)
