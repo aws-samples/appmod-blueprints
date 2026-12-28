@@ -131,12 +131,12 @@ done
 echo ""
 echo ">>> Deleting GitLab CI/CD repositories..."
 for repo_name in rust-cicd java-cicd; do
-  PROJECT_ID=$(curl -sLk "${GITLAB_URL}/api/v4/projects?search=${repo_name}" \
-    -H "Authorization: Bearer ${GL_TOKEN}" | jq -r ".[0].id // empty")
+  PROJECT_ID=$(printf 'Authorization: Bearer %s\n' "${GL_TOKEN}" | curl -sLk "${GITLAB_URL}/api/v4/projects?search=${repo_name}" \
+    -H @- | jq -r ".[0].id // empty")
   
   if [ -n "$PROJECT_ID" ] && [ "$PROJECT_ID" != "null" ]; then
-    curl -sLk -X DELETE "${GITLAB_URL}/api/v4/projects/${PROJECT_ID}" \
-      -H "Authorization: Bearer ${GL_TOKEN}" 2>/dev/null || true
+    printf 'Authorization: Bearer %s\n' "${GL_TOKEN}" | curl -sLk -X DELETE "${GITLAB_URL}/api/v4/projects/${PROJECT_ID}" \
+      -H @- 2>/dev/null || true
     echo "  Deleted GitLab project: ${repo_name} (ID: ${PROJECT_ID})"
   else
     echo "  GitLab project not found: ${repo_name}"
