@@ -97,28 +97,28 @@ for entity in "component:default/rust-cicd-pipeline" "component:default/java-cic
   NAME=$(echo $NS_NAME | cut -d/ -f2)
   
   # Unregister entity
-  ENTITY_UID=$(curl -sLk "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
-    -H "Authorization: Bearer ${BS_TOKEN}" | jq -r '.metadata.uid // empty')
+  ENTITY_UID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
+    -H @- | jq -r '.metadata.uid // empty')
   
   if [ -n "$ENTITY_UID" ]; then
     # Find the location
-    LOC_REF=$(curl -sLk "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
-      -H "Authorization: Bearer ${BS_TOKEN}" | jq -r '.metadata.annotations["backstage.io/managed-by-origin-location"] // empty')
+    LOC_REF=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
+      -H @- | jq -r '.metadata.annotations["backstage.io/managed-by-origin-location"] // empty')
     
     if [ -n "$LOC_REF" ]; then
       # Delete by unregistering location
-      LOC_ID=$(curl -sLk "${BACKSTAGE_URL}/api/catalog/locations" \
-        -H "Authorization: Bearer ${BS_TOKEN}" | jq -r ".[] | select(.data.target == \"${LOC_REF#url:}\") | .data.id // empty" 2>/dev/null)
+      LOC_ID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/locations" \
+        -H @- | jq -r ".[] | select(.data.target == \"${LOC_REF#url:}\") | .data.id // empty" 2>/dev/null)
       
       if [ -n "$LOC_ID" ]; then
-        curl -sLk -X DELETE "${BACKSTAGE_URL}/api/catalog/locations/${LOC_ID}" \
-          -H "Authorization: Bearer ${BS_TOKEN}" 2>/dev/null || true
+        printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk -X DELETE "${BACKSTAGE_URL}/api/catalog/locations/${LOC_ID}" \
+          -H @- 2>/dev/null || true
       fi
     fi
     
     # Force delete entity
-    curl -sLk -X DELETE "${BACKSTAGE_URL}/api/catalog/entities/by-uid/${ENTITY_UID}" \
-      -H "Authorization: Bearer ${BS_TOKEN}" 2>/dev/null || true
+    printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk -X DELETE "${BACKSTAGE_URL}/api/catalog/entities/by-uid/${ENTITY_UID}" \
+      -H @- 2>/dev/null || true
     echo "  Deleted Backstage entity: ${entity}"
   else
     echo "  Entity not found: ${entity}"
