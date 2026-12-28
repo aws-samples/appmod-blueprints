@@ -580,7 +580,8 @@ volume is `ReadWriteOnce`: it attaches to one node and cannot be shared across t
 replicas of a Rollout. A tiered volume therefore needs a **StatefulSet-style workload**
 (one PVC per replica from `volumeClaimTemplates`, which is also the shape the restore
 sequencing above assumes). The `volumes` field is accepted only on that workload type;
-how `service-rollout` exposes a StatefulSet variant is left to the implementation PR.
+that type is `workloadType: statefulset`, defined in
+[Developer and operator experience](#1-back-up-my-data-developer).
 
 **Who uses it in v1.** First the **platform add-ons** that keep state on EBS (Keycloak,
 GitLab, Grafana, Backstage, Ray, Hugging Face model cache), which pick a tier through
@@ -1082,6 +1083,200 @@ data. For blue/green and cloning, `targetCluster: existing` points the restore a
 already-provisioned spoke; for reactive DR, the DR spoke is provisioned first by the
 normal `SpokeCluster` path, then restored into.
 
+## Developer and operator experience
+
+The sections above describe what the platform builds. This one describes how people
+use it. A developer works in their app's namespace on a spoke, through the component
+interface and `kubectl`; they never see a vault, a plan, a role ARN or a spoke name. A
+platform operator works in fleet-config and on the hub. Every journey below names who
+acts, what they declare, what the platform does, how restore works and what they see
+when it fails.
+
+Three pieces are added to the `backup-restore/` subtree, so the same spoke app as the
+restore Job ships them (`kro-backup-restore-spoke`, see
+[Platform wiring required](#platform-wiring-required)):
+
+- **`backup-agent`**, a spoke CronJob (every 15 minutes) with its own Pod Identity role:
+  `backup:ListRecoveryPointsByResource`, `backup:ListBackupJobs`, `ec2:DescribeVolumes`,
+  and `ec2:CreateTags`/`ec2:DeleteTags` conditioned on
+  `aws:ResourceTag/eks:eks-cluster-name=<cluster>`, plus Kubernetes RBAC to patch PVCs and
+  PVs. It reports status (journey 2) and keeps tier tags in step with the spec
+  (journey 5).
+- **`VolumeRestore`** and **`VolumeBackup`**, two namespaced kro RGDs that are the
+  developer front end. A `VolumeRestore` renders a `RestoreSelection` scoped to the
+  claims of one workload volume (an optional `claims` filter on `RestoreSelection`);
+  the platform fills `sourceSpoke`, `tier` and `iamRoleARN`. A `VolumeBackup` runs as
+  the restore Job role, which gains `backup:StartBackupJob`.
+- A per-claim join key: the tier classes add
+  `tagSpecification_<N>: "platform.gitops.io/pvc={{ .PVCNamespace }}/{{ .PVCName }}"`.
+  AWS Backup copies a volume's tags onto its recovery points and onto their cross-Region
+  copies ([Copying tags onto backups](https://docs.aws.amazon.com/aws-backup/latest/devguide/tags-on-backups.html)),
+  so a recovery point names the claim it came from even after the volume is gone. The
+  templated tag needs the CSI driver's extra-create-metadata; the implementation PR
+  checks it on Auto Mode the way #1350 checked the static tag.
+
+### Who creates `BackupPolicy` instances, and how a spoke opts in
+
+The **platform operator**, in fleet-config. A spoke's `kro-clusters` entry gains an
+optional block:
+
+```yaml
+# fleet/spoke-values/.../kro-clusters (proposed, design only)
+clusters:
+  team-a-prod:
+    backup:
+      tiers: [gold, silver]                         # default: [] = no backup
+      copyDestinationVaultARN: <dr-vault-arn>       # needed by gold / silver
+```
+
+The `kro-clusters` chart renders one `BackupPolicy` per listed tier into the namespace
+named after the cluster, the one its `IAMRoleSelector` covers (wiring c). It also sets
+`enable_backup_policy` and a `backup_tiers` annotation on the spoke's cluster secret, so
+`default-storage-class` renders only the listed tier classes and the restore app turns
+on. A tier class without a matching plan would look protected and not be, which is why
+the two come from one list. The hub declares its own block the same way. Developers
+never create a `BackupPolicy`. When the capability groups of #1384 land, `backup` becomes
+the switch of a data-protection capability and `tiers` its option; until then the block
+above is that switch.
+
+### 1. "Back up my data" (developer)
+
+- **Declares**: `workloadType: statefulset` and a `volumes` entry with `backupTier` on
+  `service-rollout` / `AppmodService`. `volumes` is rejected on the default
+  `workloadType: rollout`, because an EBS volume is `ReadWriteOnce` and cannot be shared
+  across the replicas of a Rollout.
+- **The workload type**: `workloadType: statefulset` renders a StatefulSet and a
+  headless Service instead of an Argo Rollout. Each `volumes` entry becomes a
+  `volumeClaimTemplates` entry, so claims are named `<volume>-<app>-<ordinal>`, the name
+  the restore `claimRef` uses. The StatefulSet sets
+  `persistentVolumeClaimRetentionPolicy: {whenDeleted: Delete, whenScaled: Retain}` (GA
+  in Kubernetes 1.32) and the tier as a `backup.platform.gitops.io/tier.<volume>`
+  annotation on its own metadata, which, unlike `volumeClaimTemplates`, can change.
+  Updates use `RollingUpdate`; the Rollout analysis gates do not apply, because Argo
+  Rollouts drives ReplicaSets, not StatefulSets.
+- **Platform does**: the claim picks `backup-<tier>`, the CSI driver tags the volume, and
+  the tier's `BackupSelection` picks it up on the next schedule.
+- **On failure**: a tier the spoke does not offer leaves the claim `Pending` with a
+  `storageclass "backup-gold" not found` event; journey 2 reports it as `NotProtected`.
+
+### 2. "Is it backed up?" (developer)
+
+- **Declares**: nothing.
+- **Platform does**: `backup-agent` looks up each tiered claim's volume and writes
+  annotations on the PVC:
+
+  ```yaml
+  backup.platform.gitops.io/tier: silver
+  backup.platform.gitops.io/last-recovery-point: "2026-12-28T02:14:09Z"
+  backup.platform.gitops.io/last-job: "COMPLETED 2026-12-28T02:14:09Z"
+  backup.platform.gitops.io/status: Protected    # Protected | Stale | NotProtected | Failed
+  ```
+
+  `Stale` means the last recovery point is older than twice the tier's RPO, and
+  `NotProtected` means a claim asks for a tier but its volume lacks the tag. This is the
+  drift check the [Developer opt-in contract](#developer-opt-in-contract) asks for, run
+  per claim. The component status carries the same values (a KubeVela `customStatus`,
+  and a `status` field on `AppmodService`), so `vela status` or `kubectl get` shows
+  `backup: silver, 02:14Z, Protected`. In Backstage the Kubernetes plugin already lists
+  the claims; a small entity card reading the annotations is optional.
+- **On failure**: `Failed` carries the AWS Backup job message in the annotation and as a
+  `BackupFailed` Kubernetes Event on the PVC. The `describe-volumes` audit stays the
+  operator's tool.
+
+### 3. "Restore my app's data" (developer)
+
+- **Declares** a `VolumeRestore` in their own namespace:
+
+  ```yaml
+  apiVersion: kro.run/v1alpha1
+  kind: VolumeRestore
+  metadata: {name: orders-before-migration, namespace: team-a}
+  spec:
+    workload: orders
+    volume: data
+    pointInTime: latest          # or an RFC 3339 time; newest recovery point <= it
+    replicas: all                # or a list of ordinals
+    mode: clone                  # clone (default): new claim to inspect; in-place: replace
+  ```
+
+- **Platform does**: it resolves the tier from the claim, the vault and cluster from the
+  spoke, the recovery point from the `platform.gitops.io/pvc=<ns>/<claim>` tag, and the
+  role from the platform, then runs the
+  [restore steps](#the-hard-part-restore-metadata-az-placement-and-the-static-pv-bind).
+  `clone` binds the restored volume to a new claim `<claim>-restored-<time>`.
+  `in-place` refuses with `ClaimInUse` while a pod mounts the claim: the developer first
+  sets `replicas: 0` in Git (a `kubectl scale` would be reverted by Argo CD self-heal).
+  The platform then takes an on-demand backup of the current volume (journey 5),
+  replaces the claim with a static PV pre-bound to the same name, and reports
+  `Ready`; the developer sets the replicas back in Git.
+- **Who may run it**: a `backup-requester` ClusterRole (create, get and list on
+  `VolumeRestore` and `VolumeBackup`), bound per team namespace by the same onboarding
+  that creates the team's other RoleBindings. The objects are namespaced, and the
+  orchestrator only accepts recovery points whose claim tag starts with the object's own
+  namespace and whose cluster tag is this spoke, so a team cannot restore another
+  team's data. `RestoreSelection` itself, and any restore into another cluster, stays
+  operator-only.
+- **On failure**: status conditions `Resolved`, `Restored` and `Bound`, with a reason
+  among `NoRecoveryPoint`, `ClaimInUse`, `RestoreJobFailed` (AWS message copied),
+  `AccessDenied` and `AttachTimeout`, plus an Event on the object.
+
+### 4. "Fail over a cluster" (operator)
+
+One sequence, built from the pieces above
+([Recovery responsibility boundary](#recovery-responsibility-boundary--backup-vs-argo-cd--gitops),
+[Sequencing into a recovery](#sequencing-into-a-recovery)):
+
+1. **Before any incident**, keep the preconditions true: the DR vault exists with a CMK
+   or `aws/ebs` key, copy jobs into it complete, and the Secrets Manager replicas report
+   `InSync` (the Keycloak Job gate).
+2. **Declare the DR spoke** in fleet-config: a new `kro-clusters` entry in the DR Region
+   with the same `backup` block (the copy destination now points back at the primary
+   Region, or is empty), and its team apps disabled.
+3. **kro + ACK provision it, Argo CD syncs the platform add-ons, ESO fills the Secrets**
+   from the DR-Region replicas.
+4. **Create one `RestoreSelection` per tier** on the DR spoke: `sourceSpoke: <failed
+   spoke>`, `recoveryPointAt: latest`, `targetCluster: new`. It restores the DR copies
+   and creates static PVs pre-bound to the claim names the StatefulSets will create.
+5. **Enable the team apps.** Each StatefulSet creates its claims, and they bind to the
+   restored volumes.
+6. **Verify** with `backup-agent`: every restored claim reads `Protected` once the DR
+   spoke's own plan has taken its first recovery point, and the apps pass their checks.
+7. **Move traffic** (DNS or the global entry point; outside this design). Failback is
+   the same sequence in the other direction, then the old spoke is deleted through the
+   normal path and the reaper clears it.
+
+**On failure**: `RestoreSelection` reports per claim. A claim whose restore failed keeps
+an `Available` static PV or none, so its pod stays `Pending` instead of starting on an
+empty disk; the operator fixes the cause and re-applies that tier's `RestoreSelection`,
+which skips the claims already `Bound`. The data loss is the copy lag: the last
+completed cross-Region copy, not the last local recovery point.
+
+### 5. Day-2 (developer, operator)
+
+- **Changing a volume's tier.** The StorageClass and `volumeClaimTemplates` are immutable,
+  so the platform does not move the data. The developer changes `backupTier`; the
+  component updates the StatefulSet annotation; `backup-agent` re-tags each claim's
+  volume with the new `platform.gitops.io/backup-tier` (removes it for `none`) and patches
+  the PV `persistentVolumeReclaimPolicy` to the new tier's (`Retain` for gold, `Delete`
+  otherwise). The next schedule of the new tier picks the volume up. Recovery points
+  already taken keep the old tier's retention. The claim still shows its original
+  class name; the `tier` annotation is the effective value.
+- **When an app is deleted.** The retention policy deletes the claims with the
+  StatefulSet: silver and bronze volumes are deleted, and gold volumes stay `Released`
+  until the reaper clears them. Recovery points are independent of the volume and stay
+  until the tier's retention ends (gold 14 days, 30 days for the DR copy; silver 14 and
+  7; bronze 7). Recreating the app from Git with the same names and running a
+  `VolumeRestore` brings the data back inside that window. Keeping it longer is an
+  operator step (copy the recovery point to a vault with a longer lifecycle), not a v1
+  feature. Teardown deletes all of it.
+- **On-demand backup before a risky change.** The developer creates a `VolumeBackup`
+  (`workload`, `volume`); the platform calls `StartBackupJob` into the tier's vault for
+  each claim, with the tier's warm retention, and writes the recovery point ARN and job
+  state into its status. A later `VolumeRestore` with `pointInTime` set to that time
+  restores it. A volume with no tier is refused (`NotProtected`). Because AWS Backup runs
+  one job per resource at a time, the backup can wait behind a scheduled job. This
+  replaces the CLI path in [Workshop usage](#workshop-usage-peeks) for participants.
+
 ## Alternatives considered: native AWS Backup support for Amazon EKS
 
 Since **2025-11-10** AWS Backup supports **Amazon EKS as a resource type**
@@ -1330,6 +1525,7 @@ existing provisioning:
 | **Controller role** `<prefix>-cluster-mgmt-backup` | lets the backup controller call `backup:*` to create vaults/plans/selections | the **three** sites that mint the other `cluster-mgmt-*` roles (`scripts/create-cross-account-roles.sh`, `cluster-providers/kind-kro-ack/Taskfile.yaml`, `cluster-providers/kind-crossplane/Taskfile.yaml`) — each `for service in …` loop + policy map gains `backup` — **plus** a `backup-<cluster>` `IAMRoleSelector` in **both** selector lists, `multi-acct` (the hub) and `kro-clusters` (the spokes) (without it ACK creates the CR and never reconciles it) |
 | **Backup service role** (platform-created) | the role AWS Backup assumes to act on selected resources and to run restores; `BackupSelection.iamRoleARN` / `RestoreSelection` reference it | platform IAM; its **name must match `*AWSBackup*`** (see PassRole note) and it carries `AWSBackupServiceRolePolicyForBackup` + `AWSBackupServiceRolePolicyForRestores` |
 | **Restore Job role** | Pod Identity role in the cluster where the restore Job runs | platform IAM, added to **both** pod-identity charts: `ack-pod-identity` (kind-kro-ack) **and** `crossplane-pod-identity` (kind-crossplane); permissions below |
+| **`backup-agent` role** | Pod Identity role of the spoke CronJob that reports backup status and re-tags volumes on a tier change ([Developer and operator experience](#developer-and-operator-experience)) | the same two pod-identity charts as the restore Job role; `backup:ListRecoveryPointsByResource`, `backup:ListBackupJobs`, `ec2:DescribeVolumes`, and `ec2:CreateTags`/`ec2:DeleteTags` conditioned on `aws:ResourceTag/eks:eks-cluster-name` |
 | **Cluster IAM Role tag grant** (reused, not new) | lets EKS Auto Mode create EBS volumes carrying custom `platform.gitops.io/*` tags | already on main for kind-kro-ack (`AutoModeCustomTags` in `rg-eks.yaml`, #1350); missing on the kind-crossplane composition cluster role, a parity gap tracked outside this design (table in [StorageClass tiers](#storageclass-tiers--volume-tagging)) |
 
 Three facts correct the earlier "ships the one IAM piece" framing:
