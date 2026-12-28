@@ -90,6 +90,9 @@ exit 0
 '''
 
 FAKE_MKTEMP = '''#!/usr/bin/env bash
+if [ "$FAKE_MKTEMP" = redirect ]; then
+  echo "$@" >> "$FAKE_T/mktemp.args"; exec "%s" -d "$FAKE_T/redir/${2##*/}"
+fi
 case " $* " in
   *" -d "*)
     case "$FAKE_MKTEMP" in
@@ -99,7 +102,7 @@ case " $* " in
     esac ;;
 esac
 exec "%s" "$@"
-''' % REAL_MKTEMP
+''' % (REAL_MKTEMP, REAL_MKTEMP)
 
 DIR_RE = r"backstage-auth\.[A-Za-z0-9]{6}"
 
@@ -216,6 +219,19 @@ def test_get_token_tmpdir_with_space_or_quote(tmp_path, shell, name):
     assert len(logged(tmp_path)) == 4
     assert all(p.startswith(str(td) + "/") for p, _ in logged(tmp_path))
     assert os.listdir(td) == [], f"left {os.listdir(td)}"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_tmpdir_unset_defaults_to_tmp(tmp_path, shell):
+    # The fake mktemp records its arguments and creates the directory under tmp_path, so
+    # nothing is written to the real /tmp.
+    env, _ = setup(tmp_path, mktemp_mode="redirect")
+    del env["TMPDIR"]
+    (tmp_path / "redir").mkdir()
+    r = run_sourced(shell, env)
+    assert "tok=[TOK]" in r.stdout, (r.stdout, r.stderr)
+    assert (tmp_path / "mktemp.args").read_text().splitlines() == ["-d /tmp/backstage-auth.XXXXXX"]
+    assert os.listdir(tmp_path / "redir") == []
 
 
 # Blocks inside the login, right after the first request, so a signal can be delivered
