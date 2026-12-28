@@ -99,7 +99,10 @@ argocd app diff <app> && argocd app sync <app> --prune
 - Treat any prune/delete of a live cluster as high-risk: remove from Git, show
   the diff, and confirm before syncing with `--prune`.
 - For full teardown use `task destroy`, never prune.
-- ArgoCD CLI auth errors: `argocd-refresh-token && source ~/.bashrc.d/platform.sh`.
+- ArgoCD CLI auth errors: the disable tasks need no Argo CD session, so use them.
+  For other CLI work: `argocd-refresh-token && source ~/.bashrc.d/platform.sh`, but
+  not on an account with two workshop stacks. It signs in through IAM Identity
+  Center, which is account-wide and may use the other stack's Keycloak.
 
 ## Cluster providers are consumer-agnostic (review rule, PR #1033)
 

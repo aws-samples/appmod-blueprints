@@ -4548,6 +4548,11 @@ tasks:
     cmds:
       - |
         if [ -z "{{.CLUSTER}}" ]; then echo "Usage: task spokes:disable-crossplane -- <cluster-name>"; exit 1; fi
+        # The hub can have a PlatformCluster of its own, in the namespace the spokes use.
+        if [ "{{.CLUSTER}}" = "{{.HUB_CLUSTER_NAME}}" ]; then
+          printf '{{.C_ERR}}✗ {{.CLUSTER}} is the hub, not a spoke: nothing deleted.{{.C_RESET}}\n'
+          exit 1
+        fi
         # Crossplane clusters are grouped under one per-tenant app (clusters-<tenant>).
         APP="clusters-workshop"
 
@@ -4572,31 +4577,123 @@ tasks:
           rm -rf "$REPO_DIR"
           exit 1
         fi
+        CR_NAME="{{.CLUSTER}}"; REMOVED=false
         XP_VALUES="$REPO_DIR/gitops/fleet/spoke-values/tenants/workshop/crossplane-clusters/values.yaml"
         if [ -f "$XP_VALUES" ] && yq -e '.clusters."{{.CLUSTER}}"' "$XP_VALUES" >/dev/null 2>&1; then
+          # The chart names the PlatformCluster after clusterName, not after the map key.
+          CR_NAME=$(yq '.clusters."{{.CLUSTER}}".clusterName // "{{.CLUSTER}}"' "$XP_VALUES")
           yq -i 'del(.clusters."{{.CLUSTER}}")' "$XP_VALUES"
           ( cd "$REPO_DIR" && git add -A && git commit -m "feat: disable spoke {{.CLUSTER}} (remove from Crossplane overlay)" && git push 2>/dev/null )
+          REMOVED=true
           printf '{{.C_OK}}✓ Removed {{.CLUSTER}} from the Crossplane overlay (Git).{{.C_RESET}}\n'
         else
-          printf '{{.C_INFO}}  {{.CLUSTER}} not present in Crossplane overlay — proceeding to prune any leftover resources.{{.C_RESET}}\n'
+          printf '{{.C_INFO}}  {{.CLUSTER}} not present in Crossplane overlay — checking the hub for a leftover PlatformCluster.{{.C_RESET}}\n'
         fi
         rm -rf "$REPO_DIR"
+
+        # The kubectl steps below need the hub kubeconfig; (re)write it as spokes:disable-kro does.
+        # Written aside then renamed: destroy runs this alongside Phase 2.5, which reads
+        # the same file, and a rewrite in place can be seen half-written.
+        KCT="{{.REPO}}/private/hub-kubeconfig.$$"
+        if aws eks update-kubeconfig --name {{.HUB_CLUSTER_NAME}} --region {{.AWS_REGION}} \
+            --kubeconfig "$KCT" >/dev/null 2>&1 && [ -s "$KCT" ]; then
+          mv -f "$KCT" {{.REPO}}/private/hub-kubeconfig || true
+        else rm -f "$KCT"; fi
+        KC_HUB="kubectl --kubeconfig {{.REPO}}/private/hub-kubeconfig"
+        # The spoke is the PlatformCluster claim the app renders, always in crossplane-system.
+        # Prints gone | deleting | live | unknown.
+        CR_KIND=platformclusters.platform.gitops.io; CR_NS=crossplane-system
+        cr_state() {
+          if ! $KC_HUB get crd "$CR_KIND" >/dev/null 2>&1; then echo unknown; return 0; fi
+          J=$($KC_HUB get "$CR_KIND" "$CR_NAME" -n "$CR_NS" -o json 2>&1) || {
+            case "$J" in *NotFound*|*"not found"*) echo gone ;; *) echo unknown ;; esac; return 0; }
+          R=$(printf '%s' "$J" | jq -r 'if .metadata.deletionTimestamp then "deleting" else "live" end' 2>/dev/null || true)
+          echo "${R:-unknown}"
+        }
+        CR_BEFORE=$(cr_state)
+        # Nothing to prune for this spoke, and the app is shared: a prune now could only
+        # delete other spokes.
+        if [ "$CR_BEFORE" = gone ] || [ "$CR_BEFORE" = deleting ]; then
+          printf '{{.C_OK}}✓ PlatformCluster %s/%s is already %s: nothing to prune. If you expected a live spoke, check the name.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$CR_BEFORE"
+          exit 0
+        fi
+        # Not in this overlay (a re-run, or a wrong name): go on only for a claim this app
+        # rendered. Other tenants' clusters have the same kind and namespace.
+        if [ "$REMOVED" = false ]; then
+          OWNER=$($KC_HUB get "$CR_KIND" "$CR_NAME" -n "$CR_NS" -o json 2>/dev/null | jq -r '
+            ((.metadata.annotations // {})["argocd.argoproj.io/tracking-id"] // "" | split(":")[0]) as $t
+            | if $t != "" then $t else ((.metadata.labels // {})["app.kubernetes.io/instance"] // "") end
+            | split("_") | last // ""' 2>/dev/null || true)
+          if [ "$OWNER" != "$APP" ]; then
+            printf '{{.C_ERR}}✗ {{.CLUSTER}} is not in the overlay, and PlatformCluster %s/%s (%s) cannot be shown to belong to %s (owner: %s). Nothing deleted; check the name.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$CR_BEFORE" "$APP" "${OWNER:-unknown}"
+            exit 3
+          fi
+        fi
 
         # 2. Deliberate prune. With prune:false on the appset this manual --prune is
         #    the explicit destructive step. Refresh + show the diff first so the
         #    operator sees exactly what will be deleted.
         printf '{{.C_ERR}}▸ Pruning app %s — this DELETES the live cluster {{.CLUSTER}} + its VPC.{{.C_RESET}}\n' "$APP"
+        printf '{{.C_ERR}}  All Crossplane spokes share this app: any other spoke already removed from Git is deleted too.{{.C_RESET}}\n'
+        TRIGGERED=false
+        # Only with a live Argo CD session. No SSO sign-in here: the Identity Center identity
+        # source is account-wide and may be another stack's Keycloak.
+        LOGGED_IN=""
         if command -v argocd >/dev/null 2>&1; then
+          LOGGED_IN=$(argocd account get-user-info -o json 2>/dev/null | jq -r '.loggedIn' 2>/dev/null) || LOGGED_IN=""
+        fi
+        if [ "$LOGGED_IN" = true ]; then
           argocd app get "$APP" --refresh >/dev/null 2>&1 || true
           argocd app diff "$APP" || true
-          if ! argocd app sync "$APP" --prune --timeout 600; then
-            printf '{{.C_ERR}}⚠ argocd prune failed (auth?). Run: argocd-refresh-token && source ~/.bashrc.d/platform.sh, then:{{.C_RESET}}\n'
-            printf '    argocd app sync %s --prune\n' "$APP"
+          if argocd app sync "$APP" --prune --timeout 600; then
+            TRIGGERED=true
+          else
+            printf '{{.C_ERR}}⚠ argocd prune failed. Falling back to kubectl patch...{{.C_RESET}}\n'
           fi
         else
-          printf '{{.C_INFO}}  argocd CLI not found. Finish the deletion manually:{{.C_RESET}}\n'
-          printf '    argocd app sync %s --prune\n' "$APP"
+          printf '{{.C_INFO}}  No Argo CD CLI session: pruning through the Application resource (kubectl).{{.C_RESET}}\n'
         fi
+        # Same fallback as spokes:disable-kro: patch a sync operation with prune=true into the
+        # Application. It needs only the IDE's cluster-admin access to the hub.
+        if [ "$TRIGGERED" = false ]; then
+          # Make the controller re-read Git first, so the operation's HEAD is the commit
+          # pushed above (the one without this cluster), not a cached older revision.
+          $KC_HUB annotate application "$APP" -n argocd argocd.argoproj.io/refresh=hard --overwrite >/dev/null 2>&1 || true
+          sleep 5
+          # Argo CD reads sync options from the operation, not from app.spec: carry the app's
+          # own (CreateNamespace, ServerSideApply). On a read error the body is unchanged.
+          OP_BASE='{"operation":{"initiatedBy":{"username":"admin"},"sync":{"revision":"HEAD","prune":true}}}'
+          OP_BODY=$($KC_HUB get application "$APP" -n argocd -o json 2>/dev/null \
+            | jq -c --argjson b "$OP_BASE" '(.spec.syncPolicy.syncOptions // []) as $o | if ($o | length) > 0 then $b | .operation.sync.syncOptions = $o else $b end' 2>/dev/null) || OP_BODY=""
+          if ! $KC_HUB patch application "$APP" -n argocd --type merge -p "${OP_BODY:-$OP_BASE}" 2>/dev/null; then
+            printf '{{.C_ERR}}⚠ kubectl patch of %s failed.{{.C_RESET}}\n' "$APP"
+          fi
+        fi
+
+        # 3. Confirm by effect: a triggered sync is not proof of deletion. Also before
+        #    returning, so the next spoke's patch does not land on a running operation.
+        # Wait up to $1 s for the claim to be gone or deleting.
+        wait_cr_deleting() {
+          W=0
+          while :; do
+            S=$(cr_state)
+            if [ "$S" = gone ] || [ "$S" = deleting ]; then return 0; fi
+            if [ "$W" -ge "$1" ]; then return 1; fi
+            sleep 10; W=$((W + 10))
+          done
+        }
+        if ! wait_cr_deleting "{{.PRUNE_CONFIRM_WAIT | default "180"}}"; then
+          # Its spec is no longer in Git, so a later sync of the app cannot re-create it.
+          printf '{{.C_ERR}}⚠ PlatformCluster %s/%s still has no deletionTimestamp after the prune: deleting it directly.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME"
+          $KC_HUB delete "$CR_KIND" "$CR_NAME" -n "$CR_NS" --wait=false --ignore-not-found >/dev/null 2>&1 || true
+          if ! wait_cr_deleting 60; then
+            # Fail loud: a caller (spokes:disable-all) must not wait for a deletion that never started.
+            printf '{{.C_ERR}}✗ {{.CLUSTER}} is NOT confirmed as being deleted (PlatformCluster %s/%s: %s). Fix the cause, then re-run this task.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$S"
+            exit 3
+          fi
+        fi
+        # The app is shared by every Crossplane spoke, so it stays (disable-kro deletes its own).
+        printf '{{.C_OK}}✓ {{.CLUSTER}} is being deleted (PlatformCluster %s/%s: %s).{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$S"
 
   spokes:disable-kro:
     desc: "DELETE a KRO spoke on purpose: remove from overlay, then prune (usage: task spokes:disable-kro -- <cluster-name>)"
@@ -4982,7 +5079,7 @@ tasks:
         #    proceed to hub teardown — surviving spokes would be orphaned — so fall back
         #    to discovering them on the hub (step 1b).
         REPO_DIR=$(mktemp -d)
-        KRO_SPOKES=""; XP_SPOKES=""; FAILED_KRO=""; SOURCE=overlay
+        KRO_SPOKES=""; XP_SPOKES=""; FAILED_KRO=""; FAILED_XP=""; SOURCE=overlay
         if CLONE_ERR=$(git clone "https://{{.GIT_USERNAME}}:{{.GIT_PASSWORD}}@{{.GIT_DOMAIN}}/{{.GIT_USERNAME}}/fleet-config.git" "$REPO_DIR" 2>&1); then
           KRO_VALUES="$REPO_DIR/gitops/fleet/spoke-values/tenants/workshop/kro-clusters/values.yaml"
           XP_VALUES="$REPO_DIR/gitops/fleet/spoke-values/tenants/workshop/crossplane-clusters/values.yaml"
@@ -5069,7 +5166,10 @@ tasks:
           done
           for c in $XP_SPOKES; do
             printf '{{.C_STEP}}▸ Disabling Crossplane spoke %s...{{.C_RESET}}\n' "$c"
-            task spokes:disable-crossplane -- "$c" || printf '{{.C_ERR}}⚠ disable-crossplane failed for %s (continuing).{{.C_RESET}}\n' "$c"
+            if ! task spokes:disable-crossplane -- "$c"; then
+              printf '{{.C_ERR}}⚠ disable-crossplane failed for %s (continuing).{{.C_RESET}}\n' "$c"
+              FAILED_XP="$FAILED_XP $c"
+            fi
           done
         else
           # Stop the Applications that render the kro instances to delete (clusters-kro-<name>,
@@ -5131,8 +5231,10 @@ tasks:
           for E in $HUB_XP; do
             ENS=$(echo "$E" | cut -d/ -f1); EN=$(echo "$E" | cut -d/ -f2)
             printf '{{.C_ERR}}▸ Deleting PlatformCluster %s/%s — this DELETES the live cluster + its VPC.{{.C_RESET}}\n' "$ENS" "$EN"
-            $KC_HUB delete platformclusters.platform.gitops.io "$EN" -n "$ENS" --wait=false --ignore-not-found \
-              || printf '{{.C_ERR}}⚠ delete failed for %s/%s (continuing).{{.C_RESET}}\n' "$ENS" "$EN"
+            if ! $KC_HUB delete platformclusters.platform.gitops.io "$EN" -n "$ENS" --wait=false --ignore-not-found; then
+              printf '{{.C_ERR}}⚠ delete failed for %s/%s (continuing).{{.C_RESET}}\n' "$ENS" "$EN"
+              FAILED_XP="$FAILED_XP $(echo "$E" | cut -d/ -f3)"
+            fi
           done
           printf '{{.C_INFO}}  The overlay still declares them: remove them from fleet-config once it is reachable (task spokes:disable-kro / disable-crossplane).{{.C_RESET}}\n'
         fi
@@ -5140,15 +5242,19 @@ tasks:
         # 3. Wait for the spoke EKS clusters to actually disappear from AWS BEFORE the
         #    hub teardown removes the controllers that reconcile their deletion. Without
         #    this, killing the hub mid-deletion leaves orphaned EKS clusters + VPCs.
-        # A spoke whose deletion could not be started (disable-kro failed: its EksclusterWithVpc
-        # never got a deletionTimestamp) is not waited for: it will not disappear, and the
-        # wait only burned its full 30 min. It is reported below instead.
+        # A spoke whose deletion could not be started (its disable task failed: the
+        # EksclusterWithVpc or PlatformCluster never got a deletionTimestamp) is not waited
+        # for: it will not disappear, and the wait only burned its full 30 min. It is
+        # reported below instead.
         ALL_SPOKES=""
         for c in $KRO_SPOKES $XP_SPOKES; do
-          case " ${FAILED_KRO:-} " in *" $c "*) ;; *) ALL_SPOKES="$ALL_SPOKES $c" ;; esac
+          case " ${FAILED_KRO:-} ${FAILED_XP:-} " in *" $c "*) ;; *) ALL_SPOKES="$ALL_SPOKES $c" ;; esac
         done
         if [ -n "$(echo ${FAILED_KRO:-} | tr -d ' ')" ]; then
           printf '{{.C_ERR}}✗ Spoke deletion NOT started for:%s — not waiting for them. Proceeding with the hub teardown will ORPHAN them; fix first (task spokes:disable-kro -- <name>).{{.C_RESET}}\n' "$FAILED_KRO"
+        fi
+        if [ -n "$(echo ${FAILED_XP:-} | tr -d ' ')" ]; then
+          printf '{{.C_ERR}}✗ Spoke deletion NOT started for:%s — not waiting for them. Proceeding with the hub teardown will ORPHAN them; fix first (task spokes:disable-crossplane -- <name>).{{.C_RESET}}\n' "$FAILED_XP"
         fi
         printf '{{.C_STEP}}▸ Waiting for spoke EKS clusters to delete in AWS (up to 30m)...{{.C_RESET}}\n'
         for i in $(seq 1 90); do

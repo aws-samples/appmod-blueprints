@@ -143,7 +143,7 @@ Note: The `-bootstrap` suffix is misleading — it's not hub-only bootstrap, it'
 - **GitOps first** — modify Git files and let ArgoCD sync, don't `kubectl apply` manually
 - **Dynamic values only in addons.yaml** — never put template expressions in values.yaml
 - **Check env vars with echo** — `echo $AWS_REGION` etc., don't dump full environment
-- **ArgoCD token refresh** — if `argocd` CLI auth fails, run `argocd-refresh-token` then `source ~/.bashrc.d/platform.sh`
+- **ArgoCD token refresh** — if `argocd` CLI auth fails, run `argocd-refresh-token` then `source ~/.bashrc.d/platform.sh`. Not on an account with two workshop stacks: it signs in through IAM Identity Center, which is account-wide and may use the other stack's Keycloak. The spoke disable tasks need no Argo CD session
 
 ## ArgoCD Safety Rules
 
