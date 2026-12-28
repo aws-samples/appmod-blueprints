@@ -67,7 +67,8 @@ esac
 if [ -n "$out" ] && [ "$out" != /dev/null ]; then
   case "$out" in
     *_bs_s3.txt) echo '<form action="https://kc.example/login">' > "$out" ;;
-    *_bs_frame.txt) echo "decodeURIComponent('%7B%22response%22%3A%7B%22backstageIdentity%22%3A%7B%22token%22%3A%22TOK%22%7D%7D%7D')" > "$out" ;;
+    *_bs_frame.txt) if [ -f "$FAKE_T/no_token" ]; then echo '<html>PAGE</html>' > "$out"; exit 0; fi
+      echo "decodeURIComponent('%7B%22response%22%3A%7B%22backstageIdentity%22%3A%7B%22token%22%3A%22TOK%22%7D%7D%7D')" > "$out" ;;
     *) : > "$out" ;;
   esac
 fi
@@ -144,6 +145,13 @@ def test_phase_a_backstage_wait_is_bounded_and_visible(tmp_path):
     assert r.returncode != 0
     assert "prewarm-rust-cicd-phase-a done" not in r.stdout
     assert clock <= 660, clock
+
+
+def test_phase_a_log_names_the_failed_login_step(tmp_path):
+    r, _, log = run_phase_a(tmp_path, bs_up_at=10_000, no_token="")
+    assert "authenticated read: HTTP 503" in r.stdout, r.stdout     # still one HTTP code
+    assert "backstage-auth: login step 6 (read the token) failed" in log.read_text()
+    assert "PAGE" not in log.read_text() + r.stdout + r.stderr
 
 
 def test_phase_a_post_refused_retries_then_fails_visibly(tmp_path):
