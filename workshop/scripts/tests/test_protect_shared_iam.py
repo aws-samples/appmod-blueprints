@@ -193,6 +193,10 @@ def test_retain_patch_really_retains_the_item(family, mp, deletion):
         assert ("managementPolicies" in patch) is ("Delete" in (mp or [])), "other v1 items get Orphan only"
 
 
+def test_retain_patch_for_ack_ignores_the_item():
+    assert sl.retain_patch("ack", ack_role("n", "r", SHARED)) == sl.retain_patch("ack")
+
+
 def test_already_retained_is_detected():
     assert sl.already_retained("xp1", xp_role(SHARED, deletionPolicy="Orphan"))
     assert not sl.already_retained("xp1", xp_role(SHARED, deletionPolicy="Delete"))
