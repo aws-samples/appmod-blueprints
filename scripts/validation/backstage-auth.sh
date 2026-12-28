@@ -94,7 +94,21 @@ backstage_get_token() (
   [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned"
 
   # Step 6: Extract the Backstage identity token from the frame's authResponse payload.
-  python3 -c "import sys,urllib.parse,re,json; html=open(sys.argv[1]).read(); m=re.search(r\"decodeURIComponent\('([^']+)'\)\", html); d=json.loads(urllib.parse.unquote(m.group(1))); print(d.get('response',{}).get('backstageIdentity',{}).get('token',''))" "${BS_TMP}/_bs_frame.txt"
+  # An empty token is a failure too: Backstage answers a refused sign-in with an error
+  # payload that has no token.
+  python3 -c '
+import json, re, sys, urllib.parse
+try:
+    html = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+    payload = re.search(r"decodeURIComponent\(\x27([^\x27]+)\x27\)", html).group(1)
+    token = json.loads(urllib.parse.unquote(payload))["response"]["backstageIdentity"]["token"]
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError
+    print(token)
+except Exception:  # no traceback: the page can hold a token
+    sys.exit(1)
+' "${BS_TMP}/_bs_frame.txt" ||
+    _bs_fail "login step 6 (read the token)" "the callback page has no Backstage identity token"
 )
 
 backstage_scaffolder() (
