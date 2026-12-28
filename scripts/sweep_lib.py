@@ -810,16 +810,18 @@ def iam_cr_aws_role(resource, item):
 
 def already_retained(family, item):
     """True when deleting the CR leaves its AWS object in place: ACK
-    deletion-policy=retain; Crossplane v1 deletionPolicy=Orphan; any Crossplane
-    (v1 or v2) whose managementPolicies has neither Delete nor '*' (e.g. [Observe],
-    an object this hub only reads: Crossplane itself never deletes it)."""
+    deletion-policy=retain; Crossplane v1 deletionPolicy=Orphan, unless
+    managementPolicies names Delete (Crossplane then ignores Orphan; the CRD default
+    ['*'] does not override it); any Crossplane (v1 or v2) whose managementPolicies
+    has neither Delete nor '*' (e.g. [Observe], an object this hub only reads:
+    Crossplane itself never deletes it)."""
     meta = item.get('metadata') or {}
     spec = item.get('spec') or {}
     if family == 'ack':
         return (meta.get('annotations') or {}).get('services.k8s.aws/deletion-policy') == 'retain'
+    mp = spec.get('managementPolicies') or []
     if family == 'xp1' and spec.get('deletionPolicy') == 'Orphan':
-        return True
-    mp = spec.get('managementPolicies')
+        return 'Delete' not in mp
     return bool(mp) and 'Delete' not in mp and '*' not in mp
 
 
