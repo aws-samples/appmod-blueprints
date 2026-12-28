@@ -13,9 +13,14 @@ own `mktemp -d` directory, removed whole by the EXIT trap. These tests pin that:
    before the first login request, including where set -e is ignored (sourced `if`,
    backstage_template_status's `|| true`), so nothing is written at the filesystem root;
 4. a TMPDIR that contains a space or a quote still gives the token and is left empty
-   (the frame path is passed to python quoted, and the trap quotes both paths).
+   (the frame path is passed to python quoted, and the trap quotes the directory);
+5. with TMPDIR unset the directory is created under /tmp.
 
-The fake curl writes the step files the helper expects, logs every -D/-o path with the
+What a failed login reports is pinned in test_backstage_auth_failures.py, which reuses the
+fakes here.
+
+The fake curl refuses a request whose URL is not the one its step must use, writes the
+step files the helper expects, logs every -D/-o path with the
 mode of its directory, and returns the token in $FAKE_TOK. With FAKE_BARRIER=N it waits,
 after writing the frame, until N calls have written theirs, so the overlap is certain.
 
