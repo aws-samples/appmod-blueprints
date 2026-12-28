@@ -453,7 +453,6 @@ tasks:
   credentials:refresh:
     desc: Force-refresh AWS credentials secret (use when tokens expire)
     cmds:
-      - kubectl create namespace crossplane-system --dry-run=client -o yaml | kubectl apply -f -
       - |
         set -e
         # Same source order and account check as kind-kro-ack credentials:refresh (#1259,
@@ -551,6 +550,8 @@ tasks:
           echo "aws_secret_access_key = $SAK"
           if [ -n "$ST" ]; then echo "aws_session_token = $ST"; fi
         } > {{.ROOT_DIR}}/private/aws-creds.ini
+      # After the account check, so a refused refresh changes nothing in the cluster.
+      - kubectl create namespace crossplane-system --dry-run=client -o yaml | kubectl apply -f -
       - kubectl -n crossplane-system create secret generic aws-credentials
           --from-file=credentials={{.ROOT_DIR}}/private/aws-creds.ini
           --dry-run=client -o yaml | kubectl apply -f -
