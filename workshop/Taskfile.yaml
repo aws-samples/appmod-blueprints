@@ -4670,6 +4670,31 @@ tasks:
           fi
         fi
 
+        # 3. Confirm by effect: a triggered sync is not proof of deletion. Also before
+        #    returning, so the next spoke's patch does not land on a running operation.
+        # Wait up to $1 s for the claim to be gone or deleting.
+        wait_cr_deleting() {
+          W=0
+          while :; do
+            S=$(cr_state)
+            if [ "$S" = gone ] || [ "$S" = deleting ]; then return 0; fi
+            if [ "$W" -ge "$1" ]; then return 1; fi
+            sleep 10; W=$((W + 10))
+          done
+        }
+        if ! wait_cr_deleting "{{.PRUNE_CONFIRM_WAIT | default "180"}}"; then
+          # Its spec is no longer in Git, so a later sync of the app cannot re-create it.
+          printf '{{.C_ERR}}⚠ PlatformCluster %s/%s still has no deletionTimestamp after the prune: deleting it directly.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME"
+          $KC_HUB delete "$CR_KIND" "$CR_NAME" -n "$CR_NS" --wait=false --ignore-not-found >/dev/null 2>&1 || true
+          if ! wait_cr_deleting 60; then
+            # Fail loud: a caller (spokes:disable-all) must not wait for a deletion that never started.
+            printf '{{.C_ERR}}✗ {{.CLUSTER}} is NOT confirmed as being deleted (PlatformCluster %s/%s: %s). Fix the cause, then re-run this task.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$S"
+            exit 3
+          fi
+        fi
+        # The app is shared by every Crossplane spoke, so it stays (disable-kro deletes its own).
+        printf '{{.C_OK}}✓ {{.CLUSTER}} is being deleted (PlatformCluster %s/%s: %s).{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$S"
+
   spokes:disable-kro:
     desc: "DELETE a KRO spoke on purpose: remove from overlay, then prune (usage: task spokes:disable-kro -- <cluster-name>)"
     vars:
