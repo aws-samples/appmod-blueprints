@@ -13,9 +13,14 @@ own `mktemp -d` directory, removed whole by the EXIT trap. These tests pin that:
    before the first login request, including where set -e is ignored (sourced `if`,
    backstage_template_status's `|| true`), so nothing is written at the filesystem root;
 4. a TMPDIR that contains a space or a quote still gives the token and is left empty
-   (the frame path is passed to python quoted, and the trap quotes both paths).
+   (the frame path is passed to python quoted, and the trap quotes the directory);
+5. with TMPDIR unset the directory is created under /tmp.
 
-The fake curl writes the step files the helper expects, logs every -D/-o path with the
+What a failed login reports is pinned in test_backstage_auth_failures.py, which reuses the
+fakes here.
+
+The fake curl refuses a request whose URL is not the one its step must use, writes the
+step files the helper expects, logs every -D/-o path with the
 mode of its directory, and returns the token in $FAKE_TOK. With FAKE_BARRIER=N it waits,
 after writing the frame, until N calls have written theirs, so the overlap is certain.
 
@@ -52,20 +57,40 @@ case "$url" in
     case "$auth" in *"Bearer "?*) printf 200 ;; *) printf 401 ;; esac
     exit 0 ;;
 esac
+case "$url" in
+  */api/scaffolder/*) echo "$url" >> "$FAKE_T/scaffolder.log"; printf '{}\n401'; exit 0 ;;
+esac
 tok="${FAKE_TOK:-TOK}"
 for p in "$hdr" "$out"; do
   if [ -n "$p" ] && [ "$p" != /dev/null ]; then
     printf '%s\t%s\n' "$p" "$(ls -ld "$(dirname "$p")" 2>/dev/null | cut -c1-10)" >> "$FAKE_T/paths.log"
   fi
 done
-case "$hdr" in
-  *_bs_s2.txt) printf 'location: https://kc.example/auth\r\n' > "$hdr" 2>/dev/null || true ;;
-  *_bs_s4.txt) printf 'location: https://bs.example/api/auth/keycloak-oidc/handler/frame\r\n' > "$hdr" 2>/dev/null || true ;;
+# Which step this is, by the file it writes, and the one URL that step must request. Each
+# URL comes from the answer of the step before, so reading the wrong step file shows up.
+case "$hdr$out" in
+  *_bs_s2.txt*) step=2; want='https://bs.example/api/auth/keycloak-oidc/start?scope=openid%20profile%20email&env=production' ;;
+  *_bs_s3.txt) step=3; want='https://kc.example/auth?state=SECRET-STATE' ;;
+  *_bs_s4.txt*) step=4; want='https://kc.example/login?session_code=SECRET-SESSION&execution=E1' ;;
+  *_bs_frame.txt) step=5; want='https://bs.example/api/auth/keycloak-oidc/handler/frame?code=SECRET-CODE' ;;
+  *) step=1; want='https://bs.example' ;;
 esac
-case "$out" in
-  *_bs_s3.txt) echo '<form action="https://kc.example/login">' > "$out" 2>/dev/null || true ;;
-  *_bs_frame.txt)
-    echo "decodeURIComponent('%7B%22response%22%3A%7B%22backstageIdentity%22%3A%7B%22token%22%3A%22${tok}%22%7D%7D%7D')" > "$out" 2>/dev/null || true
+echo "$step" >> "$FAKE_T/steps.log"
+if [ "$url" != "$want" ]; then
+  echo "step $step: got '$url', want '$want'" >> "$FAKE_T/bad-urls.log"; exit 3
+fi
+# A test replaces what a step returns with answer.<step>, and its exit code with exit.<step>.
+if [ -f "$FAKE_T/answer.$step" ] || [ -f "$FAKE_T/exit.$step" ]; then
+  if [ -f "$FAKE_T/answer.$step" ]; then cat "$FAKE_T/answer.$step" > "${hdr:-$out}"; fi
+  exit "$(cat "$FAKE_T/exit.$step" 2>/dev/null || echo 0)"
+fi
+case "$step" in
+  # curl exits 47 for a redirect it was told not to follow (-L --max-redirs 0).
+  2) printf 'HTTP/2 302\r\nlocation: https://kc.example/auth?state=SECRET-STATE\r\n' > "$hdr"; exit 47 ;;
+  3) echo '<form action="https://kc.example/login?session_code=SECRET-SESSION&amp;execution=E1">' > "$out" ;;
+  4) printf 'HTTP/2 302\r\nlocation: https://bs.example/api/auth/keycloak-oidc/handler/frame?code=SECRET-CODE\r\n' > "$hdr"; exit 47 ;;
+  5)
+    echo "decodeURIComponent('%7B%22response%22%3A%7B%22backstageIdentity%22%3A%7B%22token%22%3A%22${tok}%22%7D%7D%7D')" > "$out"
     if [ -n "${FAKE_BARRIER:-}" ]; then
       : > "$FAKE_T/ready.$tok"
       i=0
@@ -78,6 +103,9 @@ exit 0
 '''
 
 FAKE_MKTEMP = '''#!/usr/bin/env bash
+if [ "$FAKE_MKTEMP" = redirect ]; then
+  echo "$@" >> "$FAKE_T/mktemp.args"; exec "%s" -d "$FAKE_T/redir/${2##*/}"
+fi
 case " $* " in
   *" -d "*)
     case "$FAKE_MKTEMP" in
@@ -87,7 +115,7 @@ case " $* " in
     esac ;;
 esac
 exec "%s" "$@"
-''' % REAL_MKTEMP
+''' % (REAL_MKTEMP, REAL_MKTEMP)
 
 DIR_RE = r"backstage-auth\.[A-Za-z0-9]{6}"
 
@@ -114,6 +142,12 @@ def logged(tmp_path):
     if not p.exists():
         return []
     return [tuple(line.split("\t")) for line in p.read_text().splitlines()]
+
+
+def steps(tmp_path):
+    """The login steps that sent a request, in order."""
+    p = tmp_path / "steps.log"
+    return p.read_text().split() if p.exists() else []
 
 
 def run_exec(env, **extra):
@@ -147,6 +181,8 @@ def test_get_token_writes_only_under_private_tmpdir(tmp_path):
         dirs.append(call_dirs.pop())
         assert os.listdir(td) == [], f"call {n} left {os.listdir(td)}"
     assert dirs[0] != dirs[1], "two calls shared one directory"
+    assert steps(tmp_path) == ["1", "2", "3", "4", "5"] * 2
+    assert not (tmp_path / "bad-urls.log").exists(), (tmp_path / "bad-urls.log").read_text()
 
 
 def test_get_token_concurrent_calls_get_own_token(tmp_path):
@@ -196,6 +232,19 @@ def test_get_token_tmpdir_with_space_or_quote(tmp_path, shell, name):
     assert len(logged(tmp_path)) == 4
     assert all(p.startswith(str(td) + "/") for p, _ in logged(tmp_path))
     assert os.listdir(td) == [], f"left {os.listdir(td)}"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_tmpdir_unset_defaults_to_tmp(tmp_path, shell):
+    # The fake mktemp records its arguments and creates the directory under tmp_path, so
+    # nothing is written to the real /tmp.
+    env, _ = setup(tmp_path, mktemp_mode="redirect")
+    del env["TMPDIR"]
+    (tmp_path / "redir").mkdir()
+    r = run_sourced(shell, env)
+    assert "tok=[TOK]" in r.stdout, (r.stdout, r.stderr)
+    assert (tmp_path / "mktemp.args").read_text().splitlines() == ["-d /tmp/backstage-auth.XXXXXX"]
+    assert os.listdir(tmp_path / "redir") == []
 
 
 # Blocks inside the login, right after the first request, so a signal can be delivered

@@ -18,7 +18,6 @@
 backstage_get_token() (
   set -euo pipefail
   local COOKIE_JAR BS_TMP
-  COOKIE_JAR=$(mktemp)
   # One private directory per call for the login steps. Fixed /tmp paths let two
   # concurrent calls overwrite each other's files, and the first call's trap deleted
   # the second's. The explicit check is needed because set -e cannot be relied on
@@ -27,12 +26,13 @@ backstage_get_token() (
   # the `if` condition of the source block below (bash 3.2 honours it there). An empty
   # BS_TMP would put the files at the filesystem root.
   if ! BS_TMP=$(mktemp -d "${TMPDIR:-/tmp}/backstage-auth.XXXXXX") || [ -z "${BS_TMP}" ] || [ ! -d "${BS_TMP}" ]; then
-    echo "backstage-auth: cannot create a temporary directory" >&2; rm -f "${COOKIE_JAR}"; exit 1
+    echo "backstage-auth: cannot create a temporary directory" >&2; exit 1
   fi
+  COOKIE_JAR="${BS_TMP}/_bs_cookies.txt"
   # The body is a subshell, so an EXIT trap cleans up on return in both bash and
-  # zsh (`trap ... RETURN` is bash-only). The paths are expanded now and quoted
+  # zsh (`trap ... RETURN` is bash-only). The path is expanded now and quoted
   # with printf %q, so a TMPDIR that contains spaces or quotes is removed too.
-  trap "rm -f $(printf %q "${COOKIE_JAR}"); rm -rf $(printf %q "${BS_TMP}")" EXIT
+  trap "rm -rf $(printf %q "${BS_TMP}")" EXIT
   # zsh does not run an EXIT trap when the shell is killed by a signal, so a Ctrl-C or a
   # kill during the login left ${BS_TMP} behind — and it holds the token frame. Measured
   # on zsh 5.9: INT and TERM leaked, HUP already cleaned up; bash 5.2 cleaned up on all
@@ -43,25 +43,40 @@ backstage_get_token() (
   trap 'exit 143' TERM
   trap 'exit 129' HUP
 
+  # Every step checks its own result, because set -e is ignored on the call paths named
+  # above. A message names the step and what was missing, never a URL, a header or a page:
+  # those can hold the authorization code, the password form or the token.
+  _bs_fail() { echo "backstage-auth: $1 failed: $2" >&2; exit 1; }
+
+  if [ -z "${BACKSTAGE_URL:-}" ] || [ -z "${USER1_PASSWORD:-}" ]; then
+    _bs_fail "login setup" "BACKSTAGE_URL and USER1_PASSWORD must both be set"
+  fi
+
   # Step 1: Session cookie
-  curl -sLk -c "${COOKIE_JAR}" "${BACKSTAGE_URL}" -o /dev/null
+  curl -sLk -c "${COOKIE_JAR}" "${BACKSTAGE_URL}" -o /dev/null ||
+    _bs_fail "login step 1 (open Backstage)" "no answer from BACKSTAGE_URL (curl exit $?)"
 
   # Step 2: Start OIDC. MUST persist cookies (-c): /start rotates connect.sid and stores
   # the OAuth authorization-request details server-side keyed by that session id. Without
   # -c the rotated connect.sid is dropped, so the callback below runs against a session
   # that has no OAuth state and Backstage fails with "did not find expected authorization
   # request details in session" -> "Missing session cookie".
+  # Steps 2 and 4 read a redirect without following it. curl then exits non-zero on
+  # success (-L with --max-redirs 0), so check the Location value, not curl's exit code.
   curl -sLk -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     "${BACKSTAGE_URL}/api/auth/keycloak-oidc/start?scope=openid%20profile%20email&env=production" \
     -H "X-Requested-With: XMLHttpRequest" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s2.txt" -o /dev/null 2>/dev/null || true
 
   local KC_URL FORM_ACTION CALLBACK
-  KC_URL=$(grep -i "^location:" "${BS_TMP}/_bs_s2.txt" | sed 's/^[Ll]ocation: //' | tr -d '\r\n')
+  KC_URL=$(grep -i "^location:" "${BS_TMP}/_bs_s2.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
+  [ -n "${KC_URL}" ] || _bs_fail "login step 2 (start OIDC)" "Backstage returned no redirect to Keycloak"
 
   # Step 3: Get Keycloak login form
-  curl -sLk "${KC_URL}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_s3.txt"
-  FORM_ACTION=$(grep -oP 'action="[^"]*"' "${BS_TMP}/_bs_s3.txt" | head -1 | sed 's/action="//;s/"//' | sed 's/&amp;/\&/g')
+  curl -sLk "${KC_URL}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_s3.txt" ||
+    _bs_fail "login step 3 (get the Keycloak login page)" "no answer from Keycloak (curl exit $?)"
+  FORM_ACTION=$(grep -o 'action="[^"]*"' "${BS_TMP}/_bs_s3.txt" | head -1 | sed 's/action="//;s/"//' | sed 's/&amp;/\&/g') || true
+  [ -n "${FORM_ACTION}" ] || _bs_fail "login step 3 (get the Keycloak login page)" "the page has no login form"
 
   # Step 4: Submit credentials -> Keycloak issues a 302 back to the Backstage callback
   curl -sLk -X POST "${FORM_ACTION}" \
@@ -69,15 +84,31 @@ backstage_get_token() (
     --data-urlencode "username=user1" \
     --data-urlencode "password=${USER1_PASSWORD}" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s4.txt" -o /dev/null 2>/dev/null || true
-  CALLBACK=$(grep -i "^location:" "${BS_TMP}/_bs_s4.txt" | sed 's/^[Ll]ocation: //' | tr -d '\r\n')
+  CALLBACK=$(grep -i "^location:" "${BS_TMP}/_bs_s4.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
+  [ -n "${CALLBACK}" ] || _bs_fail "login step 4 (submit credentials)" "Keycloak returned no redirect to Backstage (check USER1_PASSWORD)"
 
   # Step 5: Hit the callback (handler/frame) with the preserved session cookie. Backstage
   # exchanges the code and embeds the identity token in the returned HTML frame, which the
   # browser flow would postMessage back to the opener.
   curl -sLk "${CALLBACK}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || true
+  [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned"
 
   # Step 6: Extract the Backstage identity token from the frame's authResponse payload.
-  python3 -c "import sys,urllib.parse,re,json; html=open(sys.argv[1]).read(); m=re.search(r\"decodeURIComponent\('([^']+)'\)\", html); d=json.loads(urllib.parse.unquote(m.group(1))); print(d.get('response',{}).get('backstageIdentity',{}).get('token',''))" "${BS_TMP}/_bs_frame.txt"
+  # An empty token is a failure too: Backstage answers a refused sign-in with an error
+  # payload that has no token.
+  python3 -c '
+import json, re, sys, urllib.parse
+try:
+    html = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+    payload = re.search(r"decodeURIComponent\(\x27([^\x27]+)\x27\)", html).group(1)
+    token = json.loads(urllib.parse.unquote(payload))["response"]["backstageIdentity"]["token"]
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError
+    print(token)
+except Exception:  # no traceback: the page can hold a token
+    sys.exit(1)
+' "${BS_TMP}/_bs_frame.txt" ||
+    _bs_fail "login step 6 (read the token)" "the callback page has no Backstage identity token"
 )
 
 backstage_scaffolder() (
@@ -85,7 +116,9 @@ backstage_scaffolder() (
   local TEMPLATE_REF="$1"
   local VALUES="$2"
   local TOKEN
-  TOKEN=$(backstage_get_token)
+  # Explicit, because set -e is ignored when a caller uses this function in a condition.
+  # Exit code 1, not 2: 2 means the POST was refused.
+  TOKEN=$(backstage_get_token) || exit 1
 
   # Fail at once when the POST is refused. A 503 (catalog not started, e.g. the backend
   # failed with MigrationLocked) or a 404 (template not in the catalog) used to yield
@@ -149,10 +182,11 @@ backstage_scaffolder() (
 # gets 401 on the scaffolder and 302 (login redirect) on the catalog whether or not the
 # backend started.
 #   backstage_template_status [template-name]   -> e.g. 200, 404, 503, 000
+# A failed login still prints one HTTP code (401 from Backstage); its step is on stderr.
 backstage_template_status() (
   set -uo pipefail
   local NAME="${1:-cicd-pipeline-gitops}" TOKEN CODE
-  TOKEN=$(backstage_get_token 2>/dev/null || true)
+  TOKEN=$(backstage_get_token || true)
   CODE=$(curl -sLk -o /dev/null -w '%{http_code}' --max-time 20 \
     -H "Authorization: Bearer ${TOKEN}" \
     "${BACKSTAGE_URL}/api/catalog/entities/by-name/template/default/${NAME}" 2>/dev/null || true)
