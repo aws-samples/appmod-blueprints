@@ -738,9 +738,15 @@ spec:
               memory: 1Gi
             limits:
               memory: 2Gi
+          # Readiness answers 503 until every plugin has started, and stays 503 when one failed.
+          # Do not probe a path under /backstage: the web page answers it with 200 even when
+          # the backend did not start. /api/catalog answers 401 without a token, so it cannot
+          # be used either. A failed probe restarts this container, not the pod: the init
+          # containers do not run again, so a restart does not repair a duplicated migration
+          # lock. That needs a new pod (`task hub:restart-backstage`, or delete the pod).
           startupProbe:
             httpGet:
-              path: /backstage/api/catalog/entities/by-query?limit=0
+              path: /.backstage/health/v1/readiness
               port: http
             failureThreshold: 30
             periodSeconds: 10
