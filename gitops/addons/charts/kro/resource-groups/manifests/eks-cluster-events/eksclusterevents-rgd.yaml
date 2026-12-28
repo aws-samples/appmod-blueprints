@@ -24,7 +24,8 @@
 #   logs ResourcePolicy <base>            only when logs.enabled (account-level policy,
 #                                         10 per account and region)
 #   sns Topic <base>-alerts               only when alerts.enabled
-#   events Rule <base>-alerts             only when alerts.enabled: Failed + Managed Update
+#   events Rule <base>-alerts             only when alerts.enabled: Failed + Managed Update,
+#                                         limited to the enabled events.* groups
 #
 # Every queue/topic policy allows only events.amazonaws.com, with aws:SourceArn = the
 # rule ARN and aws:SourceAccount = accountId. Rule ARNs on the default bus are
@@ -302,7 +303,9 @@ spec:
               value: eks-cluster-events
 
     # ── Optional alerts: a second rule, because targets of one rule all get the same
-    #    events. Failed events plus every Managed Update (EKS-initiated changes).
+    #    events. Failed events plus every Managed Update (EKS-initiated changes), within
+    #    the same events.* groups as the main rule: Creation/Update Failed only when
+    #    events.lifecycle, the three Managed Update types only when events.managedUpdates.
     - id: topic
       includeWhen:
         - ${schema.spec.?alerts.?enabled.orValue(false)}
@@ -346,7 +349,10 @@ spec:
           eventBusName: default
           state: ENABLED
           eventPattern: >-
-            ${'{"source":["aws.eks"],"detail-type":["EKS Cluster Creation Failed","EKS Cluster Update Failed","EKS Managed Update Started","EKS Managed Update Succeeded","EKS Managed Update Failed"],"resources":[' +
+            ${'{"source":["aws.eks"],"detail-type":[' +
+            ((schema.spec.?events.?lifecycle.orValue(true) ? ["EKS Cluster Creation Failed", "EKS Cluster Update Failed"] : []) +
+            (schema.spec.?events.?managedUpdates.orValue(true) ? ["EKS Managed Update Started", "EKS Managed Update Succeeded", "EKS Managed Update Failed"] : [])).map(d, '"' + d + '"').join(",") +
+            '],"resources":[' +
             ((size(schema.spec.?clusters.?namePrefixes.orValue([])) + size(schema.spec.?clusters.?names.orValue([])) == 0) ?
             ['{"prefix":"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + schema.spec.resourcePrefix + '-"}'] :
             (schema.spec.?clusters.?namePrefixes.orValue([]).map(p, '{"prefix":"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + p + '"}') +

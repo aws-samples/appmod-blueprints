@@ -79,7 +79,8 @@ def test_registry_gates_and_exclusions():
         assert exprs["enable_eks_cluster_events"] == ("In", ["true"])
         assert exprs["enable_kro_manifests_hub"] == ("In", ["true"])
         assert "syncPolicy" not in app
-    assert {e["key"]: e["values"] for e in inst["selector"]["matchExpressions"]}["provider"] == ["kro-ack"]
+    for app in (rgd_app, inst):
+        assert {e["key"]: e["values"] for e in app["selector"]["matchExpressions"]}["provider"] == ["kro-ack"]
     wave = lambda a: int(a["annotationsAppSet"]["argocd.argoproj.io/sync-wave"])  # noqa: E731
     assert wave(rgd_app) < wave(inst)
     assert set(inst["valuesObject"]["aws"]) == {"accountId", "region", "resourcePrefix"}
@@ -95,12 +96,33 @@ def test_disabled_by_default():
 
 # ── RBAC / CARM ────────────────────────────────────────────────────────────────
 
-def test_kro_clusterrole_covers_every_group(nodes):
-    text = open(RBAC).read()
-    kro_role = text.split("kind: ClusterRole\nmetadata:\n  name: eks-capabilities-kro", 1)[1].split("---", 1)[0]
-    granted = set(re.findall(r'apiGroups: \["([^"]+)"\]', kro_role))
+RBAC_CHART = os.path.dirname(os.path.dirname(RBAC))
+
+
+def _kro_groups(*extra):
+    r = subprocess.run([HELM, "template", "t", RBAC_CHART, "--set-string", f"global.accountId={ACCOUNT}",
+                        "--set", "global.clusterName=c", *extra], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    role = next(d for d in yaml.safe_load_all(r.stdout)
+                if d and d["kind"] == "ClusterRole" and d["metadata"]["name"] == "eks-capabilities-kro")
+    return {g for rule in role["rules"] for g in rule["apiGroups"]}
+
+
+@needs_helm
+def test_kro_clusterrole_covers_every_group_only_when_enabled(nodes):
     used = {_group(n["template"]["apiVersion"]) for n in nodes.values()}
-    assert used - granted == set()
+    new = {"eventbridge.services.k8s.aws", "cloudwatchlogs.services.k8s.aws"}
+    assert used - _kro_groups("--set-string", "features.eksClusterEvents=true") == set()
+    # Off by default (spoke variant sets nothing) and with the label rendered as "false".
+    assert _kro_groups() & new == set()
+    assert _kro_groups("--set-string", "features.eksClusterEvents=false") & new == set()
+
+
+def test_rbac_hub_entry_passes_the_feature_label():
+    reg = yaml.safe_load(open(REGISTRY))
+    hub = reg["eks-capabilities-rbac-hub"]["valuesObject"]
+    assert hub["features"]["eksClusterEvents"] == '{{default "false" (index .metadata.labels "enable_eks_cluster_events")}}'
+    assert "features" not in reg["eks-capabilities-rbac"].get("valuesObject", {})
 
 
 def test_selectors_route_every_aws_group(nodes):
@@ -165,6 +187,31 @@ def test_provisioning_policy_covers_every_created_name(nodes):
         assert not any(a.endswith(":*") or a == "*" for a in acts)
 
 
+# Every AWS API call each ACK controller makes for the kinds this RGD uses (sdkapi calls in
+# pkg/resource/<kind> at eventbridge v1.11.0, sqs v1.11.0, sns v1.15.0, cloudwatchlogs v1.12.0),
+# plus the tag-sync calls of the log group. A missing action means a reconcile or a delete fails.
+CONTROLLER_ACTIONS = {
+    "Rules": {"events:PutRule", "events:DescribeRule", "events:DeleteRule", "events:PutTargets",
+              "events:RemoveTargets", "events:ListTargetsByRule", "events:TagResource",
+              "events:UntagResource", "events:ListTagsForResource"},
+    "Queues": {"sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:SetQueueAttributes",
+               "sqs:GetQueueUrl", "sqs:ListQueueTags", "sqs:TagQueue", "sqs:UntagQueue"},
+    "Topic": {"sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:SetTopicAttributes",
+              "sns:ListTagsForResource", "sns:TagResource", "sns:UntagResource"},
+    "LogGroup": {"logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:PutRetentionPolicy",
+                 "logs:DeleteRetentionPolicy", "logs:DescribeSubscriptionFilters", "logs:TagResource",
+                 "logs:UntagResource", "logs:ListTagsForResource"},
+    "LogGroupRead": {"logs:DescribeLogGroups"},
+    "LogsResourcePolicy": {"logs:PutResourcePolicy", "logs:DeleteResourcePolicy", "logs:DescribeResourcePolicies"},
+}
+
+
+def test_provisioning_policy_actions_match_the_controllers(nodes):
+    pol = _policy(nodes)
+    got = {sid: set(s["Action"] if isinstance(s["Action"], list) else [s["Action"]]) for sid, s in pol.items()}
+    assert got == CONTROLLER_ACTIONS
+
+
 def test_role_name_and_trust(nodes):
     spec = nodes["role"]["template"]["spec"]
     assert subst(spec["name"]) == f"{PREFIX}-cluster-mgmt-evb-{NAME}"  # AssumeWorkloadRoles: <prefix>-cluster-mgmt-*
@@ -216,6 +263,15 @@ def test_rule_on_default_bus_with_dlq_on_every_target(nodes):
         assert spec["eventBusName"] == "default" and spec["state"] == "ENABLED"
         assert spec["targets"].count('"deadLetterConfig": {"arn": dlq.status.queueARN}') == spec["targets"].count('"id":')
         assert '{"source":["aws.eks"]' in spec["eventPattern"]
+
+
+def test_alert_rule_follows_the_event_groups(nodes):
+    pat = nodes["alertrule"]["template"]["spec"]["eventPattern"]
+    life = 'schema.spec.?events.?lifecycle.orValue(true) ? ["EKS Cluster Creation Failed", "EKS Cluster Update Failed"] : []'
+    mu = ('schema.spec.?events.?managedUpdates.orValue(true) ? ["EKS Managed Update Started", '
+          '"EKS Managed Update Succeeded", "EKS Managed Update Failed"] : []')
+    assert life in pat and mu in pat
+    assert '"detail-type":["EKS' not in pat  # no literal list left
 
 
 def test_detail_types_are_the_twelve_documented(nodes):
@@ -381,6 +437,25 @@ def test_reaper_deletes_only_our_events_log_policies():
     ctx = _ctx(events=FakeEvents([], {}, {}), logs=logs)
     events_reaper.reap(ctx)
     assert logs.deleted == ["peeks-eks-events"]
+
+
+def test_log_group_reaper_takes_the_events_journal():
+    from sweep.reapers import logs as logs_reaper
+    asked = []
+
+    class Pager:
+        def paginate(self, logGroupNamePrefix):
+            asked.append(logGroupNamePrefix)
+            groups = ["/aws/events/peeks-eks-events", "/aws/events/peeks2-eks-events", "/aws/events/other"]
+            return iter([{"logGroups": [{"logGroupName": g} for g in groups if g.startswith(logGroupNamePrefix)]}])
+
+    deleted = []
+    logs = types.SimpleNamespace(get_paginator=lambda name: Pager(),
+                                 delete_log_group=lambda logGroupName: deleted.append(logGroupName))
+    ctx = _ctx(logs=logs, hub="peeks-hub", spokes=["peeks-spoke-dev"])
+    logs_reaper.reap_log_groups(ctx)
+    assert "/aws/events/peeks-" in asked
+    assert deleted == ["/aws/events/peeks-eks-events"]
 
 
 def test_finalnet_dispatches_rgd_leftovers():

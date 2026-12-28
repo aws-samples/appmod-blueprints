@@ -1,0 +1,8 @@
+global:
+  accountId: ''
+  clusterName: ''
+# Feature grants, set by the registry entry from the cluster-secret labels.
+features:
+  # eventbridge + cloudwatchlogs ACK groups for the eksclusterevents.kro.run RGD.
+  # true only when the cluster secret carries enable_eks_cluster_events=true.
+  eksClusterEvents: false

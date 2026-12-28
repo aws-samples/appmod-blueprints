@@ -348,7 +348,7 @@ kro-amp-incident-rgd-hub:
 # enable_eks_cluster_events (overlay key `eks_cluster_events: true`). Its graph references
 # eventbridge/sqs/sns/cloudwatchlogs ACK kinds, so like kro-amp-incident-rgd-hub it is kept
 # out of the always-applied kro-manifests-hub wave chain. Wave 8: after the ACK capability,
-# before the eks-cluster-events instance (wave 9).
+# before the eks-cluster-events instance (wave 9). Same provider gate as the instance app.
 kro-eks-cluster-events-rgd-hub:
   namespace: kro
   type: manifest
@@ -365,6 +365,9 @@ kro-eks-cluster-events-rgd-hub:
       - key: enable_eks_cluster_events
         operator: In
         values: ['true']
+      - key: provider
+        operator: In
+        values: ['kro-ack']
 
 # eks-cluster-events: the EksClusterEvents INSTANCE for this hub (one EventBridge rule for the
 # clusters of the environment). Same gate as the RGD app above, plus provider kro-ack: the
@@ -473,6 +476,9 @@ eks-capabilities-rbac-hub:
     global:
       accountId: '{{.metadata.annotations.aws_account_id}}'
       clusterName: '{{.metadata.annotations.aws_cluster_name}}'
+    features:
+      # eventbridge/cloudwatchlogs grants for eksclusterevents.kro.run, hub only.
+      eksClusterEvents: '{{default "false" (index .metadata.labels "enable_eks_cluster_events")}}'
 
 multi-acct:
   namespace: kro

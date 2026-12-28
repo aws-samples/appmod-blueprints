@@ -34,8 +34,10 @@ when correctness matters: see [Limits](#limits).
   `queue.maxReceiveCount` failed receives (default 5) a message goes to the DLQ.
 - **Alerts.** A second rule, because all targets of a rule get the same events. It matches
   `EKS Cluster Creation Failed`, `EKS Cluster Update Failed` and the three `EKS Managed Update`
-  events (EKS-initiated changes), for the same clusters, and publishes to the SNS topic. No
-  subscription is created: add one yourself (an email subscription needs a confirmation click).
+  events (EKS-initiated changes), for the same clusters, and publishes to the SNS topic. It
+  follows the same `events.*` switches as the main rule: the two Failed types only when
+  `events.lifecycle` is on, the three Managed Update types only when `events.managedUpdates` is
+  on. No subscription is created: add one yourself (an email subscription needs a confirmation click).
 - **Policies.** The queue, DLQ and topic policies allow only `events.amazonaws.com`, with
   `aws:SourceArn` equal to the instance's rule ARN (both rule ARNs for the DLQ) and
   `aws:SourceAccount` equal to the account. The log group policy follows the EventBridge user
@@ -97,7 +99,10 @@ Region needs its own rule there; this RGD does not cover that case.
    This label turns on two registry apps on a kro-ack hub
    (`gitops/addons/registry/platform.yaml`): `kro-eks-cluster-events-rgd-hub` (this RGD, wave 8)
    and `eks-cluster-events` (the instance chart `gitops/addons/charts/eks-cluster-events`,
-   wave 9). Account, Region and prefix come from the cluster secret.
+   wave 9). Account, Region and prefix come from the cluster secret. The same label also adds
+   the `eventbridge.services.k8s.aws` and `cloudwatchlogs.services.k8s.aws` groups to the kro
+   capability's ClusterRole on the hub (`eks-capabilities-rbac-hub`,
+   `features.eksClusterEvents`). With the flag off, none of the three changes anything.
 
 2. Optional settings, per environment or per cluster, in the fleet overlay:
    `overlays/environments/<env>/eks-cluster-events/values.yaml` or
@@ -142,9 +147,11 @@ spec:
 
 ## Removing it and teardown
 
-Setting the flag back to `false` does not delete anything: the addon ApplicationSets run with
-`prune: false` and `preserveResourcesOnDeletion`. Delete the `EksClusterEvents` object; kro then
-deletes the rules before the queues, and the selectors and role last.
+Setting the flag back to `false` does not delete the AWS resources: the addon ApplicationSets
+run with `prune: false` and `preserveResourcesOnDeletion`. It does remove the kro RBAC grant for
+the `eventbridge` and `cloudwatchlogs` groups, so **delete the `EksClusterEvents` objects
+first**, then turn the flag off. kro deletes the rules before the queues, and the selectors and
+role last.
 
 If the hub disappears first, the teardown sweep (`workshop/scripts/sweep-workshop-resources.py`)
 removes what is left:
@@ -159,6 +166,27 @@ removes what is left:
 
 Every AWS resource of this RGD carries `platform.gitops.io/prefix` and
 `platform.gitops.io/component: eks-cluster-events`.
+
+### Permissions the teardown role needs
+
+The role that runs the sweep must be able to list and delete these resources. Read access
+(`ReadOnlyAccess` covers it): `events:ListRules`, `events:ListTagsForResource`,
+`events:ListTargetsByRule`, `sqs:ListQueues`, `sqs:ListQueueTags`, `sqs:GetQueueUrl`,
+`sns:ListTopics`, `sns:ListTagsForResource`, `logs:DescribeResourcePolicies`. Deletes:
+
+| Action | Resource |
+| --- | --- |
+| `events:RemoveTargets`, `events:DeleteRule` | `arn:aws:events:<region>:<account>:rule/<prefix>-*` |
+| `sqs:DeleteQueue` | `arn:aws:sqs:<region>:<account>:<prefix>-*` |
+| `sns:DeleteTopic` | `arn:aws:sns:<region>:<account>:<prefix>-*` |
+| `logs:DeleteLogGroup` | `arn:aws:logs:<region>:<account>:log-group:/aws/events/<prefix>-*` |
+| `logs:DeleteResourcePolicy` | `*` (no resource-level permission) |
+
+**PEEKS:** the PEEKS CloudFormation teardown runs the sweep under its own teardown role, which
+must carry these deletes, including `logs:DeleteLogGroup` on the `/aws/events/<prefix>*` log
+groups. Until it does, keep `eks_cluster_events` off in PEEKS, or delete the `EksClusterEvents`
+objects before the teardown: the sweep logs and counts an AccessDenied, does not fail on it, and
+the §17 gate then reports the leftovers.
 
 ## Limits
 
@@ -188,8 +216,11 @@ cluster: create, logging update, deletion-protection on and off, version update,
   you build an inventory from these events.
 - **The log group policy is account level.** CloudWatch Logs allows 10 resource policies per
   account and Region. A policy with the same name is overwritten.
-- **The main rule does not wait for the log group.** It targets the log group by its ARN, so on
-  creation EventBridge may retry the first deliveries until the log group and its policy exist.
+- **First create: a short window where journal deliveries go to the DLQ.** The main rule
+  targets the log group by its ARN and does not wait for the log group and its resource policy
+  (the rule cannot depend on an optional node). An event that arrives in that window may be
+  retried, or parked in the DLQ when the target is refused; the SQS target is not affected.
+  Read the DLQ once after enabling `logs`.
 
 ## How this was checked
 
@@ -216,8 +247,5 @@ No live hub was available. Checked offline, on the commit that adds this file:
   coverage, resource policies, chart rendering and refusals, and the sweep reaper with fakes.
 
 Not checked: a real hub (the managed ACK capability runs controller versions chosen by AWS),
-`aws events test-event-pattern`, IAM policy simulation, delivery to each target, kro's deletion
-order on a live cluster, and the IAM permissions of the role that runs the teardown sweep (it
-needs `events:ListRules`, `ListTagsForResource`, `ListTargetsByRule`, `RemoveTargets`,
-`DeleteRule`, `logs:DescribeResourcePolicies`, `DeleteResourcePolicy`, `sqs:GetQueueUrl`,
-`DeleteQueue` and `sns:DeleteTopic`; an AccessDenied is logged and counted).
+`aws events test-event-pattern`, IAM policy simulation, delivery to each target, and kro's
+deletion order on a live cluster.

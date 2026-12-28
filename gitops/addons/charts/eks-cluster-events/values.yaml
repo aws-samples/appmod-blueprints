@@ -53,5 +53,7 @@ logs:
 
 alerts:
   # SNS topic <resourcePrefix>-<name>-alerts for Failed events and Managed Updates.
+  # It follows events.*: Creation/Update Failed only when events.lifecycle is true, the
+  # three Managed Update types only when events.managedUpdates is true.
   # No subscription is created.
   enabled: false
