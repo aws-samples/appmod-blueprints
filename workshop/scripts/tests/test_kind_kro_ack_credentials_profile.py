@@ -19,6 +19,8 @@ no network), running the REAL Taskfile blocks under go-task's own shell:
    (README "AWS credential resolution"), and the env a kind-kro-ack task sees is the
    same as a kind-crossplane task sees (rendered with the real root Taskfile).
 6. shellcheck on the blocks (when shellcheck is on PATH).
+7. kind-crossplane credentials:setup, the whole task: an existing secret is replaced; on
+   a mismatch the cluster is not touched; no credential value in output or arguments.
 
 Run:  python -m pytest workshop/scripts/tests/test_kind_kro_ack_credentials_profile.py -q
 """
@@ -384,3 +386,83 @@ def test_shellcheck(tmp_path, text):
     f.write_text("#!/bin/sh\n" + text)
     r = subprocess.run(["shellcheck", "-s", "sh", str(f)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout
+
+
+# ------------------------------------------------- 7. kind-crossplane credentials:setup
+
+# Records every call, and the credentials file handed to `create secret`. Reads answer as if
+# the secret already exists.
+FAKE_KUBECTL_SETUP = r"""#!/bin/sh
+echo "kubectl $*" >> "$FAKE_LOG"
+for a in "$@"; do
+  case "$a" in --from-file=credentials=*) cp "${a#--from-file=credentials=}" "$FAKE_LOG.secret" ;; esac
+done
+case "$*" in *"-f -"*) cat >/dev/null ;; *) echo "kind: Fake" ;; esac
+"""
+FAKE_VALUES = {"SAK": "fake-secret-value", "ST": "fake-session-value", "tok": "fake-imds-value"}
+
+
+def setup_harness(tmp_path, profile):
+    bin_dir = harness(tmp_path, profile, XP)
+    (bin_dir / "kubectl").write_text(FAKE_KUBECTL_SETUP)
+    aws = FAKE_AWS.replace("KEY=SAK", "KEY=" + FAKE_VALUES["SAK"]).replace("TOKEN=ST", "TOKEN=" + FAKE_VALUES["ST"])
+    curl = (FAKE_CURL.replace('Key":"SAK"', f'Key":"{FAKE_VALUES["SAK"]}"')
+            .replace('Token":"ST"', f'Token":"{FAKE_VALUES["ST"]}"').replace('"tok"', FAKE_VALUES["tok"]))
+    (bin_dir / "aws").write_text(aws)
+    (bin_dir / "curl").write_text(curl)
+    tf = yaml.safe_load((tmp_path / "Taskfile.yml").read_text())
+    real = tasks(XP)["tasks"]
+    tf["tasks"] = {t: real[t] for t in ("credentials:setup", "credentials:refresh")}
+    (tmp_path / "Taskfile.yml").write_text(yaml.safe_dump(tf, sort_keys=False))
+    return bin_dir
+
+
+def assert_no_values(tmp_path, out):
+    for where, text in (("output", out), ("arguments", calls(tmp_path))):
+        for v in (*FAKE_VALUES.values(), "AKI-"):
+            assert v not in text, f"{v} in {where}"
+
+
+@pytest.mark.parametrize("profile,profiles,imds,source", [
+    ("default", f"default:{WANT}", OTHER, "default"),  # default profile instead of the role
+    ("default", "", WANT, "imds"),
+    ("dev", f"dev:{WANT}", OTHER, "dev"),
+])
+def test_crossplane_setup_replaces_an_existing_secret(tmp_path, profile, profiles, imds, source):
+    b = setup_harness(tmp_path, profile)
+    r, out = run(tmp_path, b, "credentials:setup", profiles=profiles, imds=imds)
+    assert r.returncode == 0, out
+    written = (tmp_path / "calls.log.secret").read_text().splitlines()
+    assert written == ["[default]", f"aws_access_key_id = AKI-{WANT}-{source}",
+                       f"aws_secret_access_key = {FAKE_VALUES['SAK']}", f"aws_session_token = {FAKE_VALUES['ST']}"]
+    assert "kubectl apply -f -" in calls(tmp_path)
+    assert not (tmp_path / "private" / "aws-creds.ini").exists()
+    assert_no_values(tmp_path, out)
+
+
+@pytest.mark.parametrize("profile,profiles,imds", [
+    ("default", f"default:{OTHER}", OTHER),
+    ("dev", f"dev:{OTHER}", WANT),
+    (None, f"default:{WANT}", OTHER),
+])
+def test_crossplane_setup_on_other_account_changes_nothing(tmp_path, profile, profiles, imds):
+    b = setup_harness(tmp_path, profile)
+    r, out = run(tmp_path, b, "credentials:setup", profiles=profiles, imds=imds)
+    assert r.returncode != 0
+    assert f"resolves to account {OTHER}, not aws.accountId {WANT}" in out
+    assert "re-run: task kind-crossplane:credentials:refresh" in out
+    assert "kubectl" not in calls(tmp_path)
+    assert not (tmp_path / "private" / "aws-creds.ini").exists()
+    assert_no_values(tmp_path, out)
+
+
+def test_crossplane_setup_accepts_keys_without_a_session_token(tmp_path):
+    """A plain IAM user has no session token."""
+    b = setup_harness(tmp_path, "dev")
+    aws = (b / "aws").read_text()
+    token = f'; echo "AWS_SESSION_TOKEN={FAKE_VALUES["ST"]}"'
+    assert token in aws
+    (b / "aws").write_text(aws.replace(token, ""))
+    r, out = run(tmp_path, b, "credentials:setup", profiles=f"dev:{WANT}")
+    assert r.returncode == 0, out
+    assert "aws_session_token" not in (tmp_path / "calls.log.secret").read_text()
