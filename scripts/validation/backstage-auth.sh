@@ -91,6 +91,7 @@ backstage_get_token() (
   # exchanges the code and embeds the identity token in the returned HTML frame, which the
   # browser flow would postMessage back to the opener.
   curl -sLk "${CALLBACK}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || true
+  [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned"
 
   # Step 6: Extract the Backstage identity token from the frame's authResponse payload.
   python3 -c "import sys,urllib.parse,re,json; html=open(sys.argv[1]).read(); m=re.search(r\"decodeURIComponent\('([^']+)'\)\", html); d=json.loads(urllib.parse.unquote(m.group(1))); print(d.get('response',{}).get('backstageIdentity',{}).get('token',''))" "${BS_TMP}/_bs_frame.txt"
