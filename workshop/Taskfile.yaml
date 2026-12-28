@@ -1901,7 +1901,7 @@ tasks:
         #    full timeouts apply.
         PIPE_T={{.PIPELINE_TIMEOUT}}; BUILD_T={{.BUILD_TIMEOUT}}
         ROLLOUT_T=300          # workflow-controller rollout wait (capped below)
-        SCAFFOLD_RESERVE=360   # Backstage scaffolder's own 30x10s poll + REST round-trips
+        SCAFFOLD_RESERVE=360   # Rust prewarm budget for login, task submission and polling
         DEADLINE=""
         if [ -n "{{.INSTALL_START}}" ]; then
           # Reserve the pivot its own 300s of steps PLUS a usable adoption gate (another
@@ -2156,9 +2156,8 @@ tasks:
             printf '{{.C_INFO}}  ▸ catalog template read returned HTTP %s — retrying in 60s (%s/3)…{{.C_RESET}}\n' "$CAT_CODE" "$CAT_TRY"
             sleep 60
           done
-          # Bound the scaffold (pnz1990 review #1136 point 1): backstage-auth.sh's curls
-          # carry no --max-time and backstage_scaffolder polls a created task 30x10s, so
-          # sourcing+calling it in-process is unbounded. Run it in
+          # Bound the whole scaffold, including authentication and HTTP requests. The
+          # standalone validation helper can poll for ten minutes. Run it here in
           # a subshell under `timeout`, clamped to the budget left (SCAFFOLD_RESERVE as the
           # ceiling). With no deadline (standalone run) left() is large, so the full reserve
           # applies. errexit from the sourced script dies with the subshell, so the task's
@@ -2168,9 +2167,8 @@ tasks:
           # A scaffold that fails FAST (under 60 s: token or POST refused, task failed at
           # once) has nothing in flight server-side, so waiting PIPE_T for a CICDPipeline
           # afterwards is dead time. Retry it once after 30 s, then stop with a clear
-          # message. A SLOW failure (backstage_scaffolder's 30x10s poll ran out, or the
-          # timeout fired) may still be wiring the repo and Argo CD app, so it keeps the
-          # wait below.
+          # message. If the scaffold timed out, Backstage may still be wiring the repo
+          # and Argo CD app, so keep the wait below.
           # A POST refused with 503/404 (catalog not started or template not ingested yet)
           # gets up to 3 retries 60 s apart instead of one after 30 s; a backend whose
           # startup failed gets none (see BS_RESTART_HINT).
