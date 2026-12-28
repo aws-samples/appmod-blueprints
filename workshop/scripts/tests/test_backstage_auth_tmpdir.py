@@ -52,6 +52,9 @@ case "$url" in
     case "$auth" in *"Bearer "?*) printf 200 ;; *) printf 401 ;; esac
     exit 0 ;;
 esac
+case "$url" in
+  */api/scaffolder/*) echo "$url" >> "$FAKE_T/scaffolder.log"; printf '{}\n401'; exit 0 ;;
+esac
 tok="${FAKE_TOK:-TOK}"
 for p in "$hdr" "$out"; do
   if [ -n "$p" ] && [ "$p" != /dev/null ]; then
