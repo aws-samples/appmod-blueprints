@@ -4548,6 +4548,11 @@ tasks:
     cmds:
       - |
         if [ -z "{{.CLUSTER}}" ]; then echo "Usage: task spokes:disable-crossplane -- <cluster-name>"; exit 1; fi
+        # The hub can have a PlatformCluster of its own, in the namespace the spokes use.
+        if [ "{{.CLUSTER}}" = "{{.HUB_CLUSTER_NAME}}" ]; then
+          printf '{{.C_ERR}}✗ {{.CLUSTER}} is the hub, not a spoke: nothing deleted.{{.C_RESET}}\n'
+          exit 1
+        fi
         # Crossplane clusters are grouped under one per-tenant app (clusters-<tenant>).
         APP="clusters-workshop"
 
