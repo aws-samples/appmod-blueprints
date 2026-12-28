@@ -1117,8 +1117,9 @@ restore Job ships them (`kro-backup-restore-spoke`, see
   so a recovery point names the claim it came from even after the volume is gone.
   `backup-agent` stamps it from the claim it reads, because the CSI templated-tag
   route (`{{ .PVCName }}` in `tagSpecification`) needs a driver flag that Auto Mode does
-  not expose. A volume gets the tag within one agent run of being created, before the
-  first scheduled backup of any tier.
+  not expose. A volume gets the tag within one agent run of being created, usually
+  before its first scheduled backup. A recovery point taken before the tag landed is
+  still found by spoke and tier, but not by a per-claim `VolumeRestore`.
 
 ### Who creates `BackupPolicy` instances, and how a spoke opts in
 
@@ -1136,10 +1137,13 @@ clusters:
 
 The `kro-clusters` chart renders one `BackupPolicy` per listed tier into the namespace
 named after the cluster, the one its `IAMRoleSelector` covers (wiring c). It also
-forwards `enable_backup_policy` and `backup_tiers` through `EksclusterWithVpc` to the
-`EksCluster` RGD, which stamps them on the spoke's cluster secret (wiring f). From there
-`default-storage-class` renders only the listed tier classes and the restore app turns
-on. A tier class without a matching plan would look protected and not be, which is why
+forwards the tier list through `EksclusterWithVpc` to the `EksCluster` RGD, which writes
+it as `backup_tiers` into the spoke's `<cluster>/config` metadata, and the fleet-secret
+ExternalSecret turns that into a cluster-secret annotation. The operator turns the
+`enable_backup_policy` label on with `enabledAddons.backup_policy: true` in the spoke's
+fleet member values (or its environment `enabled-addons.yaml`), the same way as any other
+addon (wiring f). From there `default-storage-class` renders only the listed tier classes
+and the restore app turns on. A tier class without a matching plan would look protected and not be, which is why
 the two come from one list. The hub is not a `kro-clusters` entry: its tiers come from
 the provider's hub config (`config.yaml`, carried to the hub cluster secret through
 `<hub>/config` the same way as `platformTags`), and its `BackupPolicy` instances live in
@@ -1544,7 +1548,7 @@ existing provisioning:
 | **Controller role** `<prefix>-cluster-mgmt-backup` | lets the backup controller call `backup:*` to create vaults/plans/selections | the **three** sites that mint the other `cluster-mgmt-*` roles (`scripts/create-cross-account-roles.sh`, `cluster-providers/kind-kro-ack/Taskfile.yaml`, `cluster-providers/kind-crossplane/Taskfile.yaml`) — each `for service in …` loop + policy map gains `backup` — **plus** a `backup-<cluster>` `IAMRoleSelector` in **both** selector lists, `multi-acct` (the hub) and `kro-clusters` (the spokes) (without it ACK creates the CR and never reconciles it) |
 | **Backup service role** (platform-created) | the role AWS Backup assumes to act on selected resources and to run restores; `BackupSelection.iamRoleARN` / `RestoreSelection` reference it | platform IAM; its **name must match `*AWSBackup*`** (see PassRole note) and it carries `AWSBackupServiceRolePolicyForBackup` + `AWSBackupServiceRolePolicyForRestores` |
 | **Restore Job role** | Pod Identity role in the cluster where the restore Job runs | platform IAM, added to **both** pod-identity charts: `ack-pod-identity` (kind-kro-ack) **and** `crossplane-pod-identity` (kind-crossplane); permissions below |
-| **`backup-agent` role** | Pod Identity role of the spoke CronJob that reports backup status and re-tags volumes on a tier change ([Developer and operator experience](#developer-and-operator-experience)) | the same two pod-identity charts as the restore Job role; `backup:ListRecoveryPointsByResource`, `backup:ListBackupJobs`, `ec2:DescribeVolumes`, and `ec2:CreateTags`/`ec2:DeleteTags` conditioned on `aws:ResourceTag/eks:eks-cluster-name=<cluster>` **and** `ForAllValues:StringEquals` `aws:TagKeys` = [`platform.gitops.io/backup-tier`, `platform.gitops.io/pvc`]; Kubernetes RBAC: get/list StatefulSets, PVCs and PVs, patch StatefulSets, PVCs and PVs, create Events |
+| **`backup-agent` role** | Pod Identity role of the spoke CronJob that reports backup status and re-tags volumes on a tier change ([Developer and operator experience](#developer-and-operator-experience)) | the same two pod-identity charts as the restore Job role; `backup:ListRecoveryPointsByResource`, `backup:ListBackupJobs`, `ec2:DescribeVolumes`, and `ec2:CreateTags`/`ec2:DeleteTags` conditioned on `aws:ResourceTag/eks:eks-cluster-name=<cluster>` **and** `ForAllValues:StringEquals` `aws:TagKeys` = [`platform.gitops.io/backup-tier`, `platform.gitops.io/pvc`] **and** `Null` `aws:TagKeys` = `false` (so a request that names no tag key, such as a `DeleteTags` without a tag list, is not allowed); Kubernetes RBAC: get/list StatefulSets, PVCs and PVs, patch StatefulSets, PVCs and PVs, create Events |
 | **Cluster IAM Role tag grant** (reused, not new) | lets EKS Auto Mode create EBS volumes carrying custom `platform.gitops.io/*` tags | already on main for kind-kro-ack (`AutoModeCustomTags` in `rg-eks.yaml`, #1350); missing on the kind-crossplane composition cluster role, a parity gap tracked outside this design (table in [StorageClass tiers](#storageclass-tiers--volume-tagging)) |
 
 Three facts correct the earlier "ships the one IAM piece" framing:
@@ -1647,15 +1651,31 @@ against the repo:
   `enable_backup_policy`). `enable_backup_policy` switches the feature on for both sides,
   and the second key (`_hub` vs spoke) keeps each object on its own side, exactly
   mirroring the StorageClass split in (d).
-- **f. Cluster-secret keys for the opt-in.** The spoke cluster secret is stamped by the
-  `EksCluster` RGD from a fixed schema (`spec.addons` in `rg-eks.yaml`, one
-  `enable_*: string` field per addon, copied into the secret's labels), so
-  `enable_backup_policy` and `backup_tiers` do not reach a spoke by themselves. Add
-  `enable_backup_policy` to `spec.addons` and its label, add a `backupTiers` string field
-  stamped as the `backup_tiers` annotation, forward both through `EksclusterWithVpc`
-  (`rg-eks-vpc.yaml`), and have `kro-clusters/templates/clusters.yaml` set them from the
-  entry's `backup` block. Forward `backup_tiers` to `default-storage-class` in
-  `registry/core.yaml` the way `platform_tags` is forwarded today.
+- **f. Cluster-secret keys for the opt-in.** A kro spoke's ArgoCD cluster secret is
+  not written by the `EksCluster` RGD on the default path
+  (`createArgocdClusterSecret: "false"`). The RGD writes `clusterConfigK8sSecretFleet`,
+  the `<cluster>/config` Secrets Manager secret, whose JSON has a fixed `metadata` map
+  (it becomes annotations) and a fixed `addons` map (it becomes labels). The secret
+  itself is then built by `gitops/bootstrap/fleet-secrets.yaml` and
+  `platform-charts/fleet-secret/templates/external-secret.yaml`: annotations from
+  `metadata` plus literals such as `platform_tags`, and labels from `addons` plus
+  `enable_<addon>: 'true'` for each `enabledAddons` entry of the member values
+  (`fleet/members/<cluster>/values.yaml`) and the tenant and environment
+  `enabled-addons.yaml`. So:
+  - `enable_backup_policy` needs no new code: the operator sets
+    `enabledAddons.backup_policy: true` for the spoke.
+  - `backup_tiers` is added to the `metadata` JSON of `clusterConfigK8sSecretFleet` from a
+    new `backupTiers` string field on `EksCluster`, forwarded through `EksclusterWithVpc`
+    (`rg-eks-vpc.yaml`) and set by `kro-clusters/templates/clusters.yaml` from the entry's
+    `backup.tiers`. That keeps one tier list for both the `BackupPolicy` instances and
+    the classes. The other option, a literal annotation in `external-secret.yaml` from
+    the member values like `platform_tags`, would mean a second tier list to keep in step.
+  - Forward `backup_tiers` to `default-storage-class` in `registry/core.yaml` the way
+    `platform_tags` is forwarded today.
+  - On the fallback path (`createArgocdClusterSecret: "true"`), where the RGD writes the
+    cluster secret itself, the same two keys need an `enable_backup_policy` field in
+    `spec.addons` (copied to the labels) and the `backup_tiers` annotation on that
+    secret.
 
 ## Consolidation plan & PR provenance
 
