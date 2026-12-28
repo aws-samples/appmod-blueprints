@@ -30,7 +30,7 @@ Zero-Terraform bootstrap for the hub cluster. Spins up an ephemeral Kind cluster
 task install
   1. init              Verify CLIs exist
   2. kind:create       Create 3-node Kind cluster (1 control-plane, 2 workers)
-  3. credentials:setup Create aws-credentials secret in crossplane-system
+  3. credentials:setup Create or replace aws-credentials secret in crossplane-system
   4. argocd:install     Helm install ArgoCD (version from addons/registry/core.yaml)
   5. crossplane:setup
      a. crossplane:helm           Install Crossplane (version from addons/registry/platform.yaml)
