@@ -61,9 +61,13 @@ task kind-crossplane:spokes:disable-crossplane -- <cluster-name>
 
 What they do:
 1. Remove the cluster entry from the `fleet-config` overlay (Git).
-2. `argocd app get <app> --refresh` then print `argocd app diff` so you see
-   exactly what will be deleted.
-3. `argocd app sync <app> --prune` — the explicit destructive step.
+2. Prune the app — the explicit destructive step. With a live Argo CD session this is
+   `argocd app sync <app> --prune` (the Crossplane task prints `argocd app diff`
+   first). Without one, or if that fails, the task patches the same sync into the
+   Application with `kubectl`.
+3. Confirm that the spoke's `EksclusterWithVpc` (KRO) or `PlatformCluster`
+   (Crossplane) is gone or being deleted. If it is still live, delete it directly;
+   if it stays live, exit non-zero.
 4. (KRO only) After a successful prune, remove the `clusters/<name>.json`
    marker, the fleet member file and the per-cluster overlay (plus any legacy
    `configs/multi-acct` entry). Then delete the `clusters-kro-<name>` and
@@ -75,6 +79,11 @@ What they do:
 > `preserveResourcesOnDeletion: true`, so deleting the marker **before** pruning
 > would *orphan* the `EksclusterWithVpc` instead of deleting it. The task removes
 > the spec first, prunes through the still-existing app, then removes the marker.
+
+> Crossplane spokes share one app, `clusters-workshop`, so a prune deletes every
+> Crossplane spoke already removed from Git, not only the one you name. The task
+> skips the prune when the named spoke is already gone, and refuses the hub and
+> clusters that belong to another app.
 
 Once a KRO spoke is gone, `task spokes:sweep-kro -- <cluster-name>` removes what
 outlives it: the IAM roles and policies kept by `deletion-policy: retain` or
@@ -98,11 +107,17 @@ argocd app sync clusters-workshop --prune
 change the Application's `prune: false` policy. Scope further with
 `--resource <group>:<kind>:<name>` if needed.
 
-If the ArgoCD CLI returns an auth error:
+If the ArgoCD CLI returns an auth error, use the disable tasks above: they need no
+Argo CD session. For other CLI work, get a new token:
 
 ```bash
 argocd-refresh-token && source ~/.bashrc.d/platform.sh
 ```
+
+> **Two workshop stacks in one account:** do not run `argocd-refresh-token`. It signs
+> in through IAM Identity Center, which is account-wide and may use the other stack's
+> Keycloak. Unless `IDC_CONFIGURE_SKIP=true` is set, a failed sign-in can also point
+> Identity Center at this stack's Keycloak and break the other stack's sign-in.
 
 ## What NOT to do
 
