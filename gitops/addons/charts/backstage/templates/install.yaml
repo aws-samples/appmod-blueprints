@@ -748,7 +748,9 @@ spec:
             httpGet:
               path: /.backstage/health/v1/readiness
               port: http
-            failureThreshold: 30
+            # 60 x 10s = 600s for first-boot migrations: a restart in the middle of one can
+            # leave its lock held. Same limit as WAIT_INIT_TIMEOUT in restart-backstage.sh.
+            failureThreshold: 60
             periodSeconds: 10
           volumeMounts:
             - mountPath: /app/config
