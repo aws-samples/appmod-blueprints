@@ -26,6 +26,12 @@ spec:
       # built-in Name tag. The AppmodService CR is authored per app (participant
       # GitOps / workshop content), so the tag only lands if the instance sets it.
       awsTags: "map[string]string"
+      # Optional CPU/memory requests and limits for the app container, as quoted
+      # Kubernetes quantities (cpu: "100m", memory: "256Mi"). No defaults on purpose:
+      # a default would change the pod template of every existing app and roll it out.
+      resources:
+        requests: "map[string]string"
+        limits: "map[string]string"
       env: "[]map[string]string | default=[{\"name\": \"ENVIRONMENT\", \"value\": \"production\"}]"
       components:
         dynamodb:
