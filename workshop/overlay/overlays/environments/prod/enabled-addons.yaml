@@ -19,3 +19,6 @@ enabledAddons:
   agent_gateway: true
   oam_components: true
   otel_collector: true
+  # DORA deployment tracking (devlake-spoke-queue): off in the generic overlay, on here
+  # because the workshop hub runs devlake (gitops/overlays/environments/control-plane).
+  devlake_spoke_queue: true

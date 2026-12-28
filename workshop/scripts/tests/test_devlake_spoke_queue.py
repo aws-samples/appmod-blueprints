@@ -343,12 +343,15 @@ def test_rgd_ships_on_its_own_not_with_the_shared_rgd_apps():
         int(reg["devlake_spoke_queue"]["annotationsAppSet"]["argocd.argoproj.io/sync-wave"])
 
 
-def test_dev_and_prod_spokes_opt_in_and_the_hub_runs_devlake():
-    """The push-based doradeploy path is removed, so this is the default way DORA deployments
-    are recorded: on by default for the dev and prod spokes of a hub that runs DevLake."""
-    env = os.path.join(REPO, "gitops", "overlays", "environments")
+def test_spoke_queue_is_off_generically_and_on_where_the_hub_runs_devlake():
+    """The registry selector sees only the spoke's labels, so the generic overlays leave it
+    off (a hub without devlake would get degraded apps). The workshop overlay, layered after
+    the generic one and on a hub that runs devlake, turns it on for dev and prod."""
+    generic = os.path.join(REPO, "gitops", "overlays", "environments")
+    workshop = os.path.join(REPO, "workshop", "overlay", "overlays", "environments")
+    load = lambda root, e: yaml.safe_load(open(os.path.join(root, e, "enabled-addons.yaml")))["enabledAddons"]
     for e in ("dev", "prod"):
-        addons = yaml.safe_load(open(os.path.join(env, e, "enabled-addons.yaml")))["enabledAddons"]
-        assert addons["devlake_spoke_queue"] is True and addons["argo_rollouts"] is True, e
-    hub = yaml.safe_load(open(os.path.join(env, "control-plane", "enabled-addons.yaml")))["enabledAddons"]
-    assert hub["devlake"] is True
+        assert load(generic, e)["devlake_spoke_queue"] is False, e
+        assert load(workshop, e)["devlake_spoke_queue"] is True, e
+        assert load(generic, e)["argo_rollouts"] is True, e
+    assert load(generic, "control-plane")["devlake"] is True

@@ -23,8 +23,10 @@ enabledAddons:
   kubevela: true
   argo_rollouts: true
   # DORA deployment tracking: this spoke's rollout-event queue and consumer, on the hub
-  # (devlake-spoke-queue addon). Needs a hub with devlake enabled.
-  devlake_spoke_queue: true
+  # (devlake-spoke-queue addon). Off here: it needs a hub running devlake, which this
+  # selector can't see. Turn it on in the fleet overlay that also enables devlake (the
+  # workshop does, in workshop/overlay/overlays/environments/<env>/enabled-addons.yaml).
+  devlake_spoke_queue: false
   # Platform
   platform_manifests_bootstrap: true
   crossplane: true
