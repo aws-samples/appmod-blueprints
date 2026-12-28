@@ -18,7 +18,6 @@
 backstage_get_token() (
   set -euo pipefail
   local COOKIE_JAR BS_TMP
-  COOKIE_JAR=$(mktemp)
   # One private directory per call for the login steps. Fixed /tmp paths let two
   # concurrent calls overwrite each other's files, and the first call's trap deleted
   # the second's. The explicit check is needed because set -e cannot be relied on
@@ -27,12 +26,13 @@ backstage_get_token() (
   # the `if` condition of the source block below (bash 3.2 honours it there). An empty
   # BS_TMP would put the files at the filesystem root.
   if ! BS_TMP=$(mktemp -d "${TMPDIR:-/tmp}/backstage-auth.XXXXXX") || [ -z "${BS_TMP}" ] || [ ! -d "${BS_TMP}" ]; then
-    echo "backstage-auth: cannot create a temporary directory" >&2; rm -f "${COOKIE_JAR}"; exit 1
+    echo "backstage-auth: cannot create a temporary directory" >&2; exit 1
   fi
+  COOKIE_JAR="${BS_TMP}/_bs_cookies.txt"
   # The body is a subshell, so an EXIT trap cleans up on return in both bash and
-  # zsh (`trap ... RETURN` is bash-only). The paths are expanded now and quoted
+  # zsh (`trap ... RETURN` is bash-only). The path is expanded now and quoted
   # with printf %q, so a TMPDIR that contains spaces or quotes is removed too.
-  trap "rm -f $(printf %q "${COOKIE_JAR}"); rm -rf $(printf %q "${BS_TMP}")" EXIT
+  trap "rm -rf $(printf %q "${BS_TMP}")" EXIT
   # zsh does not run an EXIT trap when the shell is killed by a signal, so a Ctrl-C or a
   # kill during the login left ${BS_TMP} behind — and it holds the token frame. Measured
   # on zsh 5.9: INT and TERM leaked, HUP already cleaned up; bash 5.2 cleaned up on all
