@@ -14,7 +14,8 @@ NC='\033[0m' # No Color
 
 # Configuration
 RGD_NAME="cicdpipeline.kro.run"
-RGD_FILE="appmod-blueprints/gitops/addons/charts/kro/resource-groups/cicd-pipeline/cicd-pipeline.yaml"
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+RGD_FILE="$SCRIPT_DIR/../../../gitops/addons/charts/kro/resource-groups/manifests/cicd-pipeline/cicd-pipeline.yaml"
 
 # Function to print colored output
 print_status() {
@@ -108,7 +109,7 @@ validate_rgd_schema() {
     print_success "Schema kind is correct: $schema_kind"
     
     # Check required schema fields
-    local required_fields=("name" "namespace" "aws" "application" "ecr" "gitlab")
+    local required_fields=("name" "namespace" "aws" "application" "gitlab" "hub")
     for field in "${required_fields[@]}"; do
         local field_exists=$(yq eval ".spec.schema.spec.$field" "$RGD_FILE" 2>/dev/null | grep -v "null" | wc -l)
         if [ "$field_exists" -eq 0 ]; then
@@ -135,7 +136,6 @@ validate_rgd_resources() {
     
     # Check for key resource types
     local expected_resources=(
-        "appnamespace"
         "ecrmainrepo"
         "ecrcacherepo"
         "iampolicy"
@@ -235,12 +235,13 @@ spec:
   aws:
     region: us-west-2
     clusterName: test-cluster
+    accountId: "000000000000"
   application:
     name: dry-run-test
     dockerfilePath: "."
     deploymentPath: "./deployment"
-  ecr:
-    repositoryPrefix: "modengg"
+  hub:
+    hostname: "hub.example.com"
   gitlab:
     hostname: "test.example.com"
     username: "testuser"
@@ -333,9 +334,8 @@ main() {
         print_success "✅ RGD is properly recognized by Kro"
         echo ""
         print_status "Next steps:"
-        echo "1. Run the deployment test: ./test-kro-deployment.sh"
-        echo "2. Create a CICDPipeline instance to test functionality"
-        echo "3. Monitor resource creation in the cluster"
+        echo "1. Inspect the graph conditions: kubectl describe resourcegraphdefinition $RGD_NAME"
+        echo "2. After scaffolding a pipeline in Backstage, check its status: kubectl get cicdpipeline -A"
     else
         print_error "❌ Some validations failed"
         print_error "❌ Please fix the issues before proceeding"
