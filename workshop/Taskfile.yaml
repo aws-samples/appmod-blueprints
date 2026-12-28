@@ -3038,8 +3038,8 @@ tasks:
             fi
             echo "WARN: Lambda not found. Falling back to instance profile."
             TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
-            ROLE=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/iam/security-credentials/)
-            CREDS=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/iam/security-credentials/$ROLE)
+            ROLE=$(printf 'X-aws-ec2-metadata-token: %s\n' "$TOKEN" | curl -s -H @- http://169.254.169.254/latest/meta-data/iam/security-credentials/)
+            CREDS=$(printf 'X-aws-ec2-metadata-token: %s\n' "$TOKEN" | curl -s -H @- http://169.254.169.254/latest/meta-data/iam/security-credentials/$ROLE)
             aws ssm put-parameter \
               --name "/{{.RESOURCE_PREFIX}}/keycloak-idc-integration-credentials" \
               --value "$(echo "$CREDS" | python3 -c "import json,sys; c=json.load(sys.stdin); print(json.dumps({'AccessKeyId':c['AccessKeyId'],'SecretAccessKey':c['SecretAccessKey'],'SessionToken':c['Token'],'Expiration':c['Expiration']}))")" \
