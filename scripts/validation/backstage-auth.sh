@@ -43,6 +43,15 @@ backstage_get_token() (
   trap 'exit 143' TERM
   trap 'exit 129' HUP
 
+  # Every step checks its own result, because set -e is ignored on the call paths named
+  # above. A message names the step and what was missing, never a URL, a header or a page:
+  # those can hold the authorization code, the password form or the token.
+  _bs_fail() { echo "backstage-auth: $1 failed: $2" >&2; exit 1; }
+
+  if [ -z "${BACKSTAGE_URL:-}" ] || [ -z "${USER1_PASSWORD:-}" ]; then
+    _bs_fail "login setup" "BACKSTAGE_URL and USER1_PASSWORD must both be set"
+  fi
+
   # Step 1: Session cookie
   curl -sLk -c "${COOKIE_JAR}" "${BACKSTAGE_URL}" -o /dev/null
 
