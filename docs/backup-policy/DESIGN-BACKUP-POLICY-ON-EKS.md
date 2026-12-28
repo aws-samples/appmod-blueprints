@@ -569,11 +569,13 @@ spec:
       backupTier: silver      # gold | silver | bronze | none   (default: none)
 ```
 
-The component creates the PVC for each entry and sets `storageClassName` from
-`backupTier`: `gold|silver|bronze` select `backup-gold|backup-silver|backup-bronze`, and
-`none` leaves the cluster default class (untagged, so **not** backed up). The developer
-never names a StorageClass, which also keeps the fixed names an implementation detail of
-the platform.
+The component creates the PVC for each entry and sets `storageClassName` from the tier
+the volume is created with: `gold|silver|bronze` select
+`backup-gold|backup-silver|backup-bronze`, and `none` leaves the cluster default class
+(untagged, so **not** backed up). The developer never names a StorageClass, which also
+keeps the fixed names an implementation detail of the platform. On a StatefulSet the
+class is fixed once the volume exists; a later tier change goes through the volume tag,
+not the class (see [Day-2](#5-day-2-developer-operator)).
 
 **Workload type constraint.** `service-rollout` renders an Argo Rollout, and an EBS
 volume is `ReadWriteOnce`: it attaches to one node and cannot be shared across the
@@ -638,11 +640,13 @@ RestoreSelection CR (claim)
      recoveryPointAt:    <timestamp|latest> # point-in-time selector
      targetCluster:      <existing|new>     # existingCluster vs born-fresh
      iamRoleARN:         <backup-service-role-arn>   # the platform *AWSBackup* service role
+     claims:             [<ns>/<claim>, ...]  # optional; default = every claim of the tier
    │
    ▼
 ┌─ a Kubernetes Job (or ACK controller once a RestoreJob CRD exists)
 │  that resolves the recovery point by recoveryPointTags
-│  (platform.gitops.io/spoke + platform.gitops.io/backup-tier recovery-point tags, newest ≤ recoveryPointAt)
+│  (platform.gitops.io/spoke + platform.gitops.io/backup-tier recovery-point tags, newest ≤ recoveryPointAt;
+│   with `claims` set, also the platform.gitops.io/pvc tag copied from the volume)
 │  then drives the restore in four steps:
 │    1. backup:GetRecoveryPointRestoreMetadata → the required EBS restore metadata
 │    2. backup:StartRestoreJob (returns a RestoreJobId only)
@@ -722,12 +726,10 @@ selection, so the restored volume re-enters the correct tier's `BackupSelection`
 **before** the pod is scheduled.
 
 The restore side of the `<prefix>-cluster-mgmt-backup` controller role is therefore not
-enough on its own — the restore Job needs its own identity with
-`backup:StartRestoreJob`, `backup:GetRecoveryPointRestoreMetadata`,
-`backup:DescribeRestoreJob`, `backup:ListRecoveryPointsByBackupVault`, `backup:ListTags`,
-`ec2:CreateTags`, `ec2:DescribeVolumes`, `iam:PassRole` on the restore role, and KMS on
-the CMK if one is used (see
-[Platform capability & the IAM this design adds](#platform-capability--the-iam-this-design-adds)).
+enough on its own — the restore Job needs its own identity. Its full permission list
+(restore calls, `ec2:CreateTags`, `iam:PassRole`, KMS, and the on-demand backup calls a
+`VolumeBackup` uses) is kept in one place, in
+[The IAM shape this design provisions](#the-iam-shape-this-design-provisions).
 
 **2. The AZ the new volume lands in must match where the pod schedules.** An EBS volume
 is zonal — it can only attach to a node in its own AZ. The restore metadata lets the
@@ -813,9 +815,13 @@ The restore side depends on the backup side having tagged its recovery points. B
 `BackupPlan.recoveryPointTags` stamps `platform.gitops.io/spoke` and `platform.gitops.io/backup-tier` on
 every recovery point (see [Tag propagation](#tag-propagation--resource-adoption-reusing-platform-mechanisms)),
 `RestoreSelection` can resolve "the newest gold recovery point for spoke X at or before
-time T" by tag query, with no out-of-band index. This is why the two tag concerns in
-this design are not optional decoration — the recovery-point tags are the join key the
-restore relies on.
+time T" by tag query, with no out-of-band index. A restore of one claim (a
+`VolumeRestore`, or `RestoreSelection.claims`) narrows that query with the
+`platform.gitops.io/pvc=<namespace>/<claim>` tag, which AWS Backup copies from the
+volume onto the recovery point and its cross-Region copies (see
+[Developer and operator experience](#developer-and-operator-experience)). This is why
+the tag concerns in this design are not optional decoration — the recovery-point tags
+are the join key the restore relies on.
 
 ### Cross-region restore & Secrets Manager replication
 
@@ -1096,24 +1102,23 @@ Three pieces are added to the `backup-restore/` subtree, so the same spoke app a
 restore Job ships them (`kro-backup-restore-spoke`, see
 [Platform wiring required](#platform-wiring-required)):
 
-- **`backup-agent`**, a spoke CronJob (every 15 minutes) with its own Pod Identity role:
-  `backup:ListRecoveryPointsByResource`, `backup:ListBackupJobs`, `ec2:DescribeVolumes`,
-  and `ec2:CreateTags`/`ec2:DeleteTags` conditioned on
-  `aws:ResourceTag/eks:eks-cluster-name=<cluster>`, plus Kubernetes RBAC to patch PVCs and
-  PVs. It reports status (journey 2) and keeps tier tags in step with the spec
-  (journey 5).
+- **`backup-agent`**, a spoke CronJob (every 15 minutes) with its own Pod Identity role
+  (listed in [the IAM shape](#the-iam-shape-this-design-provisions)). It reports status
+  (journey 2), keeps tier tags in step with the spec (journey 5), and stamps the
+  per-claim tag below. Its tag rights are limited to the volumes of its own cluster and
+  to the two keys it writes.
 - **`VolumeRestore`** and **`VolumeBackup`**, two namespaced kro RGDs that are the
-  developer front end. A `VolumeRestore` renders a `RestoreSelection` scoped to the
-  claims of one workload volume (an optional `claims` filter on `RestoreSelection`);
-  the platform fills `sourceSpoke`, `tier` and `iamRoleARN`. A `VolumeBackup` runs as
-  the restore Job role, which gains `backup:StartBackupJob`.
-- A per-claim join key: the tier classes add
-  `tagSpecification_<N>: "platform.gitops.io/pvc={{ .PVCNamespace }}/{{ .PVCName }}"`.
-  AWS Backup copies a volume's tags onto its recovery points and onto their cross-Region
-  copies ([Copying tags onto backups](https://docs.aws.amazon.com/aws-backup/latest/devguide/tags-on-backups.html)),
-  so a recovery point names the claim it came from even after the volume is gone. The
-  templated tag needs the CSI driver's extra-create-metadata; the implementation PR
-  checks it on Auto Mode the way #1350 checked the static tag.
+  developer front end. A `VolumeRestore` renders a `RestoreSelection` with its optional
+  `claims` filter set to the claims of one workload volume; the platform fills
+  `sourceSpoke`, `tier` and `iamRoleARN`. A `VolumeBackup` runs as the restore Job role.
+- A per-claim join key, the tag `platform.gitops.io/pvc=<namespace>/<claim>` on each
+  tiered volume. AWS Backup copies a volume's tags onto its recovery points and onto
+  their cross-Region copies ([Copying tags onto backups](https://docs.aws.amazon.com/aws-backup/latest/devguide/tags-on-backups.html)),
+  so a recovery point names the claim it came from even after the volume is gone.
+  `backup-agent` stamps it from the claim it reads, because the CSI templated-tag
+  route (`{{ .PVCName }}` in `tagSpecification`) needs a driver flag that Auto Mode does
+  not expose. A volume gets the tag within one agent run of being created, before the
+  first scheduled backup of any tier.
 
 ### Who creates `BackupPolicy` instances, and how a spoke opts in
 
@@ -1130,14 +1135,17 @@ clusters:
 ```
 
 The `kro-clusters` chart renders one `BackupPolicy` per listed tier into the namespace
-named after the cluster, the one its `IAMRoleSelector` covers (wiring c). It also sets
-`enable_backup_policy` and a `backup_tiers` annotation on the spoke's cluster secret, so
+named after the cluster, the one its `IAMRoleSelector` covers (wiring c). It also
+forwards `enable_backup_policy` and `backup_tiers` through `EksclusterWithVpc` to the
+`EksCluster` RGD, which stamps them on the spoke's cluster secret (wiring f). From there
 `default-storage-class` renders only the listed tier classes and the restore app turns
 on. A tier class without a matching plan would look protected and not be, which is why
-the two come from one list. The hub declares its own block the same way. Developers
-never create a `BackupPolicy`. When the capability groups of #1384 land, `backup` becomes
-the switch of a data-protection capability and `tiers` its option; until then the block
-above is that switch.
+the two come from one list. The hub is not a `kro-clusters` entry: its tiers come from
+the provider's hub config (`config.yaml`, carried to the hub cluster secret through
+`<hub>/config` the same way as `platformTags`), and its `BackupPolicy` instances live in
+the hub's own namespace (wiring c). Developers never create a `BackupPolicy`. In the
+shape #1384 sketches, this becomes `capabilities: {data-protection: aws-backup | none}`
+with `tiers` as its option; until then the block above is that switch.
 
 ### 1. "Back up my data" (developer)
 
@@ -1151,7 +1159,9 @@ above is that switch.
   the restore `claimRef` uses. The StatefulSet sets
   `persistentVolumeClaimRetentionPolicy: {whenDeleted: Delete, whenScaled: Retain}` (GA
   in Kubernetes 1.32) and the tier as a `backup.platform.gitops.io/tier.<volume>`
-  annotation on its own metadata, which, unlike `volumeClaimTemplates`, can change.
+  annotation on its own metadata, which, unlike `volumeClaimTemplates`, can change. The
+  class in `volumeClaimTemplates` comes from an optional `initialTier` (default:
+  `backupTier`), so it stays fixed when `backupTier` changes later (journey 5).
   Updates use `RollingUpdate`; the Rollout analysis gates do not apply, because Argo
   Rollouts drives ReplicaSets, not StatefulSets.
 - **Platform does**: the claim picks `backup-<tier>`, the CSI driver tags the volume, and
@@ -1175,8 +1185,11 @@ above is that switch.
   `Stale` means the last recovery point is older than twice the tier's RPO, and
   `NotProtected` means a claim asks for a tier but its volume lacks the tag. This is the
   drift check the [Developer opt-in contract](#developer-opt-in-contract) asks for, run
-  per claim. The component status carries the same values (a KubeVela `customStatus`,
-  and a `status` field on `AppmodService`), so `vela status` or `kubectl get` shows
+  per claim. The claims are created by the StatefulSet controller, so the component
+  cannot read them; `backup-agent` therefore also writes a summary
+  `backup.platform.gitops.io/status` annotation on the StatefulSet, and the component
+  status reads it from there (a KubeVela `customStatus`, and a `status` field on
+  `AppmodService`), so `vela status` or `kubectl get` shows
   `backup: silver, 02:14Z, Protected`. In Backstage the Kubernetes plugin already lists
   the claims; a small entity card reading the annotations is optional.
 - **On failure**: `Failed` carries the AWS Backup job message in the annotation and as a
@@ -1209,12 +1222,13 @@ above is that switch.
   The platform then takes an on-demand backup of the current volume (journey 5),
   replaces the claim with a static PV pre-bound to the same name, and reports
   `Ready`; the developer sets the replicas back in Git.
-- **Who may run it**: a `backup-requester` ClusterRole (create, get and list on
-  `VolumeRestore` and `VolumeBackup`), bound per team namespace by the same onboarding
-  that creates the team's other RoleBindings. The objects are namespaced, and the
-  orchestrator only accepts recovery points whose claim tag starts with the object's own
-  namespace and whose cluster tag is this spoke, so a team cannot restore another
-  team's data. `RestoreSelection` itself, and any restore into another cluster, stays
+- **Who may run it**: a `backup-requester` ClusterRole (create, get, list, watch and
+  delete on `VolumeRestore` and `VolumeBackup`), bound per team namespace by the same
+  onboarding that creates the team's other RoleBindings. The objects are namespaced. The
+  orchestrator splits the recovery point's `platform.gitops.io/pvc` value on its first
+  `/` and accepts it only if the namespace part equals the object's namespace exactly,
+  the claim part is a claim of `workload`/`volume` (`<volume>-<workload>-<ordinal>`), and
+  the cluster tag is this spoke, so a team cannot restore another team's data. `RestoreSelection` itself, and any restore into another cluster, stays
   operator-only.
 - **On failure**: status conditions `Resolved`, `Restored` and `Bound`, with a reason
   among `NoRecoveryPoint`, `ClaimInUse`, `RestoreJobFailed` (AWS message copied),
@@ -1254,8 +1268,13 @@ completed cross-Region copy, not the last local recovery point.
 ### 5. Day-2 (developer, operator)
 
 - **Changing a volume's tier.** The StorageClass and `volumeClaimTemplates` are immutable,
-  so the platform does not move the data. The developer changes `backupTier`; the
-  component updates the StatefulSet annotation; `backup-agent` re-tags each claim's
+  so the platform does not move the data. The developer changes `backupTier` and sets
+  `initialTier` to the tier the volume was created with, so the rendered
+  `volumeClaimTemplates` do not change. If `initialTier` is forgotten, the API server
+  rejects the StatefulSet update and the Argo CD sync fails with nothing deleted; do not
+  force it with a `Replace=true` sync or a delete and recreate, which deletes every
+  claim through `whenDeleted: Delete`. The component updates the StatefulSet
+  annotation; `backup-agent` re-tags each claim's
   volume with the new `platform.gitops.io/backup-tier` (removes it for `none`) and patches
   the PV `persistentVolumeReclaimPolicy` to the new tier's (`Retain` for gold, `Delete`
   otherwise). The next schedule of the new tier picks the volume up. Recovery points
@@ -1525,7 +1544,7 @@ existing provisioning:
 | **Controller role** `<prefix>-cluster-mgmt-backup` | lets the backup controller call `backup:*` to create vaults/plans/selections | the **three** sites that mint the other `cluster-mgmt-*` roles (`scripts/create-cross-account-roles.sh`, `cluster-providers/kind-kro-ack/Taskfile.yaml`, `cluster-providers/kind-crossplane/Taskfile.yaml`) — each `for service in …` loop + policy map gains `backup` — **plus** a `backup-<cluster>` `IAMRoleSelector` in **both** selector lists, `multi-acct` (the hub) and `kro-clusters` (the spokes) (without it ACK creates the CR and never reconciles it) |
 | **Backup service role** (platform-created) | the role AWS Backup assumes to act on selected resources and to run restores; `BackupSelection.iamRoleARN` / `RestoreSelection` reference it | platform IAM; its **name must match `*AWSBackup*`** (see PassRole note) and it carries `AWSBackupServiceRolePolicyForBackup` + `AWSBackupServiceRolePolicyForRestores` |
 | **Restore Job role** | Pod Identity role in the cluster where the restore Job runs | platform IAM, added to **both** pod-identity charts: `ack-pod-identity` (kind-kro-ack) **and** `crossplane-pod-identity` (kind-crossplane); permissions below |
-| **`backup-agent` role** | Pod Identity role of the spoke CronJob that reports backup status and re-tags volumes on a tier change ([Developer and operator experience](#developer-and-operator-experience)) | the same two pod-identity charts as the restore Job role; `backup:ListRecoveryPointsByResource`, `backup:ListBackupJobs`, `ec2:DescribeVolumes`, and `ec2:CreateTags`/`ec2:DeleteTags` conditioned on `aws:ResourceTag/eks:eks-cluster-name` |
+| **`backup-agent` role** | Pod Identity role of the spoke CronJob that reports backup status and re-tags volumes on a tier change ([Developer and operator experience](#developer-and-operator-experience)) | the same two pod-identity charts as the restore Job role; `backup:ListRecoveryPointsByResource`, `backup:ListBackupJobs`, `ec2:DescribeVolumes`, and `ec2:CreateTags`/`ec2:DeleteTags` conditioned on `aws:ResourceTag/eks:eks-cluster-name=<cluster>` **and** `ForAllValues:StringEquals` `aws:TagKeys` = [`platform.gitops.io/backup-tier`, `platform.gitops.io/pvc`]; Kubernetes RBAC: get/list StatefulSets, PVCs and PVs, patch StatefulSets, PVCs and PVs, create Events |
 | **Cluster IAM Role tag grant** (reused, not new) | lets EKS Auto Mode create EBS volumes carrying custom `platform.gitops.io/*` tags | already on main for kind-kro-ack (`AutoModeCustomTags` in `rg-eks.yaml`, #1350); missing on the kind-crossplane composition cluster role, a parity gap tracked outside this design (table in [StorageClass tiers](#storageclass-tiers--volume-tagging)) |
 
 Three facts correct the earlier "ships the one IAM piece" framing:
@@ -1544,7 +1563,9 @@ Three facts correct the earlier "ships the one IAM piece" framing:
   `backup:StartRestoreJob`, `backup:GetRecoveryPointRestoreMetadata`,
   `backup:DescribeRestoreJob`, `backup:ListRecoveryPointsByBackupVault`,
   `backup:ListTags`, `iam:PassRole` on the restore role, `ec2:CreateTags`,
-  `ec2:DescribeVolumes`, and KMS on the CMK if one is used.
+  `ec2:DescribeVolumes`, and KMS on the CMK if one is used. For `VolumeBackup` it also
+  needs `backup:StartBackupJob` and `backup:DescribeBackupJob`; the role it passes is the
+  same backup service role, so the `iam:PassRole` above covers it.
 - **Permissions boundary.** The repo's role scripts set no IAM permissions boundary. In
   accounts that enforce one, the new `cluster-mgmt-backup` controller role, the backup
   service role and the restore Job role must each attach the mandated boundary; the
@@ -1559,7 +1580,7 @@ Three facts correct the earlier "ships the one IAM piece" framing:
 
 ### Platform wiring required
 
-Beyond IAM, the RGD needs five pieces of platform wiring on `main`, each verified
+Beyond IAM, the RGD needs six pieces of platform wiring on `main`, each verified
 against the repo:
 
 - **a. A gated hub app.** `.../manifests/backup-policy/` would otherwise land in both the
@@ -1592,9 +1613,14 @@ against the repo:
   TODO: the scope of this wiring on the kind-crossplane provider is an open question,
   tracked separately from this design.
 - **d. StorageClass home.** A hub-side RGD cannot place StorageClasses into a spoke. The
-  tier classes are rendered by the `default-storage-class` chart (which needs no
-  per-cluster value, since the class names are fixed), **not** by the `BackupPolicy` RGD — and the doc's earlier
-  self-contradiction ("the RGD renders them") is corrected to the chart throughout.
+  tier classes are rendered by the `default-storage-class` chart, **not** by the
+  `BackupPolicy` RGD — and the doc's earlier self-contradiction ("the RGD renders them")
+  is corrected to the chart throughout. The class *names* are fixed, so no class depends
+  on the cluster name; the one per-cluster input is *which* classes render. The chart
+  renders a tier class only if the tier is in the cluster secret's `backup_tiers`
+  annotation **and** the cluster passes the tag-grant gate (`provider == kro-ack`, see
+  [StorageClass tiers](#storageclass-tiers--volume-tagging)): the intersection of the
+  two.
 - **e. `RestoreSelection` is a SPOKE-side object with its own gated app.** The same rule
   as (d) applies to restore: `RestoreSelection` materializes a Kubernetes Job and a
   static PV that must exist in the **target spoke**, and the gated
@@ -1621,6 +1647,15 @@ against the repo:
   `enable_backup_policy`). `enable_backup_policy` switches the feature on for both sides,
   and the second key (`_hub` vs spoke) keeps each object on its own side, exactly
   mirroring the StorageClass split in (d).
+- **f. Cluster-secret keys for the opt-in.** The spoke cluster secret is stamped by the
+  `EksCluster` RGD from a fixed schema (`spec.addons` in `rg-eks.yaml`, one
+  `enable_*: string` field per addon, copied into the secret's labels), so
+  `enable_backup_policy` and `backup_tiers` do not reach a spoke by themselves. Add
+  `enable_backup_policy` to `spec.addons` and its label, add a `backupTiers` string field
+  stamped as the `backup_tiers` annotation, forward both through `EksclusterWithVpc`
+  (`rg-eks-vpc.yaml`), and have `kro-clusters/templates/clusters.yaml` set them from the
+  entry's `backup` block. Forward `backup_tiers` to `default-storage-class` in
+  `registry/core.yaml` the way `platform_tags` is forwarded today.
 
 ## Consolidation plan & PR provenance
 
