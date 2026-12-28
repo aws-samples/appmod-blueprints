@@ -5079,7 +5079,7 @@ tasks:
         #    proceed to hub teardown — surviving spokes would be orphaned — so fall back
         #    to discovering them on the hub (step 1b).
         REPO_DIR=$(mktemp -d)
-        KRO_SPOKES=""; XP_SPOKES=""; FAILED_KRO=""; SOURCE=overlay
+        KRO_SPOKES=""; XP_SPOKES=""; FAILED_KRO=""; FAILED_XP=""; SOURCE=overlay
         if CLONE_ERR=$(git clone "https://{{.GIT_USERNAME}}:{{.GIT_PASSWORD}}@{{.GIT_DOMAIN}}/{{.GIT_USERNAME}}/fleet-config.git" "$REPO_DIR" 2>&1); then
           KRO_VALUES="$REPO_DIR/gitops/fleet/spoke-values/tenants/workshop/kro-clusters/values.yaml"
           XP_VALUES="$REPO_DIR/gitops/fleet/spoke-values/tenants/workshop/crossplane-clusters/values.yaml"
@@ -5166,7 +5166,10 @@ tasks:
           done
           for c in $XP_SPOKES; do
             printf '{{.C_STEP}}▸ Disabling Crossplane spoke %s...{{.C_RESET}}\n' "$c"
-            task spokes:disable-crossplane -- "$c" || printf '{{.C_ERR}}⚠ disable-crossplane failed for %s (continuing).{{.C_RESET}}\n' "$c"
+            if ! task spokes:disable-crossplane -- "$c"; then
+              printf '{{.C_ERR}}⚠ disable-crossplane failed for %s (continuing).{{.C_RESET}}\n' "$c"
+              FAILED_XP="$FAILED_XP $c"
+            fi
           done
         else
           # Stop the Applications that render the kro instances to delete (clusters-kro-<name>,
@@ -5237,15 +5240,19 @@ tasks:
         # 3. Wait for the spoke EKS clusters to actually disappear from AWS BEFORE the
         #    hub teardown removes the controllers that reconcile their deletion. Without
         #    this, killing the hub mid-deletion leaves orphaned EKS clusters + VPCs.
-        # A spoke whose deletion could not be started (disable-kro failed: its EksclusterWithVpc
-        # never got a deletionTimestamp) is not waited for: it will not disappear, and the
-        # wait only burned its full 30 min. It is reported below instead.
+        # A spoke whose deletion could not be started (its disable task failed: the
+        # EksclusterWithVpc or PlatformCluster never got a deletionTimestamp) is not waited
+        # for: it will not disappear, and the wait only burned its full 30 min. It is
+        # reported below instead.
         ALL_SPOKES=""
         for c in $KRO_SPOKES $XP_SPOKES; do
-          case " ${FAILED_KRO:-} " in *" $c "*) ;; *) ALL_SPOKES="$ALL_SPOKES $c" ;; esac
+          case " ${FAILED_KRO:-} ${FAILED_XP:-} " in *" $c "*) ;; *) ALL_SPOKES="$ALL_SPOKES $c" ;; esac
         done
         if [ -n "$(echo ${FAILED_KRO:-} | tr -d ' ')" ]; then
           printf '{{.C_ERR}}✗ Spoke deletion NOT started for:%s — not waiting for them. Proceeding with the hub teardown will ORPHAN them; fix first (task spokes:disable-kro -- <name>).{{.C_RESET}}\n' "$FAILED_KRO"
+        fi
+        if [ -n "$(echo ${FAILED_XP:-} | tr -d ' ')" ]; then
+          printf '{{.C_ERR}}✗ Spoke deletion NOT started for:%s — not waiting for them. Proceeding with the hub teardown will ORPHAN them; fix first (task spokes:disable-crossplane -- <name>).{{.C_RESET}}\n' "$FAILED_XP"
         fi
         printf '{{.C_STEP}}▸ Waiting for spoke EKS clusters to delete in AWS (up to 30m)...{{.C_RESET}}\n'
         for i in $(seq 1 90); do
