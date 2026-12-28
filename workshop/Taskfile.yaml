@@ -4577,13 +4577,14 @@ tasks:
           rm -rf "$REPO_DIR"
           exit 1
         fi
-        CR_NAME="{{.CLUSTER}}"
+        CR_NAME="{{.CLUSTER}}"; REMOVED=false
         XP_VALUES="$REPO_DIR/gitops/fleet/spoke-values/tenants/workshop/crossplane-clusters/values.yaml"
         if [ -f "$XP_VALUES" ] && yq -e '.clusters."{{.CLUSTER}}"' "$XP_VALUES" >/dev/null 2>&1; then
           # The chart names the PlatformCluster after clusterName, not after the map key.
           CR_NAME=$(yq '.clusters."{{.CLUSTER}}".clusterName // "{{.CLUSTER}}"' "$XP_VALUES")
           yq -i 'del(.clusters."{{.CLUSTER}}")' "$XP_VALUES"
           ( cd "$REPO_DIR" && git add -A && git commit -m "feat: disable spoke {{.CLUSTER}} (remove from Crossplane overlay)" && git push 2>/dev/null )
+          REMOVED=true
           printf '{{.C_OK}}✓ Removed {{.CLUSTER}} from the Crossplane overlay (Git).{{.C_RESET}}\n'
         else
           printf '{{.C_INFO}}  {{.CLUSTER}} not present in Crossplane overlay — checking the hub for a leftover PlatformCluster.{{.C_RESET}}\n'
@@ -4615,6 +4616,18 @@ tasks:
         if [ "$CR_BEFORE" = gone ] || [ "$CR_BEFORE" = deleting ]; then
           printf '{{.C_OK}}✓ PlatformCluster %s/%s is already %s: nothing to prune. If you expected a live spoke, check the name.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$CR_BEFORE"
           exit 0
+        fi
+        # Not in this overlay (a re-run, or a wrong name): go on only for a claim this app
+        # rendered. Other tenants' clusters have the same kind and namespace.
+        if [ "$REMOVED" = false ]; then
+          OWNER=$($KC_HUB get "$CR_KIND" "$CR_NAME" -n "$CR_NS" -o json 2>/dev/null | jq -r '
+            ((.metadata.annotations // {})["argocd.argoproj.io/tracking-id"] // "" | split(":")[0]) as $t
+            | if $t != "" then $t else ((.metadata.labels // {})["app.kubernetes.io/instance"] // "") end
+            | split("_") | last // ""' 2>/dev/null || true)
+          if [ "$OWNER" != "$APP" ]; then
+            printf '{{.C_ERR}}✗ {{.CLUSTER}} is not in the overlay, and PlatformCluster %s/%s (%s) cannot be shown to belong to %s (owner: %s). Nothing deleted; check the name.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$CR_BEFORE" "$APP" "${OWNER:-unknown}"
+            exit 3
+          fi
         fi
 
         # 2. Deliberate prune. With prune:false on the appset this manual --prune is
