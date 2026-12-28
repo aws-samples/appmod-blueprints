@@ -79,10 +79,12 @@ backstage_get_token() (
   [ -n "${FORM_ACTION}" ] || _bs_fail "login step 3 (get the Keycloak login page)" "the page has no login form"
 
   # Step 4: Submit credentials -> Keycloak issues a 302 back to the Backstage callback
-  curl -sLk -X POST "${FORM_ACTION}" \
+  # Secrets reach curl on stdin, never as an argument: other users can read arguments in
+  # ps. printf is a shell builtin, and unlike echo or <<< it adds no newline to the password.
+  printf '%s' "${USER1_PASSWORD}" | curl -sLk -X POST "${FORM_ACTION}" \
     -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     --data-urlencode "username=user1" \
-    --data-urlencode "password=${USER1_PASSWORD}" \
+    --data-urlencode "password@-" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s4.txt" -o /dev/null 2>/dev/null || true
   CALLBACK=$(grep -i "^location:" "${BS_TMP}/_bs_s4.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
   [ -n "${CALLBACK}" ] || _bs_fail "login step 4 (submit credentials)" "Keycloak returned no redirect to Backstage (check USER1_PASSWORD)"
