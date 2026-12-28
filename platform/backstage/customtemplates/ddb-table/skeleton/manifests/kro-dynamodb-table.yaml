@@ -7,6 +7,7 @@ spec:
   name: ${{values.table_name}}
   region: ${{values.region}}
   accountId: "${{values.accountId}}"
+  resourcePrefix: ${{values.resource_prefix}}
   attributeName: ${{values.attributeName}}
   attributeType: ${{values.attributeType}}
 {%- if values.awsTags and values.awsTags != "{}" %}

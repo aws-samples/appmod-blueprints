@@ -24,6 +24,8 @@ spec:
     # declare an `awsTags: "map[string]string"` schema field (it is optional — absent/{} keeps
     # only the Name tag). The reference solution already does: workshop/solutions/module1/
     # rg-dynamodb-gen.yaml. Without it the generated table fails to sync (unknown field spec.awsTags).
+    # It also passes spec.resourcePrefix, so the RGD must declare `resourcePrefix` too (the
+    # solution does) and build the role ARN from it, not from a literal `peeks-`.
     # - ../customtemplates/ddb-table/template.yaml
 # The `system-info` System is NOT declared here. It is provided only by the
 # backstage-dynamic-catalog ConfigMap (gitops/addons/charts/backstage/templates/install.yaml),

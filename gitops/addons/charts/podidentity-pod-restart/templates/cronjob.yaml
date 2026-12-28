@@ -57,6 +57,16 @@ spec:
         spec:
           serviceAccountName: podidentity-pod-restart
           restartPolicy: Never
+          {{- with (.Values.global | default dict).systemNodepool }}
+          # Opt-in pin (see values.yaml): a */2 job landing on an otherwise empty node
+          # resets Karpenter's consolidateAfter every run, so that node is never consolidated.
+          nodeSelector:
+            karpenter.sh/nodepool: {{ . | quote }}
+          tolerations:
+            - key: CriticalAddonsOnly
+              operator: Exists
+              effect: NoSchedule
+          {{- end }}
           containers:
             - name: restart
               image: {{ .Values.image | default "public.ecr.aws/chainguard/kubectl:latest-dev@sha256:974ad6ac68188e44a059a7cea44408adb33f7f28e1763972915fc5c30e1e1729" | quote }}

@@ -133,6 +133,15 @@ spec:
         spec:
           serviceAccountName: keycloak-split-brain-detector
           restartPolicy: OnFailure
+          # Same pool as the Keycloak pods themselves (install.yaml). Without it this
+          # */10 job lands on whichever node is emptiest, which keeps resetting Karpenter's
+          # consolidateAfter there and stops that node from ever being consolidated.
+          nodeSelector:
+            karpenter.sh/nodepool: {{ (.Values.global | default dict).systemNodepool | default "system" }}
+          tolerations:
+          - key: "CriticalAddonsOnly"
+            operator: "Exists"
+            effect: "NoSchedule"
           containers:
           - name: detector
             # postgres image provides psql; curl is added at start for the k8s API calls.

@@ -65,6 +65,7 @@ spec:
           environment: ${{ parameters.environment }}
           region: ${{ parameters.region or steps['fetchSystem'].output.entity.spec.aws_region }}
           accountId: ${{ parameters.accountId | default(steps['fetchSystem'].output.entity.spec.aws_account_id) }}
+          resource_prefix: ${{ steps['fetchSystem'].output.entity.spec.resource_prefix }}
           attributeName: ${{ parameters.attributeName }}
           attributeType: ${{ parameters.attributeType }}
           # Platform AWS tags (compact JSON) from system-info, stamped on the table

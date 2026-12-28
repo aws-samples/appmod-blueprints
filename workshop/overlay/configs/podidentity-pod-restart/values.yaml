@@ -1,0 +1,8 @@
+# Workshop: pin the */2 podidentity-pod-restart CronJob to the system-peeks pool
+# (CriticalAddonsOnly toleration added by the chart), like kargo-garbage-collector.
+# Left unpinned, its job pods land on the emptiest node of general-purpose-peeks every
+# two minutes, which resets Karpenter's consolidateAfter and keeps that node from
+# ever being consolidated. configs/ applies to the hub and every spoke; all of them
+# render the system-peeks pool (platform-manifests-bootstrap).
+global:
+  systemNodepool: system-peeks

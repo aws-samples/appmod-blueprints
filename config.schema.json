@@ -4,7 +4,7 @@
   "description": "Configuration for the GitOps addon management platform. Copy to config.local.yaml and customize.",
   "type": "object",
   "if": { "required": ["clusterProvider"], "properties": { "clusterProvider": { "not": { "const": "kind-kro-ack" } } } },
-  "then": { "properties": { "fleetSpokes": { "maxItems": 0 } } },
+  "then": { "properties": { "fleetSpokes": { "maxItems": 0 }, "spokeDomains": { "maxProperties": 0 } } },
   "required": [
     "hub",
     "aws",
@@ -300,6 +300,13 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$",
       "description": "Prefix for KRO tenant-facing resources (ECR repos, S3 buckets). Infrastructure resources use clusterName instead."
+    },
+    "spokeDomains": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" },
+      "additionalProperties": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z]{2,}$" },
+      "default": {},
+      "description": "Optional public domain per spoke. kind-kro-ack only for now: config:validate rejects a non-empty value on other providers. Needs insecure=false. hub:seed writes spoke_domain_<name> on <hub>/config; gitops/bootstrap/clusters-kro.yaml passes it to the spoke as domainName, which wins over the fleet file. Not preserved across re-seeds."
     },
     "fleetSpokes": {
       "type": "array",

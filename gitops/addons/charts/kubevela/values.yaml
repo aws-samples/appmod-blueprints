@@ -14,9 +14,15 @@
 # shared AMP workspace. The registry sets it from the cluster secret's
 # aws_cluster_name annotation, the same name the scrapers put in the `cluster`
 # label. Empty leaves the gate without a cluster matcher.
+#
+# resourcePrefix is the platform's resource prefix (cluster secret's resource_prefix
+# annotation). The appmod-service / service-rollout amp-workspace-secrets
+# ExternalSecret reads the AMP workspace from the <resourcePrefix>/platform/amp
+# Secrets Manager secret.
 global:
   awsRegion: ""
   clusterName: ""
+  resourcePrefix: "peeks"
 
 vela-core:
   multicluster:

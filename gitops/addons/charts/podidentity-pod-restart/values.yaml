@@ -1,5 +1,11 @@
 namespace: kube-system
 schedule: "*/2 * * * *"
+# Optional Karpenter NodePool to pin the CronJob pods to (with a CriticalAddonsOnly
+# toleration). Unset = no nodeSelector, so the generic solution is unchanged and the chart
+# keeps working on clusters without that pool. Set it (e.g. to the system pool) when the
+# */2 schedule would otherwise keep landing on an empty node and block its consolidation.
+global:
+  systemNodepool: ""
 # Image of the restart CronJob (needs /bin/sh and kubectl).
 # `latest-dev` is a rolling tag, not a version: the repository publishes only `latest`
 # and `latest-dev`, and `latest-dev` follows the newest kubectl minor. The digest below

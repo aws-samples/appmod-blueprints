@@ -41,7 +41,10 @@ VARS = {
 
 
 def render(task, plat, text=None):
-    b = yaml.safe_load(text if text is not None else open(TASKFILE))["tasks"][task]["cmds"][0]
+    cmds = yaml.safe_load(text if text is not None else open(TASKFILE))["tasks"][task]["cmds"]
+    # The shell block, not a leading `task:` call (prewarm-pathA-rust-kro seeds the
+    # git credential helper first).
+    b = next(c for c in cmds if isinstance(c, str))
     b = b.replace("{{.PLATFORM_DIR}}", str(plat))
     b = re.sub(r"\{\{\s*\.C_[A-Z]+\s*\}\}", "", b)
     # `{{.X | shellQuote}}` gets a shell-quoted value, as go-task's shellQuote gives.
