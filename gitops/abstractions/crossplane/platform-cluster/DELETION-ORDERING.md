@@ -58,7 +58,7 @@ Do not delete the kind cluster or the claim to get a fresh XR: composed resource
 
 Recover once, with the same commands in both cases and only the kubeconfig and the claim name changing. Run them after the `ClusterUsage` composition is applied, otherwise the old composition adds the `Usage` refs back.
 
-1. Point `kubectl` at the cluster that holds the claim, from the repository root:
+1. Point `kubectl` at the cluster that holds the claim, from the directory you run `task install` from:
    - hub: the kind bootstrap cluster, `export KUBECONFIG=$PWD/private/kubeconfig`, and `CLAIM` is `hub.clusterName` from `config.yaml`;
    - spoke: the Crossplane hub, `export KUBECONFIG=$PWD/private/hub-kubeconfig`, and `CLAIM` is the spoke's `clusterName`.
 2. Hub only: apply the fixed composition to the kind cluster (a spoke's hub gets it through Argo CD):
@@ -74,11 +74,12 @@ Recover once, with the same commands in both cases and only the kubeconfig and t
    CLAIM=<cluster-name>
    XR=$(kubectl -n crossplane-system get platformcluster "$CLAIM" -o jsonpath='{.spec.resourceRef.name}')
    kubectl get xplatformcluster "$XR" -o json \
-     | jq '{spec:{resourceRefs:(.spec.resourceRefs|map(select(.kind!="Usage")))}}' > refs.json
-   kubectl patch xplatformcluster "$XR" --type merge --patch-file refs.json
+     | jq '{spec:{resourceRefs:(.spec.resourceRefs|map(select(.kind!="Usage")))}}' > "${TMPDIR:-/tmp}/refs.json"
+   kubectl patch xplatformcluster "$XR" --type merge --patch-file "${TMPDIR:-/tmp}/refs.json"
+   rm -f "${TMPDIR:-/tmp}/refs.json"
    ```
 
-4. Check that the XR composes: `kubectl get xplatformcluster "$XR"` shows `SYNCED True`, and `kubectl get clusterusages.protection.crossplane.io` lists six usages for this XR (the table below). Then, for the hub, re-run `task install`.
+4. Check that the XR composes: `kubectl get xplatformcluster "$XR"` shows `SYNCED True`, and `kubectl get clusterusages.protection.crossplane.io -l crossplane.io/composite="$XR"` lists the six usages of the table below. Then, for the hub, re-run `task install`.
 
 Fresh installs need none of this.
 
