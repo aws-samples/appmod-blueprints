@@ -253,6 +253,19 @@ def test_protect_cli_skips_already_retained_and_hub_unreachable(tmp_path, capsys
     assert mod.main(["hb", "us-west-2", "hb-hub"], eks=FakeEks({}), kubectl=FakeKubectl({})) == 0
 
 
+def test_protect_cli_patches_both_fields_when_orphan_is_overridden_by_delete(capsys):
+    mod = load("protect-shared-iam.py")
+    v1 = "roles.iam.aws.upbound.io"
+    kc = FakeKubectl({v1: [
+        xp_role(SHARED, deletionPolicy="Orphan", managementPolicies=["Observe", "Delete"]),
+        xp_role("shared-default", deletionPolicy="Orphan", managementPolicies=["*"]),
+    ]})
+    assert mod.main(["hb", "us-west-2", "hb-hub"], eks=FakeEks(two_hubs()), kubectl=kc) == 0
+    assert kc.calls == [["patch", v1, SHARED, "--type", "merge", "-p",
+                         json.dumps({"spec": {"deletionPolicy": "Orphan", "managementPolicies": sl.XP_NO_DELETE}})]]
+    assert f"keep {v1} shared-default -> shared-default: already retained" in capsys.readouterr().out
+
+
 def test_protect_cli_fails_closed_when_eks_is_unreadable(tmp_path, capsys):
     mod = load("protect-shared-iam.py")
     kc = FakeKubectl({"roles.iam.aws.m.upbound.io": [dict(xp_role("hb-team-role"),
