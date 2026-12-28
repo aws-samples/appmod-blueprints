@@ -678,9 +678,10 @@ is a second layer.
        `resourceTypeSelector` is exactly `iam` `Role`, and only in a pipeline namespace.
        Its policy allows role writes only under the pipeline prefix, only with the
        platform permissions boundary (the role actions of requirement 6), and
-       `AttachRolePolicy` only for the reserved policy ARNs and the named AWS managed
-       list of requirement 6 (`iam:PolicyARN`). The apps role's policy denies the pipeline
-       prefix. Whether the managed ACK capability resolves overlapping selectors of one
+       `AttachRolePolicy` only for the reserved policy ARNs of requirement 6
+       (`iam:PolicyARN`), with no AWS managed entry: `cicd-pipeline` attaches only its
+       own `Policy` (`cicd-pipeline.yaml:350-351`). The apps role's policy denies the
+       pipeline prefix. Whether the managed ACK capability resolves overlapping selectors of one
        namespace per kind (these two and the `iam` or `eks` selectors naming the apps role) is
        section 15, point 9;
      - `bedrockagentcorecontrol`: the AgentCore management role of appmod-2 (#1348 L1b),
@@ -733,24 +734,32 @@ is a second layer.
      `DeleteRolePermissionsBoundary` is not allowed, so the boundary cannot be removed,
      and `PutRolePermissionsBoundary` with another boundary does not match.
      `AttachRolePolicy` is also limited by `iam:PolicyARN` to the reserved policy ARNs
-     below **and** to an explicit list of the AWS managed policies that the platform's own
-     RGDs and OAM definitions attach, so a bounded role cannot receive any other policy.
-     On `main` that list has one entry, measured with
-     `git grep 'arn:aws:iam::aws:policy' -- gitops/addons/charts/kro/resource-groups gitops/addons/charts/kubevela platform/oam`:
-     `arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess`, attached by the `AppmodService`
-     ACK `Role` (`gitops/addons/charts/kro/resource-groups/manifests/appmod-service.yaml:216-217`),
-     which §11.3 step 6 expects to keep working. The list names each ARN; it is never
-     `arn:aws:iam::aws:policy/*`. It is a subset of the AWS managed allowlist the
-     capability role already carries (`DenyAttachAwsManagedPolicyOutsideAllowlist` in
-     `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml`). A definition or
-     RGD that starts attaching another AWS managed policy adds it to the list in the same
-     PR (render test in requirement 7). The pipeline role uses the same list.
+     below **and**, for the apps role only, to an explicit list of the AWS managed policies
+     that the RGDs and OAM definitions whose `Role` is created in an application namespace
+     attach, so a bounded role cannot receive any other policy. That scope is
+     `gitops/addons/charts/kro/resource-groups/manifests/` except `manifests/eks/` (the
+     cluster RGDs, whose roles are the hub and spoke capability and node roles, not
+     application roles), `gitops/addons/charts/kubevela/templates/` and
+     `platform/oam/definitions/`. On `main` the list has one entry, measured with
+     `git grep 'arn:aws:iam::aws:policy' -- gitops/addons/charts/kro/resource-groups/manifests ':(exclude)gitops/addons/charts/kro/resource-groups/manifests/eks' gitops/addons/charts/kubevela/templates platform/oam/definitions`:
+     `AmazonDynamoDBFullAccess`, attached by the `AppmodService` ACK `Role`
+     (`gitops/addons/charts/kro/resource-groups/manifests/appmod-service.yaml:216-217`),
+     which §11.3 step 6 expects to keep working. The list stores policy names, and the
+     apps role's policy writes each as `arn:<partition>:iam::aws:policy/<name>` with the
+     install's partition from platform configuration; it is never
+     `arn:<partition>:iam::aws:policy/*`. The `DenyAttachAwsManagedPolicyOutsideAllowlist`
+     statements in `gitops/addons/charts/kro/resource-groups/manifests/eks/rg-eks.yaml`
+     are different lists: the one in the capability role's `ManageIRSARoles` inline policy
+     (27 names, written `arn:*:`) and the one in the Crossplane provider's scoped policy
+     cover what the cluster RGDs and platform addons attach. The apps role list is a
+     subset of the capability role's list and is maintained apart from it. A definition or RGD
+     in the scope above that starts attaching another AWS managed policy adds it to the
+     apps role list in the same PR (render test in requirement 7).
    - **Reads** that ACK issues around these writes (`GetRole`, `ListAttachedRolePolicies`,
      `ListRolePolicies`, `GetRolePolicy`, `ListRoleTags`; `GetPolicy`, `GetPolicyVersion`,
      `ListPolicyVersions`, `ListPolicyTags`) take no condition key that narrows them
      usefully; they are scoped by resource to the reserved role prefix and the reserved
-     policy ARNs, and `GetPolicy`/`GetPolicyVersion` also to the listed AWS managed
-     policies.
+     policy ARNs.
    - **Policy writes** (`CreatePolicy`, `CreatePolicyVersion`, `DeletePolicy`,
      `DeletePolicyVersion`, `SetDefaultPolicyVersion`, `TagPolicy`, `UntagPolicy`), with
      no boundary condition, scoped by resource to the reserved policy ARNs:
@@ -784,9 +793,11 @@ is a second layer.
      them has the reserved policy ARNs as its only resource, and every allow on a role
      action that supports the key carries it; the `iam:PolicyARN` values of the
      `AttachRolePolicy` statement are the reserved policy ARNs plus the named AWS managed
-     list, with no `arn:aws:iam::aws:policy/*` wildcard; mutation: adding the boundary
+     list for the apps role, and the reserved policy ARNs alone for the pipeline role, with
+     no `arn:<partition>:iam::aws:policy/*` wildcard; mutation: adding the boundary
      condition to `CreatePolicy` fails, and so does widening its resource to `policy/*`,
-     and so does replacing the list with the wildcard;
+     replacing the list with the wildcard, or adding `AmazonDynamoDBFullAccess` (or any
+     AWS managed ARN) to the pipeline role;
    - attach render test: render the `AppmodService` RGD instance with DynamoDB enabled
      (the Rust workshop module's values) and every OAM definition that emits an ACK `Role`,
      collect every ARN in their `spec.policies`, and evaluate each one against the
@@ -794,11 +805,14 @@ is a second layer.
      `cicd-pipeline`) with an IAM policy evaluator offline (for example the
      `iam:PolicyARN` `ArnLike` match reimplemented in the test, cross-checked once by
      `iam simulate-custom-policy`): `arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess`
-     from `appmod-service.yaml:216-217` is allowed; a second test collects every
-     `arn:aws:iam::aws:policy/` ARN in the RGD and OAM `Role` templates of the repo and
-     fails unless the list equals that set; mutations: dropping `AmazonDynamoDBFullAccess`
-     from the list fails the first test, adding an AWS managed ARN to an RGD without
-     listing it fails the second;
+     from `appmod-service.yaml:216-217` is allowed on the apps role, and every ARN of the
+     `cicd-pipeline` `Role` is a reserved policy ARN; a second test collects every
+     `arn:aws:iam::aws:policy/` ARN in the scope of requirement 6 (the kro manifests except
+     `manifests/eks/`, the kubevela templates, `platform/oam/definitions/`) and fails unless
+     the apps role list equals that set; mutations: dropping `AmazonDynamoDBFullAccess`
+     from the list fails the first test, adding an AWS managed ARN to an RGD in the scope
+     without listing it fails the second, and adding one under `manifests/eks/` (for
+     example in `rg-eks.yaml`) does not fail it;
    - RBAC render test: the subjects with write verbs on `iamroleselectors`, on ACK `iam`
      kinds and on `eks.services.k8s.aws` `AccessEntry` in application namespaces
      (including those that hold a `cicd-pipeline` instance), and on the labels of
@@ -840,7 +854,9 @@ is a second layer.
      allowed `AttachRolePolicy` of `AmazonDynamoDBFullAccess` (the listed AWS managed
      policy) to a bounded role under the reserved prefix and denied it for an unlisted AWS
      managed policy (for example `AdministratorAccess`) and for a customer policy outside
-     the reserved ARNs; and, live, that an ACK `Policy` of a trait reaches
+     the reserved ARNs; that `<prefix>-cluster-mgmt-iam-pipeline` is denied
+     `AttachRolePolicy` of `AmazonDynamoDBFullAccess` and of any other AWS managed policy,
+     and allowed it for a reserved policy ARN; and, live, that an ACK `Policy` of a trait reaches
      `ACK.ResourceSynced` and that changing its document creates a new policy version;
      that `<prefix>-cluster-mgmt-iam-pipeline` is denied role creation without the
      boundary or outside the pipeline prefix; and that
