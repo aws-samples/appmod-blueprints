@@ -177,7 +177,7 @@ spec:
           ) by (pod)
         authentication: # This section targeting the region is required for authentication to Amazon Managed Prometheus.
           sigv4:
-            region: us-west-2
+            region: <region>
 ```
 #### Analysis Template Breakdown
 successCondition, and failureCondition are two important factors to keep in mind and work as the names would suggest they should:

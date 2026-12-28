@@ -9,8 +9,8 @@
 #     environment: dev
 #     region: us-west-2
 #     k8sVersion: "1.37"
-#     accountId: "134136091485"
-#     managementAccountId: "134136091485"
+#     accountId: "<account-id>"
+#     managementAccountId: "<account-id>"
 #     resourcePrefix: peeks
 #     cidr:
 #       vpcCidr: "10.3.0.0/16"
