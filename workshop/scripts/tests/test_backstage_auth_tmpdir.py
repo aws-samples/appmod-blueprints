@@ -71,6 +71,11 @@ echo "$step" >> "$FAKE_T/steps.log"
 if [ "$url" != "$want" ]; then
   echo "step $step: got '$url', want '$want'" >> "$FAKE_T/bad-urls.log"; exit 3
 fi
+# A test replaces what a step returns with answer.<step>, and its exit code with exit.<step>.
+if [ -f "$FAKE_T/answer.$step" ] || [ -f "$FAKE_T/exit.$step" ]; then
+  if [ -f "$FAKE_T/answer.$step" ]; then cat "$FAKE_T/answer.$step" > "${hdr:-$out}"; fi
+  exit "$(cat "$FAKE_T/exit.$step" 2>/dev/null || echo 0)"
+fi
 case "$step" in
   # curl exits 47 for a redirect it was told not to follow (-L --max-redirs 0).
   2) printf 'HTTP/2 302\r\nlocation: https://kc.example/auth?state=SECRET-STATE\r\n' > "$hdr"; exit 47 ;;
