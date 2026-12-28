@@ -91,8 +91,10 @@ backstage_get_token() (
 
   # Step 5: Hit the callback (handler/frame) with the preserved session cookie. Backstage
   # exchanges the code and embeds the identity token in the returned HTML frame, which the
-  # browser flow would postMessage back to the opener.
-  curl -sLk "${CALLBACK}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || true
+  # browser flow would postMessage back to the opener. The URL holds the authorization code,
+  # so it goes in as a curl config line on stdin (\ and " escaped), not as an argument.
+  printf '%s\n' "${CALLBACK}" | sed 's/[\\"]/\\&/g; s/^/url = "/; s/$/"/' |
+    curl -sLk -K - -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || true
   [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned"
 
   # Step 6: Extract the Backstage identity token from the frame's authResponse payload.
