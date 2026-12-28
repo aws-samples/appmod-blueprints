@@ -26,6 +26,8 @@ def reap_log_groups(ctx):
             + [f"/aws/eks/{c}" for c in clusters_for_logs]
             + [f"/aws/containerinsights/{c}" for c in clusters_for_logs]
             + [f"/aws/lambda/{prefix}-"]
+            # eksclusterevents.kro.run journal: /aws/events/<prefix>-<instance>
+            + [f"/aws/events/{prefix}-"]
         ))
         _seen = set()
         _deleted = _gone = _access_denied = _failed = 0

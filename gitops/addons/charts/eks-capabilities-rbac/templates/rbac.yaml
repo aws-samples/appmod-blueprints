@@ -125,6 +125,15 @@ rules:
 - apiGroups: ["prometheusservice.services.k8s.aws"]
   resources: ["*"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# ACK EventBridge / CloudWatch Logs — needed for the eksclusterevents.kro.run RGD (EKS
+# cluster events: EventBridge Rule -> SQS, optional LogGroup + ResourcePolicy). It also uses
+# the sqs/sns/iam groups above.
+- apiGroups: ["eventbridge.services.k8s.aws"]
+  resources: ["*"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["cloudwatchlogs.services.k8s.aws"]
+  resources: ["*"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 # Ray Serve — needed for kro RayService RGD (Module 40 AI/ML)
 - apiGroups: ["ray.io"]
   resources: ["*"]

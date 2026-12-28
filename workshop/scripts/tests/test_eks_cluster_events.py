@@ -1,0 +1,432 @@
+"""eksclusterevents.kro.run RGD + eks-cluster-events chart + EventBridge sweep reaper.
+
+Static checks only (no cluster, no AWS): the registry gates both apps and keeps the RGD out
+of the shared kro-manifests wave chain; the kro capability may touch every ACK group the RGD
+uses; the provisioning policy covers every AWS name the RGD creates and nothing is wider
+than needed; every queue/topic policy admits only events.amazonaws.com from its own rule;
+the chart renders one instance per entry and refuses bad input; the sweep removes rule
+targets before the rule and never takes a rule it does not own.
+
+Run:  python -m pytest workshop/scripts/tests/test_eks_cluster_events.py -q
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import types
+
+import pytest
+
+yaml = pytest.importorskip("yaml")
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from sweep.reapers import events as events_reaper  # noqa: E402
+from sweep.reapers import finalnet  # noqa: E402
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+RGD = os.path.join(REPO, "gitops/addons/charts/kro/resource-groups/manifests/eks-cluster-events/eksclusterevents-rgd.yaml")
+CHART = os.path.join(REPO, "gitops/addons/charts/eks-cluster-events")
+REGISTRY = os.path.join(REPO, "gitops/addons/registry/platform.yaml")
+RBAC = os.path.join(REPO, "gitops/addons/charts/eks-capabilities-rbac/templates/rbac.yaml")
+HELM = shutil.which("helm")
+needs_helm = pytest.mark.skipif(HELM is None, reason="helm not on PATH")
+
+ACCOUNT, REGION, PREFIX, NAME, NS = "111122223333", "eu-west-1", "acme", "ev", "eks-cluster-events"
+BASE = f"{PREFIX}-{NAME}"
+RULE_ARN = f"arn:aws:events:{REGION}:{ACCOUNT}:rule/{BASE}"
+ALERT_RULE_ARN = RULE_ARN + "-alerts"
+SUBST = {
+    "${schema.spec.region}": REGION, "${schema.spec.accountId}": ACCOUNT,
+    "${schema.spec.resourcePrefix}": PREFIX, "${schema.metadata.name}": NAME,
+    "${schema.metadata.namespace}": NS,
+}
+
+
+def subst(s):
+    for k, v in SUBST.items():
+        s = s.replace(k, v)
+    return s
+
+
+@pytest.fixture(scope="module")
+def rgd():
+    return yaml.safe_load(open(RGD))
+
+
+@pytest.fixture(scope="module")
+def nodes(rgd):
+    return {r["id"]: r for r in rgd["spec"]["resources"]}
+
+
+def _group(api_version):
+    return api_version.split("/")[0] if "/" in api_version else ""
+
+
+# ── registry ───────────────────────────────────────────────────────────────────
+
+def test_registry_gates_and_exclusions():
+    reg = yaml.safe_load(open(REGISTRY))
+    for app in ("kro-manifests", "kro-manifests-hub"):
+        assert "eks-cluster-events/**" in reg[app]["directory"]["exclude"], app
+    rgd_app, inst = reg["kro-eks-cluster-events-rgd-hub"], reg["eks-cluster-events"]
+    assert rgd_app["path"].endswith("addons/charts/kro/resource-groups/manifests/eks-cluster-events")
+    assert inst["path"].endswith("addons/charts/eks-cluster-events")
+    for app in (rgd_app, inst):
+        exprs = {e["key"]: (e["operator"], e["values"]) for e in app["selector"]["matchExpressions"]}
+        assert exprs["enable_eks_cluster_events"] == ("In", ["true"])
+        assert exprs["enable_kro_manifests_hub"] == ("In", ["true"])
+        assert "syncPolicy" not in app
+    assert {e["key"]: e["values"] for e in inst["selector"]["matchExpressions"]}["provider"] == ["kro-ack"]
+    wave = lambda a: int(a["annotationsAppSet"]["argocd.argoproj.io/sync-wave"])  # noqa: E731
+    assert wave(rgd_app) < wave(inst)
+    assert set(inst["valuesObject"]["aws"]) == {"accountId", "region", "resourcePrefix"}
+
+
+def test_disabled_by_default():
+    ov = yaml.safe_load(open(os.path.join(REPO, "workshop/overlay/overlays/environments/control-plane/enabled-addons.yaml")))
+    assert ov["enabledAddons"]["eks_cluster_events"] is False
+    for env in ("control-plane", "dev", "prod"):
+        base = yaml.safe_load(open(os.path.join(REPO, f"gitops/overlays/environments/{env}/enabled-addons.yaml")))
+        assert not (base.get("enabledAddons") or {}).get("eks_cluster_events")
+
+
+# ── RBAC / CARM ────────────────────────────────────────────────────────────────
+
+def test_kro_clusterrole_covers_every_group(nodes):
+    text = open(RBAC).read()
+    kro_role = text.split("kind: ClusterRole\nmetadata:\n  name: eks-capabilities-kro", 1)[1].split("---", 1)[0]
+    granted = set(re.findall(r'apiGroups: \["([^"]+)"\]', kro_role))
+    used = {_group(n["template"]["apiVersion"]) for n in nodes.values()}
+    assert used - granted == set()
+
+
+def test_selectors_route_every_aws_group(nodes):
+    aws = {g["group"] for g in nodes["awsselector"]["template"]["spec"]["resourceTypeSelector"]}
+    iam = {g["group"] for g in nodes["iamselector"]["template"]["spec"]["resourceTypeSelector"]}
+    assert iam == {"iam.services.k8s.aws"}
+    used = {_group(n["template"]["apiVersion"]) for i, n in nodes.items() if not i.endswith("selector")}
+    assert used - {"iam.services.k8s.aws"} == aws
+    for sel in ("awsselector", "iamselector"):
+        labels = nodes[sel]["template"]["spec"]["resourceLabelSelector"]["matchLabels"]
+        assert labels == {"eksclusterevents.kro.run/instance": "${schema.metadata.name}"}
+    assert subst(nodes["awsselector"]["template"]["spec"]["arn"]).endswith(
+        f":role/{PREFIX}-cluster-mgmt-evb-{NAME}")
+
+
+def test_every_ack_cr_is_labelled_ordered_and_regioned(nodes):
+    for i, n in nodes.items():
+        if i.endswith("selector"):
+            continue
+        md = n["template"]["metadata"]
+        assert md["labels"]["eksclusterevents.kro.run/instance"] == "${schema.metadata.name}", i
+        ann = md["annotations"]
+        if i == "role":
+            assert ann["peeks/depends-on"] == "${iamselector.metadata.name}"
+            continue
+        # kro deletes by dependency order: selector and role must outlive the CR.
+        assert ann["peeks/depends-on"] == "${awsselector.metadata.name}", i
+        assert ann["peeks/depends-on-role"] == "${role.metadata.name}", i
+        assert ann["services.k8s.aws/region"] == "${schema.spec.region}", i
+
+
+# ── IAM least privilege ─────────────────────────────────────────────────────────
+
+def _policy(nodes):
+    doc = nodes["role"]["template"]["spec"]["inlinePolicies"]["eks-cluster-events-provisioning"]
+    return {s["Sid"]: s for s in json.loads(subst(doc))["Statement"]}
+
+
+def _res(stmt):
+    r = stmt["Resource"]
+    return [r] if isinstance(r, str) else r
+
+
+def test_provisioning_policy_covers_every_created_name(nodes):
+    pol = _policy(nodes)
+    sqs = {subst(nodes[i]["template"]["spec"]["queueName"]) for i in ("queue", "dlq")}
+    assert {f"arn:aws:sqs:{REGION}:{ACCOUNT}:{q}" for q in sqs} == set(_res(pol["Queues"]))
+    rules = {subst(nodes[i]["template"]["spec"]["name"]) for i in ("rule", "alertrule")}
+    assert {f"arn:aws:events:{REGION}:{ACCOUNT}:rule/{r}" for r in rules} == set(_res(pol["Rules"]))
+    topic = subst(nodes["topic"]["template"]["spec"]["name"])
+    assert _res(pol["Topic"]) == [f"arn:aws:sns:{REGION}:{ACCOUNT}:{topic}"]
+    lg = subst(nodes["loggroup"]["template"]["spec"]["name"])
+    lg_arn = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{lg}"
+    assert set(_res(pol["LogGroup"])) == {lg_arn, lg_arn + ":*"}
+    # The only "*" is the account-level resource-policy API, which has no resource ARN.
+    wild = [sid for sid, s in pol.items() if "*" in _res(s)]
+    assert wild == ["LogsResourcePolicy"]
+    assert pol["LogsResourcePolicy"]["Action"] == [
+        "logs:PutResourcePolicy", "logs:DeleteResourcePolicy", "logs:DescribeResourcePolicies"]
+    for s in pol.values():
+        acts = s["Action"] if isinstance(s["Action"], list) else [s["Action"]]
+        assert not any(a.endswith(":*") or a == "*" for a in acts)
+
+
+def test_role_name_and_trust(nodes):
+    spec = nodes["role"]["template"]["spec"]
+    assert subst(spec["name"]) == f"{PREFIX}-cluster-mgmt-evb-{NAME}"  # AssumeWorkloadRoles: <prefix>-cluster-mgmt-*
+    trust = json.loads(subst(spec["assumeRolePolicyDocument"]))["Statement"][0]
+    assert trust["Principal"] == {"AWS": f"arn:aws:iam::{ACCOUNT}:root"}
+    assert set(trust["Condition"]["ArnLike"]["aws:PrincipalArn"]) == {
+        f"arn:aws:iam::{ACCOUNT}:role/{PREFIX}-ack-*", f"arn:aws:iam::{ACCOUNT}:role/*-ack-capability-role"}
+
+
+# ── resource policies: events.amazonaws.com from this rule only ──────────────────
+
+@pytest.mark.parametrize("node,action,source", [
+    ("queue", "sqs:SendMessage", [RULE_ARN]),
+    ("dlq", "sqs:SendMessage", [RULE_ARN, ALERT_RULE_ARN]),
+    ("topic", "sns:Publish", [ALERT_RULE_ARN]),
+])
+def test_target_policies_scoped_to_rule(nodes, node, action, source):
+    st = json.loads(subst(nodes[node]["template"]["spec"]["policy"]))["Statement"]
+    assert len(st) == 1
+    st = st[0]
+    assert st["Principal"] == {"Service": "events.amazonaws.com"} and st["Action"] == action
+    got = st["Condition"]["ArnEquals"]["aws:SourceArn"]
+    assert (got if isinstance(got, list) else [got]) == source
+    assert st["Condition"]["StringEquals"]["aws:SourceAccount"] == ACCOUNT
+
+
+def test_log_policy_scoped_to_its_log_group(nodes):
+    st = json.loads(subst(nodes["logpolicy"]["template"]["spec"]["policyDocument"]))["Statement"]
+    assert len(st) == 1
+    lg = subst(nodes["loggroup"]["template"]["spec"]["name"])
+    assert st[0]["Resource"] == f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{lg}:*"
+    assert st[0]["Action"] == ["logs:CreateLogStream", "logs:PutLogEvents"]
+    assert subst(nodes["logpolicy"]["template"]["spec"]["policyName"]) == BASE
+
+
+def test_optional_nodes_share_their_gate(nodes):
+    assert nodes["loggroup"]["includeWhen"] == nodes["logpolicy"]["includeWhen"]
+    assert nodes["topic"]["includeWhen"] == nodes["alertrule"]["includeWhen"]
+    always = [i for i, n in nodes.items() if "includeWhen" not in n]
+    assert sorted(always) == ["awsselector", "dlq", "iamselector", "queue", "role", "rule"]
+    # The always-present rule must not reference an optional node (kro would skip it).
+    rule = json.dumps(nodes["rule"])
+    assert "loggroup." not in rule and "topic." not in rule
+
+
+def test_rule_on_default_bus_with_dlq_on_every_target(nodes):
+    for i in ("rule", "alertrule"):
+        spec = nodes[i]["template"]["spec"]
+        assert spec["eventBusName"] == "default" and spec["state"] == "ENABLED"
+        assert spec["targets"].count('"deadLetterConfig": {"arn": dlq.status.queueARN}') == spec["targets"].count('"id":')
+        assert '{"source":["aws.eks"]' in spec["eventPattern"]
+
+
+def test_detail_types_are_the_twelve_documented(nodes):
+    pat = nodes["rule"]["template"]["spec"]["eventPattern"]
+    found = set(re.findall(r'"(EKS (?:Cluster|Managed) [A-Za-z ]+?)"', pat))
+    assert found == {
+        "EKS Cluster Creation Started", "EKS Cluster Creation Succeeded", "EKS Cluster Creation Failed",
+        "EKS Cluster Deletion Started", "EKS Cluster Deletion Succeeded",
+        "EKS Cluster Update Started", "EKS Cluster Update Succeeded", "EKS Cluster Update Failed",
+        "EKS Cluster Update Cancelled",
+        "EKS Managed Update Started", "EKS Managed Update Succeeded", "EKS Managed Update Failed"}
+
+
+# ── chart ──────────────────────────────────────────────────────────────────────
+
+CHART_BASE = ["--set-string", f"aws.accountId={ACCOUNT}", "--set", f"aws.region={REGION}",
+              "--set", f"aws.resourcePrefix={PREFIX}"]
+
+
+def helm(*extra, values=None, tmp_path=None):
+    args = [HELM, "template", "t", CHART, "--namespace", NS, *CHART_BASE, *extra]
+    if values is not None:
+        p = tmp_path / "v.yaml"
+        p.write_text(yaml.safe_dump(values))
+        args += ["-f", str(p)]
+    return subprocess.run(args, capture_output=True, text=True)
+
+
+@needs_helm
+def test_chart_default_renders_one_instance():
+    r = helm()
+    assert r.returncode == 0, r.stderr
+    docs = [d for d in yaml.safe_load_all(r.stdout) if d]
+    assert len(docs) == 1
+    d = docs[0]
+    assert (d["apiVersion"], d["kind"], d["metadata"]["name"]) == ("kro.run/v1alpha1", "EksClusterEvents", "eks-events")
+    assert d["spec"]["accountId"] == ACCOUNT and d["spec"]["clusters"] == {"namePrefixes": [], "names": []}
+    assert d["spec"]["logs"]["enabled"] is False and d["spec"]["alerts"]["enabled"] is False
+    # every field the chart writes exists in the RGD schema
+    schema = yaml.safe_load(open(RGD))["spec"]["schema"]["spec"]
+    for k, v in d["spec"].items():
+        assert k in schema, k
+        if isinstance(v, dict):
+            assert set(v) <= set(schema[k]), k
+
+
+@needs_helm
+def test_chart_instances_override_key_by_key(tmp_path):
+    r = helm(values={"instances": [
+        {"name": "ev-dev", "clusters": {"namePrefixes": ["acme-spoke-dev"]}, "events": {"managedUpdates": False}},
+        {"name": "ev-prod", "clusters": {"names": ["acme-spoke-prod"]}, "logs": {"enabled": True, "retentionDays": 14}},
+    ]}, tmp_path=tmp_path)
+    assert r.returncode == 0, r.stderr
+    dev, prod = [d for d in yaml.safe_load_all(r.stdout) if d]
+    assert dev["spec"]["events"] == {"lifecycle": True, "managedUpdates": False}  # false overrides a true default
+    assert dev["spec"]["clusters"] == {"namePrefixes": ["acme-spoke-dev"], "names": []}
+    assert prod["spec"]["logs"] == {"enabled": True, "retentionDays": 14}
+    assert prod["spec"]["events"] == {"lifecycle": True, "managedUpdates": True}
+
+
+@needs_helm
+@pytest.mark.parametrize("values,extra,msg", [
+    (None, ["--set-string", "aws.accountId=12345"], "12 digits"),
+    ({"instances": [{"name": "x" * 43}]}, [], "longer than 64"),
+    ({"instances": [{"name": "Bad_Name"}]}, [], "lowercase"),
+    ({"instances": [{"name": "a", "clusters": {"names": ["bad\"name"]}}]}, [], "not a valid EKS cluster name"),
+    ({"instances": [{"name": "a", "events": {"lifecycle": False, "managedUpdates": False}}]}, [], "match nothing"),
+    ({"instances": [{"name": "a", "logs": {"retentionDays": 10}}]}, [], "retention"),
+    ({"instances": [{"name": "a", "cluster": {"names": ["x"]}}]}, [], "not a known setting"),
+    ({"instances": [{"name": "a", "logs": {"retention": 7}}]}, [], "not a known setting"),
+    ({"instances": [{"name": "a"}, {"name": "a"}]}, [], "used twice"),
+])
+def test_chart_refuses_bad_input(tmp_path, values, extra, msg):
+    r = helm(*extra, values=values, tmp_path=tmp_path)
+    assert r.returncode != 0 and msg in r.stderr, r.stderr
+
+
+# ── sweep ──────────────────────────────────────────────────────────────────────
+
+class _Pager:
+    def __init__(self, pages):
+        self._pages = pages
+
+    def paginate(self, **kw):
+        return iter(self._pages(kw))
+
+
+class FakeEvents:
+    def __init__(self, rules, tags, targets):
+        self.rules, self.tags, self.targets, self.calls = rules, tags, targets, []
+
+    def get_paginator(self, name):
+        if name == "list_rules":
+            return _Pager(lambda kw: [{"Rules": [r for r in self.rules if r["Name"].startswith(kw["NamePrefix"])]}])
+        return _Pager(lambda kw: [{"Targets": [{"Id": i} for i in self.targets.get(kw["Rule"], [])]}])
+
+    def list_tags_for_resource(self, ResourceARN):
+        t = self.tags[ResourceARN]
+        if isinstance(t, Exception):
+            raise t
+        return {"Tags": [{"Key": k, "Value": v} for k, v in t.items()]}
+
+    def remove_targets(self, **kw):
+        self.calls.append(("remove_targets", kw["Rule"], tuple(kw["Ids"])))
+
+    def delete_rule(self, **kw):
+        self.calls.append(("delete_rule", kw["Name"]))
+
+
+class FakeLogs:
+    def __init__(self, pages):
+        self.pages, self.deleted = pages, []
+
+    def describe_resource_policies(self, nextToken=None):
+        i = int(nextToken or 0)
+        out = {"resourcePolicies": self.pages[i]}
+        if i + 1 < len(self.pages):
+            out["nextToken"] = str(i + 1)
+        return out
+
+    def delete_resource_policy(self, policyName):
+        self.deleted.append(policyName)
+
+
+def _ctx(**kw):
+    ns = types.SimpleNamespace(prefix="peeks", OWNER_PREFIX_TAG="platform.gitops.io/prefix", **kw)
+    ns.lines = []
+    ns.log = ns.lines.append
+    return ns
+
+
+def _arn(n):
+    return f"arn:aws:events:{REGION}:{ACCOUNT}:rule/{n}"
+
+
+def test_reaper_removes_targets_then_deletes_only_owned_rules():
+    own = {"platform.gitops.io/prefix": "peeks", "platform.gitops.io/component": "eks-cluster-events"}
+    rules = [{"Name": n, "Arn": _arn(n)} for n in (
+        "peeks-eks-events", "peeks-other", "peeks-cfn", "peeks2-eks-events", "peeks-unreadable", "unrelated")]
+    tags = {_arn("peeks-eks-events"): own, _arn("peeks-other"): {"platform.gitops.io/prefix": "someone"},
+            _arn("peeks-cfn"): {**own, "aws:cloudformation:stack-name": "s"},
+            _arn("peeks2-eks-events"): {"platform.gitops.io/prefix": "peeks2"},
+            _arn("peeks-unreadable"): RuntimeError("denied"), _arn("unrelated"): own}
+    ids = [f"t{i}" for i in range(12)]
+    ev = FakeEvents(rules, tags, {"peeks-eks-events": ids})
+    ctx = _ctx(events=ev, logs=FakeLogs([[]]))
+    events_reaper.reap(ctx)
+    assert ev.calls == [("remove_targets", "peeks-eks-events", tuple(ids[:10])),
+                        ("remove_targets", "peeks-eks-events", tuple(ids[10:])),
+                        ("delete_rule", "peeks-eks-events")]
+    assert any("deleted 1/1 rule" in l for l in ctx.lines)
+    assert any("peeks-unreadable: tags unreadable" in l for l in ctx.lines)
+
+
+def test_reaper_deletes_only_our_events_log_policies():
+    doc = lambda lg: json.dumps({"Statement": [{"Resource": f"arn:aws:logs:r:a:log-group:{lg}:*"}]})  # noqa: E731
+    logs = FakeLogs([
+        [{"policyName": "peeks-eks-events", "policyDocument": doc("/aws/events/peeks-eks-events")},
+         {"policyName": "peeks-route53", "policyDocument": doc("/aws/route53/peeks")}],
+        [{"policyName": "peeks2-eks-events", "policyDocument": doc("/aws/events/peeks2-eks-events")},
+         {"policyName": "EventBridgeToCWLogsPolicy", "policyDocument": doc("/aws/events/*")}],
+    ])
+    ctx = _ctx(events=FakeEvents([], {}, {}), logs=logs)
+    events_reaper.reap(ctx)
+    assert logs.deleted == ["peeks-eks-events"]
+
+
+def test_finalnet_dispatches_rgd_leftovers():
+    h = finalnet._HANDLERS
+    for arn, handler in (
+        (f"arn:aws:events:{REGION}:{ACCOUNT}:rule/peeks-eks-events", events_reaper.del_rule_handler),
+        (f"arn:aws:sqs:{REGION}:{ACCOUNT}:peeks-eks-events-dlq", events_reaper.del_queue_handler),
+        (f"arn:aws:sns:{REGION}:{ACCOUNT}:peeks-eks-events-alerts", events_reaper.del_topic_handler),
+    ):
+        service, rtype, _ = finalnet._parse_arn(arn)
+        assert (h.get((service, rtype)) or h.get((service, "*"))) is handler, arn
+    service, rtype, _ = finalnet._parse_arn(f"arn:aws:sns:{REGION}:{ACCOUNT}:peeks-eks-events-alerts:1b2c")
+    assert (service, rtype) not in h and (service, "*") not in h  # subscriptions are left to the gate
+
+
+def test_queue_and_rule_handlers_call_the_right_api():
+    calls = []
+    sqs = types.SimpleNamespace(
+        get_queue_url=lambda **kw: calls.append(("url", kw)) or {"QueueUrl": "https://q"},
+        delete_queue=lambda **kw: calls.append(("delete_queue", kw)))
+    ev = FakeEvents([], {}, {"peeks-eks-events-alerts": ["sns"]})
+    ctx = _ctx(sqs=sqs, events=ev)
+    events_reaper.del_queue_handler(ctx, "peeks-eks-events", f"arn:aws:sqs:{REGION}:{ACCOUNT}:peeks-eks-events")
+    assert calls == [("url", {"QueueName": "peeks-eks-events", "QueueOwnerAWSAccountId": ACCOUNT}),
+                     ("delete_queue", {"QueueUrl": "https://q"})]
+    events_reaper.del_rule_handler(ctx, "peeks-eks-events-alerts", _arn("peeks-eks-events-alerts"))
+    assert ev.calls == [("remove_targets", "peeks-eks-events-alerts", ("sns",)), ("delete_rule", "peeks-eks-events-alerts")]
+
+
+def test_reaper_takes_only_component_tagged_queues_and_topics():
+    own = {"platform.gitops.io/prefix": "peeks", "platform.gitops.io/component": "eks-cluster-events"}
+    q = lambda n: f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/{n}"  # noqa: E731
+    qtags = {q("peeks-eks-events"): own, q("peeks-eks-events-dlq"): own,
+             q("peeks-amp-incidents"): {}, q("peeks-other"): {"platform.gitops.io/prefix": "peeks"},
+             q("peeks2-eks-events"): {**own, "platform.gitops.io/prefix": "peeks2"}}
+    deleted = []
+    sqs = types.SimpleNamespace(
+        list_queues=lambda **kw: {"QueueUrls": [u for u in qtags if u.rsplit("/", 1)[1].startswith(kw["QueueNamePrefix"])]},
+        list_queue_tags=lambda QueueUrl: {"Tags": qtags[QueueUrl]},
+        delete_queue=lambda QueueUrl: deleted.append(QueueUrl))
+    t = lambda n: f"arn:aws:sns:{REGION}:{ACCOUNT}:{n}"  # noqa: E731
+    ttags = {t("peeks-eks-events-alerts"): own, t("peeks-amp-incidents"): {}, t("other-alerts"): own}
+    sns = types.SimpleNamespace(
+        get_paginator=lambda name: _Pager(lambda kw: [{"Topics": [{"TopicArn": a} for a in ttags]}]),
+        list_tags_for_resource=lambda ResourceArn: {"Tags": [{"Key": k, "Value": v} for k, v in ttags[ResourceArn].items()]},
+        delete_topic=lambda TopicArn: deleted.append(TopicArn))
+    ctx = _ctx(events=FakeEvents([], {}, {}), logs=FakeLogs([[]]), sqs=sqs, sns=sns)
+    events_reaper.reap(ctx)
+    assert deleted == [q("peeks-eks-events"), q("peeks-eks-events-dlq"), t("peeks-eks-events-alerts")]

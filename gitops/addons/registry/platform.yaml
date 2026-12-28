@@ -223,7 +223,7 @@ kro-manifests:
   path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/kro/resource-groups/manifests'
   directory:
     recurse: true
-    exclude: '{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**}'
+    exclude: '{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,eks-cluster-events/**}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
@@ -252,7 +252,9 @@ kro-manifests-hub:
     # capability) + amp.aws.upbound.io (Crossplane) — if a referenced kind is absent the RGD stays
     # Ready=False and would stall this shared wave chain. It is shipped instead by
     # kro-amp-incident-rgd-hub, gated on enable_amp_incident (ray-service precedent).
-    exclude: '{eks/**,ray-service/**,amp-incident/**}'
+    # eks-cluster-events/** is excluded for the same reason (eventbridge/sqs/sns/cloudwatchlogs
+    # ACK kinds) and shipped by kro-eks-cluster-events-rgd-hub, gated on enable_eks_cluster_events.
+    exclude: '{eks/**,ray-service/**,amp-incident/**,eks-cluster-events/**}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
@@ -339,6 +341,62 @@ kro-amp-incident-rgd-hub:
       - key: enable_amp_incident
         operator: In
         values: ['true']
+
+# The eksclusterevents.kro.run RGD: EKS cluster events (EventBridge default bus) -> SQS + DLQ,
+# optional CloudWatch Logs journal and SNS alerts, all through the managed ACK capability.
+# DISABLED BY DEFAULT: shipped only when the hub's cluster secret carries
+# enable_eks_cluster_events (overlay key `eks_cluster_events: true`). Its graph references
+# eventbridge/sqs/sns/cloudwatchlogs ACK kinds, so like kro-amp-incident-rgd-hub it is kept
+# out of the always-applied kro-manifests-hub wave chain. Wave 8: after the ACK capability,
+# before the eks-cluster-events instance (wave 9).
+kro-eks-cluster-events-rgd-hub:
+  namespace: kro
+  type: manifest
+  path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/kro/resource-groups/manifests/eks-cluster-events'
+  directory:
+    recurse: true
+  annotationsAppSet:
+    argocd.argoproj.io/sync-wave: '8'
+  selector:
+    matchExpressions:
+      - key: enable_kro_manifests_hub
+        operator: In
+        values: ['true']
+      - key: enable_eks_cluster_events
+        operator: In
+        values: ['true']
+
+# eks-cluster-events: the EksClusterEvents INSTANCE for this hub (one EventBridge rule for the
+# clusters of the environment). Same gate as the RGD app above, plus provider kro-ack: the
+# provisioning role relies on the kro-ack <prefix>-cluster-mgmt-iam role and the capability's
+# AssumeWorkloadRoles grant. The rule lives on the default bus of the hub's account and region,
+# so it sees the hub and every spoke in that account and region; a spoke in another account or
+# region needs its own instance there (not covered). Per-environment or per-cluster settings go
+# in the fleet overlay: overlays/environments/<env>/eks-cluster-events/values.yaml.
+# Removing the flag does not delete the AWS resources (appset prune: false,
+# preserveResourcesOnDeletion): delete the EksClusterEvents CR, or let the teardown sweep reap
+# them (workshop/scripts/sweep/reapers/events.py).
+eks-cluster-events:
+  namespace: eks-cluster-events
+  path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/eks-cluster-events'
+  annotationsAppSet:
+    argocd.argoproj.io/sync-wave: '9'
+  selector:
+    matchExpressions:
+      - key: enable_kro_manifests_hub
+        operator: In
+        values: ['true']
+      - key: enable_eks_cluster_events
+        operator: In
+        values: ['true']
+      - key: provider
+        operator: In
+        values: ['kro-ack']
+  valuesObject:
+    aws:
+      accountId: '{{ index .metadata.annotations "aws_account_id" }}'
+      region: '{{default "us-west-2" (index .metadata.annotations "aws_region")}}'
+      resourcePrefix: '{{ default "peeks" (index .metadata.annotations "resource_prefix") }}'
 
 # aiops-agent — the reference platform-engineering agent (OAP Strands agent + skills-mcp +
 # eks-read-mcp + gitlab-mcp + chat-ui + AgentCore memory + incident bridge) as ONE KubeVela

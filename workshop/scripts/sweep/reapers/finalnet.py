@@ -22,6 +22,7 @@ tag enumeration is always active.
 """
 
 from ..resilience import classify, retry_aws
+from . import events as events_reaper
 from . import vpc as vpc_reaper
 
 
@@ -149,6 +150,11 @@ _HANDLERS = {
     ("logs", "*"): _del_logs_group,
     ("secretsmanager", "*"): _del_secret,
     ("elasticloadbalancing", "*"): _del_elb,
+    # eksclusterevents.kro.run leftovers. SQS and SNS topic ARNs have a bare resource
+    # (type ""); an SNS subscription ARN parses as type <topic> and stays unhandled.
+    ("events", "rule"): events_reaper.del_rule_handler,
+    ("sqs", ""): events_reaper.del_queue_handler,
+    ("sns", ""): events_reaper.del_topic_handler,
 }
 
 
