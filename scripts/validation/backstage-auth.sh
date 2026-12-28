@@ -182,10 +182,11 @@ backstage_scaffolder() (
 # gets 401 on the scaffolder and 302 (login redirect) on the catalog whether or not the
 # backend started.
 #   backstage_template_status [template-name]   -> e.g. 200, 404, 503, 000
+# A failed login still prints one HTTP code (401 from Backstage); its step is on stderr.
 backstage_template_status() (
   set -uo pipefail
   local NAME="${1:-cicd-pipeline-gitops}" TOKEN CODE
-  TOKEN=$(backstage_get_token 2>/dev/null || true)
+  TOKEN=$(backstage_get_token || true)
   CODE=$(curl -sLk -o /dev/null -w '%{http_code}' --max-time 20 \
     -H "Authorization: Bearer ${TOKEN}" \
     "${BACKSTAGE_URL}/api/catalog/entities/by-name/template/default/${NAME}" 2>/dev/null || true)
