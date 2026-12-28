@@ -22,7 +22,7 @@ Zero-Terraform bootstrap for the hub cluster. Spins up an ephemeral Kind cluster
 | `task destroy-kind` | Delete the Kind cluster only (hub persists in AWS) |
 | `task destroy` | Full teardown: delete Crossplane claims, wait for AWS resource cleanup, delete Kind |
 | `task hub:update` | Update hub infrastructure using an ephemeral Kind cluster (see below) |
-| `task credentials:refresh` | Force-refresh AWS credentials secret (use when tokens expire) |
+| `task credentials:refresh` | Force-refresh AWS credentials secret (use when tokens expire). Fails without writing it when the credentials are not on `aws.accountId` ([source order](../README.md#aws-credential-resolution-ec2-vs-local--kubectl-implications)) |
 
 ## Bootstrap Flow
 
