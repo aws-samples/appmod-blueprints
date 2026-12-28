@@ -3585,9 +3585,9 @@ tasks:
             [ -z "$PID" ] && continue
             if [ -n "$BOT_ID" ]; then
               # Developer (30) — idempotent: POST (create), else PUT (update existing membership).
-              curl -s -X POST "https://{{.GIT_DOMAIN}}/api/v4/projects/$PID/members" -H "PRIVATE-TOKEN: $ROOT_TOKEN" \
+              printf 'PRIVATE-TOKEN: %s\n' "$ROOT_TOKEN" | curl -s -X POST "https://{{.GIT_DOMAIN}}/api/v4/projects/$PID/members" -H @- \
                 -H 'Content-Type: application/json' -d "{\"user_id\": $BOT_ID, \"access_level\": 30}" >/dev/null 2>&1 \
-                || curl -s -X PUT "https://{{.GIT_DOMAIN}}/api/v4/projects/$PID/members/$BOT_ID" -H "PRIVATE-TOKEN: $ROOT_TOKEN" \
+                || printf 'PRIVATE-TOKEN: %s\n' "$ROOT_TOKEN" | curl -s -X PUT "https://{{.GIT_DOMAIN}}/api/v4/projects/$PID/members/$BOT_ID" -H @- \
                      -H 'Content-Type: application/json' -d '{"access_level": 30}' >/dev/null 2>&1 || true
             fi
             # Protect main on EVERY repo (fleet-config AND every app repo): push/merge require
