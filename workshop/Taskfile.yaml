@@ -2047,8 +2047,8 @@ tasks:
             PSTATE=$($KUBE get cicdpipeline "${APP}-cicd-pipeline" -n "$NS" -o jsonpath='{.status.state}' 2>/dev/null || echo "")
             PIPELINE_EXISTS=$($KUBE get cicdpipeline "${APP}-cicd-pipeline" -n "$NS" --ignore-not-found -o name 2>/dev/null)
             if [ -n "{{.GIT_DOMAIN}}" ] && [ -n "{{.GIT_TOKEN}}" ]; then
-              RC=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 \
-                -H "PRIVATE-TOKEN: {{.GIT_TOKEN}}" \
+              RC=$(printf 'PRIVATE-TOKEN: %s\n' "{{.GIT_TOKEN}}" | curl -sk -o /dev/null -w '%{http_code}' --max-time 15 \
+                -H @- \
                 "https://{{.GIT_DOMAIN}}/api/v4/projects/{{.GIT_USERNAME}}%2F${APP}-cicd" 2>/dev/null || echo "000")
               [ "$RC" = "200" ] && REPO_EXISTS=yes
             fi
