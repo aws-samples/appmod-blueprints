@@ -64,8 +64,14 @@ def mi(q):
     return int(q[:-2]) * (1024 if q.endswith("Gi") else 1)
 
 
-def registry_values(minimal=False):
-    """The registry's valuesObject; minimal=True is what a provider=kro-ack cluster gets."""
+# The spokeEnabled of amp, ec2 and grafana: the cluster's enable_observability_aws label.
+OBS_FLAG = '{{ eq (index .metadata.labels "enable_observability_aws" | default "") "true" }}'
+OBS_KEYS = {"amp", "ec2", "grafana"}
+
+
+def registry_values(minimal=False, observability=False):
+    """The registry's valuesObject; minimal=True is what a provider=kro-ack cluster gets,
+    observability=True what a cluster labelled enable_observability_aws=true gets."""
     v = copy.deepcopy(load(REGISTRY)["crossplane-base"]["valuesObject"])
     v["aws"] = {"region": "us-west-2", "clusterName": "c", "accountId": "111111111111"}
     # go templates of the cluster secret; the tests set the role and the footprint themselves
@@ -73,6 +79,12 @@ def registry_values(minimal=False):
     v.pop("minimalFootprint")
     if minimal:
         v["minimalFootprint"] = "true"  # a templated value arrives as a string
+    for sec in ("providers", "functions"):
+        for p in v[sec].values():
+            for flag in ("enabled", "spokeEnabled"):
+                if isinstance(p.get(flag), str):
+                    assert p[flag] == OBS_FLAG, f"unexpected templated flag {p[flag]}"
+                    p[flag] = "true" if observability else "false"  # what the template fills in
     return v
 
 
@@ -115,10 +127,22 @@ def test_registry_flags_are_the_measured_set():
     v = load(REGISTRY)["crossplane-base"]["valuesObject"]
     for sec, key in (("providers", "providers"), ("functions", "functions")):
         everywhere = {k for k, p in v[sec].items() if p.get("enabled") is False}
-        spokes = {k for k, p in v[sec].items() if p.get("spokeEnabled", p.get("enabled")) is False}
+        # OBS_FLAG is "false" on a spoke without observability-aws, the measured case
+        spokes = {k for k, p in v[sec].items() if p.get("spokeEnabled", p.get("enabled")) in (False, OBS_FLAG)}
         assert everywhere == HUB_OFF[key], f"{sec} off on the hub: {everywhere}"
         assert spokes == SPOKE_OFF[key], f"{sec} off on the spokes: {spokes}"
     assert "fleet_member" in v["clusterRole"] and "control-plane" in v["clusterRole"]
+    obs = {k for k, p in v["providers"].items() if p.get("spokeEnabled") == OBS_FLAG}
+    assert obs == OBS_KEYS, f"providers following enable_observability_aws on spokes: {obs}"
+
+
+@needs_helm
+@pytest.mark.parametrize("label,filled", [("true", "true"), ("false", "false"), (None, "false")])
+def test_observability_flag_fills_from_the_spoke_label(tmp_path, label, filled):
+    labels = {"fleet_member": "workload", "provider": "kro-ack"}
+    if label is not None:
+        labels["enable_observability_aws"] = label
+    assert fill_go_template(tmp_path, OBS_FLAG, labels) == filled
 
 
 @needs_helm
@@ -497,18 +521,32 @@ def fill_go_template(tmp_path, expr, labels, name="tpl"):
 # EksclusterWithVpc RGD; kind-crossplane spokes and older or bring-your-own ones carry no
 # provider label, or another value.
 SPOKE_LABELS = {"kro-ack": {"fleet_member": "workload", "provider": "kro-ack"},
+                "kro-ack-observability": {"fleet_member": "workload", "provider": "kro-ack",
+                                          "enable_observability_aws": "true"},
                 "crossplane": {"fleet_member": "workload", "provider": "crossplane"},
                 "unlabeled": {"fleet_member": "workload"}}
 GRAFANA_RGD = "grafana/amg-workspace-rgd.yaml"
+OBSERVABILITY_CHART = os.path.join(REPO, "gitops", "addons", "charts", "observability-aws")
 
 
-def spoke_rgds(tmp_path, labels):
+def spoke_values(spoke, footprint=None):
+    """crossplane-base values for a spoke with SPOKE_LABELS[spoke]: minimalFootprint follows the
+    provider=kro-ack label unless footprint overrides it (an overrides.yaml valuesObject)."""
+    labels = SPOKE_LABELS[spoke]
+    v = registry_values(minimal=labels.get("provider") == "kro-ack",
+                        observability=labels.get("enable_observability_aws") == "true")
+    if footprint is not None:
+        v["minimalFootprint"] = footprint
+    return v
+
+
+def spoke_rgds(tmp_path, labels, name="tpl"):
     """RGD file -> provider keys, for every RGD the kro-manifests app ships to a spoke with these
     labels (the resource-groups/manifests tree minus its `exclude` globs, the go template filled
     for that spoke; dev, prod and every spoke built by the EksclusterWithVpc RGD set
     enable_kro_manifests)."""
     entry = load(REGISTRY)["kro-manifests"]
-    excl = fill_go_template(tmp_path, entry["directory"]["exclude"], labels)
+    excl = fill_go_template(tmp_path, entry["directory"]["exclude"], labels, name=name)
     assert excl.startswith("{") and excl.endswith("}") and "{{" not in excl, excl
     excl = excl.strip("{}").split(",")
     out = {}
@@ -524,15 +562,16 @@ def spoke_rgds(tmp_path, labels):
 
 
 @needs_helm
-@pytest.mark.parametrize("spoke", ["kro-ack", "crossplane", "unlabeled"])
-def test_spoke_rgds_find_their_providers(tmp_path, spoke):
+@pytest.mark.parametrize("spoke,footprint", [(s, None) for s in SPOKE_LABELS]
+                         + [("kro-ack", "false"), ("kro-ack-observability", "false")])
+def test_spoke_rgds_find_their_providers(tmp_path, spoke, footprint):
     """An RGD whose graph references a kind that is not installed stays Ready=False and holds the
     app's sync waves (see the amp-incident exclusion in the registry): every Crossplane provider
     an RGD shipped to a spoke references must render on that spoke. minimalFootprint follows the
-    same provider=kro-ack label as the exclude."""
+    same provider=kro-ack label as the exclude, or an override sets it to "false"."""
     rgds = spoke_rgds(tmp_path, SPOKE_LABELS[spoke])
     assert "eks/rg-eks-vpc.yaml" in rgds, sorted(rgds)  # the scan is not empty
-    provs = names(render(tmp_path, registry_values(minimal=spoke == "kro-ack"), "spoke"), "Provider")
+    provs = names(render(tmp_path, spoke_values(spoke, footprint), "spoke"), "Provider")
     listed = set(load(REGISTRY)["crossplane-base"]["valuesObject"]["providers"])
     for rel, keys in rgds.items():
         for key in keys & listed:
@@ -542,19 +581,53 @@ def test_spoke_rgds_find_their_providers(tmp_path, spoke):
 @needs_helm
 def test_spoke_rgd_exclusion_follows_the_provider_label(tmp_path):
     """observability-aws can emit GrafanaWorkspaceWithVpc on any spoke: the grafana RGD leaves only
-    the kro-ack spokes, where its ec2 and grafana providers do not run. kind-crossplane and
-    unlabeled spokes keep it, and the three spokes get the same RGDs apart from it."""
-    shipped = {k: set(spoke_rgds(tmp_path, v)) for k, v in SPOKE_LABELS.items()}
+    the kro-ack spokes without observability-aws, where its ec2 and grafana providers do not run.
+    A kro-ack spoke with observability-aws, kind-crossplane and unlabeled spokes keep it, and
+    every spoke gets the same RGDs apart from it."""
+    shipped = {k: set(spoke_rgds(tmp_path, v, name=k)) for k, v in SPOKE_LABELS.items()}
     assert GRAFANA_RGD not in shipped["kro-ack"], sorted(shipped["kro-ack"])
-    assert GRAFANA_RGD in shipped["crossplane"], sorted(shipped["crossplane"])
-    assert GRAFANA_RGD in shipped["unlabeled"], sorted(shipped["unlabeled"])
-    assert shipped["crossplane"] == shipped["unlabeled"]
+    for keep in ("kro-ack-observability", "crossplane", "unlabeled"):
+        assert GRAFANA_RGD in shipped[keep], (keep, sorted(shipped[keep]))
+        assert shipped[keep] == shipped["unlabeled"], keep
     grafana = {r for r in shipped["unlabeled"] if r.startswith("grafana/")}
     assert shipped["kro-ack"] == shipped["unlabeled"] - grafana
-    # the same label test as minimalFootprint, which turns the ec2 and grafana providers off
+    # the same label tests as minimalFootprint and the observability flag, which turn the ec2 and
+    # grafana providers off
     v = load(REGISTRY)["crossplane-base"]["valuesObject"]
     cond = regex_template(v["minimalFootprint"])[0]
-    assert load(REGISTRY)["kro-manifests"]["directory"]["exclude"].startswith("{{ if " + cond + " }}")
+    obs = OBS_FLAG.strip("{} ").replace("eq ", "ne ", 1)
+    assert load(REGISTRY)["kro-manifests"]["directory"]["exclude"].startswith(
+        "{{ if and (" + cond + ") (" + obs + ") }}")
+
+
+def observability_groups():
+    """Provider keys of the *.aws.upbound.io groups the observability-aws chart emits, and whether
+    it emits the kro kind GrafanaWorkspaceWithVpc."""
+    text = "".join(open(f).read() for f in files_under(os.path.join(OBSERVABILITY_CHART, "templates")))
+    groups = set(UPBOUND_GROUP.findall(text))
+    return {GROUP_PROVIDER[g] for g in groups}, "kind: GrafanaWorkspaceWithVpc" in text
+
+
+@needs_helm
+@pytest.mark.parametrize("spoke,footprint", [("kro-ack-observability", None),
+                                             ("kro-ack-observability", "false"),
+                                             ("crossplane", None), ("unlabeled", None)])
+def test_observability_on_a_spoke_finds_its_providers_and_rgd(tmp_path, spoke, footprint):
+    """Where observability-aws runs on a spoke (enable_observability_aws=true), its managed
+    resources find their providers and its GrafanaWorkspaceWithVpc finds the grafana RGD, also on
+    a kro-ack spoke and with minimalFootprint overridden to "false" (nine providers)."""
+    keys, emits_grafana = observability_groups()
+    assert {"amp", "grafana", "iam"} <= keys and emits_grafana  # the scan found them
+    labels = dict(SPOKE_LABELS[spoke], enable_observability_aws="true")
+    provs = names(render(tmp_path, spoke_values(spoke, footprint), "spoke"), "Provider")
+    for key in keys:
+        assert PROVIDER_PKG[key] in provs, f"{spoke}: observability-aws needs {PROVIDER_PKG[key]}"
+    if footprint == "false":
+        assert provs == FULL_PROVIDERS, sorted(provs)
+    rgds = spoke_rgds(tmp_path, labels, name=spoke)
+    assert GRAFANA_RGD in rgds, sorted(rgds)
+    rgd = load(os.path.join(KRO_RGDS, GRAFANA_RGD))
+    assert rgd["spec"]["schema"]["kind"] == "GrafanaWorkspaceWithVpc"
 
 
 # ---- requests ------------------------------------------------------------------------------

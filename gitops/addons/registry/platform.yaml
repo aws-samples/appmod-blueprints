@@ -118,6 +118,12 @@ crossplane-base:
     #                    ProviderConfig and its RBAC
     #   celFilter        composition xplatformclusters (platform-cluster)
     #   spokes: amp, ec2, grafana (any managed resource of those groups on a spoke)
+    # amp, ec2 and grafana are off on a kro-ack spoke only while observability-aws is off there:
+    # their spokeEnabled is the spoke's enable_observability_aws label ("true" or "false"), because
+    # that addon emits amp Workspace, Scraper and RuleGroupNamespace and a GrafanaWorkspaceWithVpc,
+    # whose kro RGD (grafana/amg-workspace-rgd.yaml) references ec2 and grafana kinds. The
+    # kro-manifests exclude below reads the same label, so the RGD ships exactly where these
+    # providers run.
     functions:
       patchAndTransform:
         version: "v0.10.0"
@@ -135,7 +141,7 @@ crossplane-base:
       ec2:
         version: "v2.7.0"
         createIdentity: true
-        spokeEnabled: false
+        spokeEnabled: '{{ eq (index .metadata.labels "enable_observability_aws" | default "") "true" }}'
       eks:
         version: "v2.7.0"
         createIdentity: false
@@ -151,11 +157,11 @@ crossplane-base:
       amp:
         version: "v2.7.0"
         createIdentity: true
-        spokeEnabled: false
+        spokeEnabled: '{{ eq (index .metadata.labels "enable_observability_aws" | default "") "true" }}'
       grafana:
         version: "v2.7.0"
         createIdentity: true
-        spokeEnabled: false
+        spokeEnabled: '{{ eq (index .metadata.labels "enable_observability_aws" | default "") "true" }}'
       kubernetes:
         version: "v1.2.1"
         enabled: false
@@ -291,14 +297,17 @@ kro-manifests:
   path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/kro/resource-groups/manifests'
   directory:
     recurse: true
-    # On spokes labelled provider=kro-ack (same test as crossplane-base minimalFootprint) grafana/**
-    # is also excluded: its graph references ec2.aws.upbound.io and grafana.aws.upbound.io, whose
-    # providers do not run there (crossplane-base spokeEnabled: false). A missing kind keeps the
-    # RGD Ready=False and holds this app's later sync waves (eks/rg-eks-vpc.yaml is wave 1).
-    # kind-crossplane and unlabeled spokes run every provider and keep the RGD, as before.
+    # On spokes labelled provider=kro-ack (same test as crossplane-base minimalFootprint) without
+    # enable_observability_aws=true, grafana/** is also excluded: its graph references
+    # ec2.aws.upbound.io and grafana.aws.upbound.io, whose providers do not run there
+    # (crossplane-base spokeEnabled follows the same label). A missing kind keeps the RGD
+    # Ready=False and holds this app's later sync waves (eks/rg-eks-vpc.yaml is wave 1).
+    # observability-aws is what emits GrafanaWorkspaceWithVpc: where it runs, the RGD and its
+    # providers are both on. kind-crossplane and unlabeled spokes run every provider and keep
+    # the RGD, as before.
     # Keep the two lists identical apart from grafana/**. Guarded by
     # test_spoke_rgd_exclusion_follows_the_provider_label and test_spoke_rgds_find_their_providers.
-    exclude: '{{ if eq (index .metadata.labels "provider" | default "") "kro-ack" }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,grafana/**}{{ else }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**}{{ end }}'
+    exclude: '{{ if and (eq (index .metadata.labels "provider" | default "") "kro-ack") (ne (index .metadata.labels "enable_observability_aws" | default "") "true") }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,grafana/**}{{ else }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**}{{ end }}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
