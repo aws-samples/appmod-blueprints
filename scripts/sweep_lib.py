@@ -831,7 +831,7 @@ def select_shared_iam_crs(items_by_kind, prefix, protected, guard_ok=True):
     or the reference check failed (fail closed: keep every role CR; the
     prefix-scoped role sweep of steps 3/6b deletes this stack's own leftovers).
     Returns (retain, kept_for_delete): lists of
-    (resource, ns, name, aws, reason, already_retained)."""
+    (resource, ns, name, aws, reason, already_retained, item)."""
     retain, delete = [], []
     own = f'{prefix}-'
     for resource, items in items_by_kind.items():
@@ -844,13 +844,13 @@ def select_shared_iam_crs(items_by_kind, prefix, protected, guard_ok=True):
             done = already_retained(family, it)
             is_policy = resource.startswith('policies.')
             if not aws.startswith(own):
-                retain.append(row + (f'not owned by this stack (outside {own}*)', done))
+                retain.append(row + (f'not owned by this stack (outside {own}*)', done, it))
             elif not is_policy and not guard_ok:
-                retain.append(row + ('reference check unavailable (fail closed)', done))
+                retain.append(row + ('reference check unavailable (fail closed)', done, it))
             elif not is_policy and aws in protected:
-                retain.append(row + ('still used by a live cluster outside this stack', done))
+                retain.append(row + ('still used by a live cluster outside this stack', done, it))
             else:
-                delete.append(row + ('', done))
+                delete.append(row + ('', done, it))
     return retain, delete
 
 
