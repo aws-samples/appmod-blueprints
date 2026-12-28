@@ -80,12 +80,12 @@ def main(argv, eks=None, kubectl=None, out=sys.stdout, ec2=None, eks_for=None):
         print(f'  WARN reference check failed ({sl.err_code(e) or type(e).__name__}): '
               'retaining every role CR (fail closed)', file=out)
     retain, delete = sl.select_shared_iam_crs(items, prefix, protected, guard_ok)
-    shared = sorted({aws for resource, _, _, aws, why, _ in retain
+    shared = sorted({aws for resource, _, _, aws, why, _, _ in retain
                      if resource.startswith('roles.') and why.startswith('not owned') and aws})
     # Fixed-name customer policies too (e.g. the legacy <appName>-<component>-iam-policy
     # an OAP agent creates): retained here, so nothing deleted them once the hub was
     # gone. sweep-shared-iam.py deletes each one that is attached to nothing by then.
-    shared_pols = sorted({aws for resource, _, _, aws, why, _ in retain
+    shared_pols = sorted({aws for resource, _, _, aws, why, _, _ in retain
                           if resource.startswith('policies.') and why.startswith('not owned') and aws})
     if (shared or shared_pols) and o['inventory'] and not o['dry_run']:
         path = sl.shared_roles_record_path(o['inventory'])
@@ -98,7 +98,7 @@ def main(argv, eks=None, kubectl=None, out=sys.stdout, ec2=None, eks_for=None):
         except OSError as e:
             print(f'  WARN could not record shared roles in {path} ({e})', file=out)
     failed = 0
-    for resource, ns, name, aws, why, done in retain:
+    for resource, ns, name, aws, why, done, item in retain:
         where = f'{ns}/{name}' if ns else name
         if done:
             print(f'  keep {resource} {where} -> {aws}: already retained ({why})', file=out)
