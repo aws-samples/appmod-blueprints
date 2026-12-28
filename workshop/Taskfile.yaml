@@ -3579,9 +3579,9 @@ tasks:
         fi
         # Resolve the bot id, add it as Developer on every repo, and PROTECT fleet-config main.
         if [ -n "{{.GIT_DOMAIN}}" ] && [ -n "$ROOT_TOKEN" ]; then
-          BOT_ID=$(curl -s "https://{{.GIT_DOMAIN}}/api/v4/users?username=$BOT_USERNAME" -H "PRIVATE-TOKEN: $ROOT_TOKEN" | jq -r 'if type=="array" then (.[0].id // "") else "" end')
+          BOT_ID=$(printf 'PRIVATE-TOKEN: %s\n' "$ROOT_TOKEN" | curl -s "https://{{.GIT_DOMAIN}}/api/v4/users?username=$BOT_USERNAME" -H @- | jq -r 'if type=="array" then (.[0].id // "") else "" end')
           for REPO in {{.REPOS}}; do
-            PID=$(curl -s "https://{{.GIT_DOMAIN}}/api/v4/projects/{{.GIT_USERNAME}}%2F$REPO" -H "PRIVATE-TOKEN: $ROOT_TOKEN" | jq -r '.id // ""')
+            PID=$(printf 'PRIVATE-TOKEN: %s\n' "$ROOT_TOKEN" | curl -s "https://{{.GIT_DOMAIN}}/api/v4/projects/{{.GIT_USERNAME}}%2F$REPO" -H @- | jq -r '.id // ""')
             [ -z "$PID" ] && continue
             if [ -n "$BOT_ID" ]; then
               # Developer (30) — idempotent: POST (create), else PUT (update existing membership).
