@@ -39,7 +39,7 @@ identityCenter:
   instanceArn: arn:aws:sso:::instance/ssoins-XXXXXXXX  # Must exist
   region: us-east-1  # Region where IDC is deployed
   identityStoreId: d-XXXXXXXXXX  # Optional, auto-detected if omitted
-  adminGroupId: ""  # Optional, created by idc:setup if empty
+  adminGroupId: <group-id>  # Required: hub:claim stops if empty. Set it, or run idc:setup first to create and write it
 platformTags:  # Optional AWS tags on the hub and every spoke (EKS, VPC, NAT, EIP)
   auto-delete: "no"  # e.g. the retention tag of the account's cleanup sweeper, if any
   # Any other AWS tag works the same way (e.g. owner, cost-center): each key is
