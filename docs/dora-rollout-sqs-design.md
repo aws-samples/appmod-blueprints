@@ -1,6 +1,6 @@
 # Design: Record DORA deployments from Argo Rollouts via SQS
 
-Status: Implemented in #1338 (open), branch `feat/dora-rollout-sqs`. This doc matches that branch at `e9cffd3c`; where it differs from earlier review rounds, the change is noted.
+Status: Implemented in #1338 (open), branch `feat/dora-rollout-sqs`. This doc matches that branch at `31da2446`; where it differs from earlier review rounds, the change is noted.
 Scope: `argo-rollouts` addon, `ack-pod-identity` and `crossplane-pod-identity` (argo-rollouts identity), a new hub-side `devlake-spoke-queue` addon and `DevlakeSpokeQueue` RGD, `devlake` chart (shared consumer), `cicd-pipeline` RGD (one ConfigMap added, the push-based DORA path removed), both cluster providers, `kind-kro-ack` and `kind-crossplane` (a new `<prefix>-cluster-mgmt-sqs` role), `scripts/create-cross-account-roles.sh`, both teardown sweeps, and an AMP alert in `observability-aws`.
 
 ## Problem
@@ -227,7 +227,9 @@ IAM role names are `<prefix>-dora-<spoke>-consumer`. With a 34-character spoke n
 - `kro-devlake-spoke-queue-rgd-hub`: ships the RGD on its own (wave 7, gated on `enable_kro_manifests_hub` and `enable_devlake`). Excluded from `kro-manifests` and `kro-manifests-hub`: an RGD over a kind that isn't served stays Ready=False and would stall the shared wave chain (the `amp-incident` precedent).
 - **Gate:** the selector sees only the spoke's labels, so set `enable_devlake_spoke_queue` only on spokes whose hub runs DevLake.
 
-**Enablement:** `devlake_spoke_queue: true` in `overlays/environments/{dev,prod}/enabled-addons.yaml`, on by default because the push-based path is removed. `control-plane` lists it as `false` (spokes only).
+**Enablement:** **off** in the generic `gitops/overlays/environments/{dev,prod}/enabled-addons.yaml`, because of the gate above: a hub without DevLake would otherwise get degraded apps and spokes sending to queues that never exist. **On** in the workshop overlay (`workshop/overlay/overlays/environments/{dev,prod}/enabled-addons.yaml`), whose hub runs DevLake. `control-plane` lists it as `false` (spokes only). **Differs from an earlier revision,** which turned it on in the generic overlays.
+
+**Upgrading an existing install:** the push-based path is removed in the same change, so a GitOps-only bump stops recording deployments until the `cluster-mgmt-sqs` role exists and the addon is enabled. Before bumping the addons revision: re-run `hub:create-mgmt-roles` (or `create-cross-account-roles.sh --target-only` for cross-account spokes), check with `mgmt-roles-verify.sh`, and enable the addon. Steps in `gitops/addons/charts/devlake-spoke-queue/README.md` (#1338).
 
 **Teardown:** hub addon apps are deleted in descending wave order, so the wave-8 per-spoke apps go before `devlake` and well before kro and ACK. Removing a spoke from the fleet prunes its app and, through kro, its queue and identity.
 
