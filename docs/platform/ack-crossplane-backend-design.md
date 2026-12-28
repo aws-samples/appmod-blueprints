@@ -183,8 +183,20 @@ The `aws-service-identity` trait attaches, for each name in `accessFor`, the `Po
 object that a sibling component publishes, found by an object name that both sides build
 with the same rule (`gitops/addons/charts/kubevela/templates/traits/aws-service-identity.yaml:39`,
 `gitops/addons/charts/kubevela/templates/traits/component-policy.yaml:39`). The Policies
-come from appmod's `component-iam-policy` trait and from OAP components (the AgentCore
-components and `eks-read-access`). On ACK the role lists them in `policyRefs`; on Crossplane
+come from three producers (measured on `main`):
+
+- appmod's `component-iam-policy` trait;
+- OAP components: the AgentCore components and `eks-read-access`;
+- the workshop `aiops-agent` chart, which does not use the OAP `eks-read-access`
+  definition: its own `k8s-objects` component named `eks-read-access` emits an
+  `iam.aws.upbound.io/v1beta1` `Policy` inline
+  (`workshop/aiops-agent/chart/files/aiops-agent-app.yaml:253-268`, object and AWS name
+  computed in `workshop/aiops-agent/chart/templates/application.yaml:35`), and the
+  `eks-read-mcp` component attaches it with `accessFor: [eks-read-access]` (`:278-284`).
+  The same Application also attaches the OAP
+  `agentcore-memory` component `aiops-agent-memory` (`:60`, `:239`).
+
+On ACK the role lists them in `policyRefs`; on Crossplane
 one `RolePolicyAttachment` per Policy. A reference resolves only objects of its own
 engine. If the attachment side and the Policy side were on different backends, the
 reference would never resolve: nothing fails at deploy time and the workload gets
@@ -197,7 +209,23 @@ therefore:
 - **The OAM IAM contract** is: the role, attachments and Pod Identity association of the
   `aws-service-identity` trait and of the `service-account` component, the Policy of the
   `component-iam-policy` trait, and every Policy that an OAM component of either repo publishes
-  for `accessFor`.
+  for `accessFor`, including the inline Policy of the workshop `aiops-agent` chart.
+- **The workshop `aiops-agent` producer switches with L5, in appmod-1.** The `aiops-agent`
+  registry entry (`gitops/addons/registry/platform.yaml:354`) computes `oamIamBackend` with
+  the same expression and the same L5 label as the KubeVela entry and passes it to the
+  chart. On `crossplane` the chart renders the `eks-read-access` component as today, byte
+  for byte. On `ack` it renders an `iam.services.k8s.aws/v1alpha1` `Policy` with the same
+  object name, `spec.name` set to the same AWS name, `spec.policyDocument` set to the same
+  document and `spec.path` set to the reserved policy path of section 8.1, requirement 6,
+  plus a local `IAMRoleSelector` for the `iam` `Policy` kind with a `resourceLabelSelector`
+  that matches only that Policy and names the role that the `eks-read-mcp` trait's
+  selector names in that namespace (to verify, with section 8.1, requirement 4: the
+  `aiops-agent` namespace is a platform namespace). An unknown value fails the chart
+  render (section 4.2). The canonical-list test of section 4.3 covers this entry too.
+  The same Application reads the memory id with `valueFrom: output.status.atProvider.id`
+  (`:64`), the upbound field; the OAP-3 ACK branch of `agentcore-memory` exposes the same
+  path, so this Application stays unchanged on both backends (companion design, section
+  4.2).
 - Every object of the contract follows **one value**, `oamIamBackend`, computed with the
   section 4 expression from the **L5 flag** (`oam_ack`). appmod computes it in the
   KubeVela registry entry; OAP computes the same value from the same cluster-secret label
@@ -212,8 +240,8 @@ therefore:
 - The object name rule stays one rule for both engines, checked by OAP's
   `scripts/check-iam-names.sh` and by an appmod render test.
 
-Mixed-flag matrix (render test in appmod-1 against the OAP component definitions at a
-pinned OAP commit, mirrored in OAP; `provider=kro-ack`):
+Mixed-flag matrix (`provider=kro-ack`; the rows are the same in both repos, the producers
+tested in each PR are staged below):
 
 | L2 `oap_ack_identities` | L5 `oam_ack` | L7 `oap_ack_agentcore` | OAP chart identities | AgentCore resources | Policies of the contract | Attachment side |
 |---|---|---|---|---|---|---|
@@ -226,13 +254,35 @@ pinned OAP commit, mirrored in OAP; `provider=kro-ack`):
 | unset | true | true | crossplane | ack | ack | ack |
 | true | true | true | ack | ack | ack | ack |
 
-For every row and for an OAM Application that combines an appmod component, an OAP
-AgentCore component and `eks-read-access` under one `aws-service-identity` trait, the test
-asserts that each `accessFor` name resolves to a Policy object of the attachment side's
-engine with the same object name. Mutations: an OAP Policy that follows
-`agentcoreBackend` fails the rows where L5 and L7 differ; a `component-iam-policy` Policy that
-follows the component's own backend fails; an attachment that follows L2 fails. The live
-plan (section 11.3, step 2, mixed flags) runs the two mixed rows L5 set/L7 unset and L5 unset/L7 set.
+For every row, the test asserts that each `accessFor` name resolves to a Policy object of
+the attachment side's engine with the same object name. Mutations: an OAP Policy that
+follows `agentcoreBackend` fails the rows where L5 and L7 differ; a `component-iam-policy`
+Policy that follows the component's own backend fails; an attachment that follows L2 fails;
+the workshop `aiops-agent` Policy kept upbound on `ack` fails the rows with L5 set.
+
+**Staged by producer.** No single PR ships every producer: the attachment side and the
+`component-iam-policy` and workshop producers are in appmod-1, `eks-read-access` in OAP-2,
+the AgentCore Policies in OAP-3, and OAP-3 starts only after OAP-2 (companion design,
+section 11). A PR therefore asserts the eight rows only for the producers that exist at
+the commits it tests, and records the others as not yet covered instead of expecting them
+to pass:
+
+| Stage | Where | Commits tested | Producers asserted on the eight rows |
+|---|---|---|---|
+| 1 | appmod-1 | the PR head, OAP pinned at a commit before OAP-2 | `component-iam-policy` (the Rust KubeVela application), and the shipped workshop `aiops-agent` Application rendered from `workshop/aiops-agent/chart` for its `eks-read-access` producer; its `aiops-agent-memory` attachment is recorded as not covered |
+| 2 | OAP-2 | the PR head, appmod pinned at a commit with appmod-1 | stage 1, plus the OAP `eks-read-access` component |
+| 3 | OAP-3 | the PR head, appmod pinned as in stage 2 | stage 2, plus the three `agentcore-*` Policies |
+| 4 | gate, in both repos | a pinned pair: an appmod commit and an OAP commit that hold all of the above | every producer, on the shipped Applications: the workshop `aiops-agent` Application (both of its attachments) and the OAP examples, with an appmod component, an OAP AgentCore component and `eks-read-access` under one `aws-service-identity` trait |
+
+**L5 is not enabled before stage 4 passes.** Until a pinned pair passes all eight rows of
+stage 4, the L5 flag is set only on test installs: no overlay, seed or documentation
+shipped in either repo sets it, and the release notes of appmod-1 say so. A row that splits
+a Policy from its attachment then cannot reach a supported install. The pinned pair is
+recorded in both PR bodies (appmod and OAP commit) and in the stage 2 criteria of section
+4.4; a later change to any producer reruns stage 4 on the new pair.
+
+The live plan (section 11.3, step 2, mixed flags) runs the two mixed rows L5 set/L7 unset
+and L5 unset/L7 set on the stage 4 pair.
 
 In appmod, `awsBackend` and `oamIamBackend` of the KubeVela entry are the same expression
 on the same flag; they are named apart so that OAP can compute `oamIamBackend` without
@@ -354,13 +404,17 @@ the table below lists what each batch adds.
    - the release notes of the removal release say that a `kind-kro-ack` install still on
      Crossplane for the batch must be reinstalled before it upgrades to that release, and
      that the upgrade otherwise stops on the render error above;
-   - no open issue against the batch.
+   - no open issue against the batch;
+   - every registry selector term that reads the flag is removed in the same change, so
+     the entry that renders the ACK objects stays selected on a fresh install without
+     the label (the OAP `ack-agentcore` entry for L7, companion design, section 4.2); a
+     fresh-install render test without the label pins it.
 
 | Batch | Stage 2 adds | Flag removal adds |
 |---|---|---|
 | L3 `karpenter_ack` | Karpenter scales a node pool up and down on ACK identities | none |
 | L4 `observability_ack` | AMP rules evaluate and the AMG role works; the Crossplane-only parts (section 3) stay where enabled | none |
-| L5 `oam_ack` | the mixed-flag rows of section 4.1 pass live; the Rust KubeVela application works on ACK (step 6); stage 2 ships in the same release in appmod and OAP | stage 3 ships in the same release in appmod and OAP: if one repo drops the flag and the other still reads it, attachments and Policies split again (section 4.1); the cross-repo key test (section 11.2) fails when one repo reads the L5 flag and the other does not |
+| L5 `oam_ack` | stage 4 of the section 4.1 matrix passed on the pinned appmod/OAP pair of the release; the mixed-flag rows of section 4.1 pass live; the Rust KubeVela application works on ACK (step 6); stage 2 ships in the same release in appmod and OAP | stage 3 ships in the same release in appmod and OAP: if one repo drops the flag and the other still reads it, attachments and Policies split again (section 4.1); the cross-repo key test (section 11.2) fails when one repo reads the L5 flag and the other does not |
 | L9 (workshop overlay) | L2, L3, L5 and L6 at stage 2 (and L7 for OAP installs); `crossplane-system` empty on a kro-ack spoke (step 8) | the flags it needs are removed |
 | Keycloak `identityBackend` | already at stage 3 on `main` | none |
 
@@ -621,11 +675,12 @@ is a second layer.
        proposed). Admission accepts a selector naming it only when its
        `resourceTypeSelector` is exactly `iam` `Role`, and only in a pipeline namespace.
        Its policy allows role writes only under the pipeline prefix, only with the
-       platform permissions boundary, and attaching only policies under the prefix
-       reserved for application roles. The apps role's policy denies the pipeline
-       prefix. Whether the managed ACK capability resolves overlapping selectors of one
-       namespace per kind (these two and the `iam` or `eks` selectors naming the apps
-       role) is section 15, point 9;
+       platform permissions boundary (the role actions of requirement 6), and
+       `AttachRolePolicy` only for the reserved policy ARNs of requirement 6
+       (`iam:PolicyARN`). The apps role's policy denies the pipeline prefix. Whether
+       the managed ACK capability resolves overlapping selectors of one namespace per
+       kind (these two and the `iam` or `eks` selectors naming the apps role) is
+       section 15, point 9;
      - `bedrockagentcorecontrol`: the AgentCore management role of appmod-2 (#1348 L1b),
        as the OAP companion cites it, bounded;
      - `rds`, `ec2`, `s3` and `dynamodb`: a dedicated, bounded application role per
@@ -633,7 +688,10 @@ is a second layer.
        that ships the components that emit them;
    - an `iam.services.k8s.aws` `Role` only when `spec.permissionsBoundary` is the platform
      boundary and its name and path are under the prefix reserved for application roles,
-     or, in a pipeline namespace, under the pipeline prefix.
+     or, in a pipeline namespace, under the pipeline prefix;
+   - an `iam.services.k8s.aws` `Policy` only when `spec.path` is the reserved policy path
+     of requirement 6. IAM enforces the same scope on the policy writes (requirement 6);
+     the admission rule rejects a wrong path before ACK calls IAM.
 
    Selectors and roles for the `<cluster>` namespaces (`multi-acct`, `kro-clusters`) and
    for platform namespaces are unchanged (to verify: the namespace label that marks
@@ -648,27 +706,63 @@ is a second layer.
    pipeline prefix. The `cicd-pipeline` RGD splits its single `iam` selector (today
    `kind: ""`) by kind: an `iam` `Role` selector naming
    `<prefix>-cluster-mgmt-iam-pipeline` for its principal `Role`, and an `iam` `Policy`
-   selector naming the apps role for its `Policy`, which stays under the reserved
-   prefix. appmod-1 does not label the namespaces that hold those kro instances (such
-   as `team-java` and `team-nextjs`) as application namespaces; appmod-1b labels them,
+   selector naming the apps role for its `Policy`, which takes the reserved policy path
+   of requirement 6. appmod-1 does not label the namespaces that hold those kro
+   instances (such as `team-java` and `team-nextjs`) as application namespaces; appmod-1b
+   labels them,
    and labels the `cicd-pipeline` ones as pipeline namespaces.
 6. **Application roles are bounded.** Each local selector of the traits and components
    names the role of requirement 5 for the groups and kinds it lists, never
    `<prefix>-cluster-mgmt-iam`. For `iam` and the traits' `eks` kinds that is a
    dedicated apps role,
-   `<prefix>-cluster-mgmt-iam-apps` (name proposed). Its policy allows role and policy
-   writes only on a name or path prefix reserved for application roles, only when the
-   request sets the platform permissions boundary (`iam:PermissionsBoundary`
-   condition), and does not allow removing or changing that boundary. Every ACK `Role`
-   that a trait or component emits sets `spec.permissionsBoundary` to that boundary
-   (the field exists in the upstream `iam-controller` v1.9.0 `Role` spec; to verify on
-   the managed capability). The boundary policy and its content are the scope of #1330,
-   which also covers the roles created on the Crossplane path.
+   `<prefix>-cluster-mgmt-iam-apps` (name proposed). Its policy has two parts, because
+   the `iam:PermissionsBoundary` condition key exists only on role actions (measured in
+   the Service Authorization Reference, IAM actions table: `CreatePolicy` supports only
+   `aws:RequestTag/${TagKey}`, `aws:ResourceTag/${TagKey}` and `aws:TagKeys`, and
+   `CreatePolicyVersion`, `DeletePolicy`, `DeletePolicyVersion` and
+   `SetDefaultPolicyVersion` only `aws:ResourceTag/${TagKey}`; a statement that requires
+   `iam:PermissionsBoundary` on them never matches, so it denies every policy write):
+   - **Role writes** (`CreateRole`, `PutRolePermissionsBoundary`, `AttachRolePolicy`,
+     `DetachRolePolicy`, `PutRolePolicy`, `DeleteRolePolicy`, `UpdateAssumeRolePolicy`,
+     `UpdateRole`, `DeleteRole`, which all support `iam:PermissionsBoundary`), only on
+     roles under the name or path prefix reserved for application roles, and only when
+     `iam:PermissionsBoundary` is the platform boundary. `TagRole` and `UntagRole` do not
+     support the key; they are scoped by resource to the same role prefix only.
+     `DeleteRolePermissionsBoundary` is not allowed, so the boundary cannot be removed,
+     and `PutRolePermissionsBoundary` with another boundary
+     does not match. `AttachRolePolicy` is also limited by `iam:PolicyARN` to the
+     reserved policy ARNs below, so a bounded role cannot receive a policy from outside
+     them.
+   - **Policy writes** (`CreatePolicy`, `CreatePolicyVersion`, `DeletePolicy`,
+     `DeletePolicyVersion`, `SetDefaultPolicyVersion`, `TagPolicy`, `UntagPolicy`), with
+     no boundary condition, scoped by resource to the reserved policy ARNs:
+     `arn:aws:iam::<account>:policy/<reserved path>*`, where the reserved path is a
+     policy path kept for application policies (proposed `/<prefix>-oam-apps/`). Every
+     ACK `Policy` that a trait or component emits (`component-iam-policy`, the OAP
+     components, the workshop `aiops-agent` chart) sets `spec.path` to it; its name
+     stays the name of the shared rule (section 4.1). `spec.path` exists in the upstream
+     `iam-controller` v1.14.0 `Policy` spec (measured on the CRD; to verify on the
+     managed capability). The Crossplane path keeps its names and paths.
+   A policy under the reserved path can hold any statement, but it can only be attached
+   to a role that carries the platform boundary, so its effective permissions are
+   bounded by the boundary. Every ACK `Role` that a trait or component emits sets
+   `spec.permissionsBoundary` to that boundary (the field exists in the upstream
+   `iam-controller` v1.9.0 and v1.14.0 `Role` specs; to verify on the managed
+   capability). The boundary policy and its content are the scope of #1330, which also
+   covers the roles created on the Crossplane path.
 7. **Checks**, added to the least-privilege criterion besides "no AccessDenied":
    - render test: every ACK `Role` rendered by an OAM definition carries
-     `permissionsBoundary`, and every selector rendered for an application namespace
-     names the role of requirement 5 for the groups and kinds it lists; mutations
-     removing either fail;
+     `permissionsBoundary`, every ACK `Policy` rendered by an OAM definition or by the
+     workshop `aiops-agent` chart carries the reserved `spec.path`, and every selector
+     rendered for an application namespace names the role of requirement 5 for the
+     groups and kinds it lists; mutations removing any of the three fail;
+   - policy-document test of the apps role and of `<prefix>-cluster-mgmt-iam-pipeline`:
+     no statement on a policy action (`CreatePolicy`, `CreatePolicyVersion`,
+     `DeletePolicy`, `DeletePolicyVersion`, `SetDefaultPolicyVersion`, `TagPolicy`,
+     `UntagPolicy`) carries an `iam:PermissionsBoundary` condition, every statement on
+     them has the reserved policy ARNs as its only resource, and every allow on a role
+     action that supports the key carries it; mutation: adding the boundary condition to
+     `CreatePolicy` fails, and so does widening its resource to `policy/*`;
    - RBAC render test: the subjects with write verbs on `iamroleselectors`, on ACK `iam`
      kinds and on `eks.services.k8s.aws` `AccessEntry` in application namespaces
      (including those that hold a `cicd-pipeline` instance), and on the labels of
@@ -705,8 +799,13 @@ is a second layer.
        pipeline namespace.
    - live check (section 11.3, step 2): IAM policy simulations show that the apps role
      is denied role creation without the boundary, outside the prefix and under the
-     pipeline prefix, and boundary removal; that `<prefix>-cluster-mgmt-iam-pipeline` is
-     denied role creation without the boundary or outside the pipeline prefix; and that
+     pipeline prefix, and boundary removal; that it is allowed `CreatePolicy` and
+     `CreatePolicyVersion` on a reserved policy ARN and denied them outside it, and
+     denied `AttachRolePolicy` of a policy outside the reserved ARNs (for example an AWS
+     managed policy); and, live, that an ACK `Policy` of a trait reaches
+     `ACK.ResourceSynced` and that changing its document creates a new policy version;
+     that `<prefix>-cluster-mgmt-iam-pipeline` is denied role creation without the
+     boundary or outside the pipeline prefix; and that
      `<prefix>-cluster-mgmt-eks-pipeline` is denied an access entry for a principal
      outside the pipeline prefix; the workshop workloads still run with no AccessDenied.
 
@@ -841,7 +940,7 @@ provider is installed (#1348 inventory), until the hub carries the L5 flag.
 | PR | Tests |
 |---|---|
 | appmod-0 | each of the six consumers of section 5.2 gives the same result for the six values; the `kro-clusters` render of a spoke without `provider` carries the hub value; mutations: writing `kro-ack` on `kind-crossplane` fails, dropping the relay at `gitops/bootstrap/clusters-kro.yaml:106` fails |
-| appmod-1 (traits, `service-account`) | CUE render of both backends; `crossplane` render identical to `main` (claim + `RolePolicyAttachment`), including `kro-ack` with the L5 flag unset; the ACK render emits a local `IAMRoleSelector` with a `resourceLabelSelector` that matches only the trait's resources; mutation: computing the value from `identityBackend` (no flag) fails; mutation: dropping `policyRefs` fails the test that compares with `accessFor`; dropping the claim on `crossplane` fails; a selector without `resourceLabelSelector` fails; the mixed-flag matrix of section 4.1 (eight L2/L5/L7 rows, Policy and attachment on one engine) with its three mutations; cross-repo key test: the `oamIamBackend` expression of the appmod KubeVela entry and `global.oamIamBackend` of the OAP registry, at a pinned OAP commit, read the same label (`enable_oam_ack`) with the same lists; mutations: a different L5 key in one repo fails, and one repo reading the flag while the other is allowlist only fails; the section 8.1 checks |
+| appmod-1 (traits, `service-account`) | CUE render of both backends; `crossplane` render identical to `main` (claim + `RolePolicyAttachment`), including `kro-ack` with the L5 flag unset; the ACK render emits a local `IAMRoleSelector` with a `resourceLabelSelector` that matches only the trait's resources; mutation: computing the value from `identityBackend` (no flag) fails; mutation: dropping `policyRefs` fails the test that compares with `accessFor`; dropping the claim on `crossplane` fails; a selector without `resourceLabelSelector` fails; the mixed-flag matrix of section 4.1 at its stage 1 (eight L2/L5/L7 rows, Policy and attachment on one engine, for the `component-iam-policy` producer and the shipped workshop `aiops-agent` Application; OAP producers recorded as not covered) with its four mutations; the workshop `aiops-agent` chart rendered with `oamIamBackend` `crossplane` (identical to `main`) and `ack` (an ACK `Policy` with the same object name, AWS name and document, its local selector, and no `iam.aws.upbound.io` object), and its unknown-provider failure; cross-repo key test: the `oamIamBackend` expression of the appmod KubeVela entry and `global.oamIamBackend` of the OAP registry, at a pinned OAP commit, read the same label (`enable_oam_ack`) with the same lists; mutations: a different L5 key in one repo fails, and one repo reading the flag while the other is allowlist only fails; the section 8.1 checks |
 | appmod-1b (components, templates, RDS) | definitions rendered with the six values; `kind-crossplane` identical to `main`; the `crossplane` render of the `rds-cluster` component with its new parameters unset is identical to `main`; the `crossplane` render of the new Backstage `rds-cluster` skeleton through the component gives the same `rds.aws.upbound.io` objects (names, `forProvider`, secret names and namespaces) as today's `rds-crossplane.yaml`, and a mutation that drops the parameters fails it; the Backstage `rds-cluster` skeleton renders only an OAM Application of type `rds-cluster` (no `apiVersion` outside `core.oam.dev`); ACK branch of `s3-bucket`, `dynamodb-table` and `rds-cluster` (#1348 L5) renders no `*.upbound.io` object; the Rust KubeVela application (`applications/rust/deployment/templates/kubevela/application.yaml`) renders no `*.upbound.io` object on ACK; mutation: RDS ACK output without its local selector fails; a Backstage skeleton that emits a `*.upbound.io` object itself fails; the `AppmodService` and `cicd-pipeline` RGD instances render selectors that name the roles of section 8.1 requirement 5 and ACK `Role` objects with the platform boundary and the reserved prefix (the pipeline prefix for the `cicd-pipeline` principal `Role`, through `<prefix>-cluster-mgmt-iam-pipeline`; the `cicd-pipeline` `iam` selector split by kind, `Role` to that role and `Policy` to the apps role), and both pass the requirement 5 admission rule in an application namespace (server-side dry run); mutation: an RGD `Role` without the boundary fails |
 | appmod-2 (AgentCore management role, the AgentCore part of #1348 L1b) | role and its selectors in the hub namespace (and spoke namespace if needed), no (namespace, API group) pair covered twice (#813); no new selector rendered on `kind-crossplane`; no namespace-label selector for application namespaces |
 | appmod-2b (Grafana RGD exclusion) | kro-ack spoke without `grafana/**`, hub and `kind-crossplane` unchanged; mutation: exclusion applied to the hub fails |
@@ -867,7 +966,10 @@ their prerequisites exist, then one install of each.
    - Mixed flags (section 4.1), on two more fresh installs: L5 set with L7 unset, and
      L5 unset with L7 set. An OAM Application with `agentcore-memory`, `eks-read-access`
      and an `aws-service-identity` trait whose `accessFor` names both starts, and its pod
-     calls both services with no AccessDenied.
+     calls both services with no AccessDenied. With `aiops_agent` enabled, the shipped
+     workshop `aiops-agent` Application, unchanged, becomes Healthy on both rows:
+     `eks-read-mcp` lists the fleet clusters and the agent reads and writes its memory,
+     with no AccessDenied. Both run on the stage 4 pair of section 4.1.
 3. Same build with the flag unset: render and objects as on `main`.
 4. Guardrails on: the guardrail exists, agent-gateway reads its version, a blocked prompt
    returns the blocked message.
@@ -914,7 +1016,7 @@ Order:
 |---|---|---|---|---|
 | appmod-0 | appmod | none (outside #1348; extends the L1 matrix to the six label values) | every provider writes `provider: <name>` | none |
 | OAP-1..3 | OAP | L2 `oap_ack_identities`, L7 `oap_ack_agentcore` | identities, OAM CUE and AgentCore on ACK; `global.awsBackend` (L2) and `global.agentcoreBackend` (L7) = allowlist **and** the batch flag; fresh-install switching only (companion design) | appmod-0 for the six-value tests |
-| appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK branch of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5), on `oamIamBackend` (allowlist and L5 flag, section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the role of requirement 5 for their API groups, roles with `permissionsBoundary`, tenant RBAC, Backstage project kinds and the Application and IAM admission rules (section 8.1); unknown-provider guard in the charts (section 4.2); `identityBackend` rewritten in the shared form (section 4.3) | appmod-0, #1348 L1, #1330 (boundary policy) |
+| appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK branch of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5), on `oamIamBackend` (allowlist and L5 flag, section 4.1); the workshop `aiops-agent` chart's `eks-read-access` producer on the same value, computed in its registry entry (section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the role of requirement 5 for their API groups, roles with `permissionsBoundary`, tenant RBAC, Backstage project kinds and the Application and IAM admission rules (section 8.1); unknown-provider guard in the charts (section 4.2); `identityBackend` rewritten in the shared form (section 4.3) | appmod-0, #1348 L1, #1330 (boundary policy) |
 | appmod-1b | appmod | L5 `oam_ack` | ACK branch of `s3-bucket`, `dynamodb-table` (`ddbtable-component`), `rds-cluster` (#1348 L5) and `rds-cluster-mysql`, each with its local selector; the `rds`, `ec2`, `s3` and `dynamodb` roles and their requirement 5 mapping, and the move of the `AppmodService` and `cicd-pipeline` selectors to those roles (with the `<prefix>-cluster-mgmt-eks-pipeline` role for the pipeline access entries and the `<prefix>-cluster-mgmt-iam-pipeline` role for the pipeline principal `Role` under the pipeline prefix) and of their ACK `Role` objects to the platform boundary and reserved prefix, and the application-namespace label on their instance namespaces (section 8.1); RDS wiring (section 7); Backstage `rds-cluster` skeleton through the OAM `rds-cluster` component; `s3-bucket` template renamed `s3-bucket-oam-template`, with a backend-neutral title and description (section 9); the Argo CD projects of the `s3-bucket` and `rds-cluster` templates list only the kinds they render (section 8.1, requirement 3) | appmod-1 |
 | appmod-2 | appmod | the AgentCore part of #1348 L1b; the rest of L1b (the conditional `prometheusservice` role, `mgmt-roles-verify.sh`, the multi-account trust) stays in #1348 | `<prefix>-cluster-mgmt-bedrockagentcore` role (name proposed in #1348 L1b; Taskfile path proposed there, choice in review) and its selectors in the hub namespace (`multi-acct`) and, if needed, the spoke namespace (`kro-clusters`). No namespace-label selectors for application namespaces: traits and components emit local selectors (appmod-1, appmod-1b) | #1348 L0 (D5 go) |
 | appmod-2b | appmod | L4 `observability_ack` (no #1348 batch names this exclusion; proposed under L4) | `grafana/**` excluded from `kro-manifests` on kro-ack spokes with the flag | live check |
