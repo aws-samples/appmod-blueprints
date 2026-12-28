@@ -75,7 +75,8 @@ backstage_get_token() (
   # Step 3: Get Keycloak login form
   curl -sLk "${KC_URL}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_s3.txt" ||
     _bs_fail "login step 3 (get the Keycloak login page)" "no answer from Keycloak (curl exit $?)"
-  FORM_ACTION=$(grep -o 'action="[^"]*"' "${BS_TMP}/_bs_s3.txt" | head -1 | sed 's/action="//;s/"//' | sed 's/&amp;/\&/g')
+  FORM_ACTION=$(grep -o 'action="[^"]*"' "${BS_TMP}/_bs_s3.txt" | head -1 | sed 's/action="//;s/"//' | sed 's/&amp;/\&/g') || true
+  [ -n "${FORM_ACTION}" ] || _bs_fail "login step 3 (get the Keycloak login page)" "the page has no login form"
 
   # Step 4: Submit credentials -> Keycloak issues a 302 back to the Backstage callback
   curl -sLk -X POST "${FORM_ACTION}" \
