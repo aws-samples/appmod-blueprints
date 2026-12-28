@@ -1103,6 +1103,15 @@ tasks:
           printf '{{.C_INFO}}  Ensure AWS credentials are configured (IMDS, WS_PARTICIPANT_ROLE_ARN, or aws.profile in config).{{.C_RESET}}\n'
           exit 1
         fi
+        # Guard: the capability below is always enabled and always maps adminGroupId to ADMIN.
+        # Direct kind-kro-ack:* runs skip config:validate, and its schema accepts a blank string.
+        ADMIN_GROUP_ID="{{.IDC_ADMIN_GROUP_ID}}"
+        if [ -z "${ADMIN_GROUP_ID//[[:space:]]/}" ]; then
+          printf '{{.C_ERR}}✗ identityCenter.adminGroupId is empty in %s — cannot create hub:claim (the Argo CD capability needs an ADMIN group).{{.C_RESET}}\n' "{{.CONFIG_FILE}}"
+          printf '{{.C_INFO}}  Set it to an existing Identity Center group ID, or run: task kind-kro-ack:idc:setup{{.C_RESET}}\n'
+          printf '{{.C_INFO}}  (idc:setup creates the group and writes its ID; it does nothing with IDC_CONFIGURE_SKIP=true).{{.C_RESET}}\n'
+          exit 1
+        fi
         printf '{{.C_INFO}}  argoCdHubRoleArn = {{.CALLER_ROLE_ARN}}{{.C_RESET}}\n'
       - kubectl create namespace {{.HUB_CLUSTER_NAME}} --dry-run=client -o yaml | kubectl apply -f -
       - |
