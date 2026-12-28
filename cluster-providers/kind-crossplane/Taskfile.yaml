@@ -444,9 +444,8 @@ tasks:
       - task: hub:restart-identity-pods
 
   credentials:setup:
-    desc: Create AWS credentials secret (auto-detects EC2 vs local, skips if exists)
-    status:
-      - kubectl -n crossplane-system get secret aws-credentials 2>/dev/null
+    # No `status:` skip: an existing secret can hold expired keys or another account's (#1397).
+    desc: Create or replace the AWS credentials secret (see credentials:refresh)
     cmds:
       - task: credentials:refresh
 
