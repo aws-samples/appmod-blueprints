@@ -107,7 +107,7 @@ def main(argv, eks=None, kubectl=None, out=sys.stdout, ec2=None, eks_for=None):
         print(f'  {verb} {resource} {where} -> {aws}: {why}', file=out)
         if o['dry_run']:
             continue
-        args = sl.retain_patch(sl.IAM_CR_KINDS[resource][1])
+        args = sl.retain_patch(sl.IAM_CR_KINDS[resource][1], item)
         cmd = [args[0], resource, name] + (['-n', ns] if ns else []) + args[1:]
         rc, _ = kubectl(cmd)
         if rc != 0:
