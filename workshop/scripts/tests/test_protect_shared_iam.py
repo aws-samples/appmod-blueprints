@@ -180,6 +180,19 @@ def test_retain_patches_per_family():
     assert "Delete" not in xp2 and "Observe" in xp2
 
 
+@pytest.mark.parametrize("deletion", ["Orphan", "Delete"])
+@pytest.mark.parametrize("mp", [None, ["*"], ["Observe", "Delete"], ["*", "Delete"], ["Observe"]])
+@pytest.mark.parametrize("family", ["xp1", "xp2"])
+def test_retain_patch_really_retains_the_item(family, mp, deletion):
+    spec = {} if mp is None else {"managementPolicies": mp}
+    if family == "xp1":
+        spec["deletionPolicy"] = deletion
+    patch = json.loads(sl.retain_patch(family, xp_role(SHARED, **spec))[-1])["spec"]
+    assert sl.already_retained(family, xp_role(SHARED, **dict(spec, **patch)))
+    if family == "xp1":
+        assert ("managementPolicies" in patch) is ("Delete" in (mp or [])), "other v1 items get Orphan only"
+
+
 def test_already_retained_is_detected():
     assert sl.already_retained("xp1", xp_role(SHARED, deletionPolicy="Orphan"))
     assert not sl.already_retained("xp1", xp_role(SHARED, deletionPolicy="Delete"))
