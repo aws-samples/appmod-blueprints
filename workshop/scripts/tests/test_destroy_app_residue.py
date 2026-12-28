@@ -972,6 +972,33 @@ def test_already_retained_v1_matches_v2_for_management_policies():
     assert sl.already_retained("xp1", {"spec": {"deletionPolicy": "Orphan"}}) is True
 
 
+@pytest.mark.parametrize("mp, deletion, kept", [
+    (["Observe", "Delete"], "Orphan", False),  # naming Delete makes Crossplane ignore Orphan
+    (["Observe", "Delete"], "Delete", False),
+    (["*", "Delete"], "Orphan", False),
+    (None, "Orphan", True),
+    ([], "Orphan", True),
+    (["*"], "Orphan", True),  # the CRD default: Orphan still wins
+    (None, "Delete", False),
+    (["*"], "Delete", False),
+    (["*"], None, False),
+    (["Observe"], "Orphan", True),
+    (["Observe"], "Delete", True),
+])
+def test_already_retained_v1_combines_both_policies_as_crossplane_does(mp, deletion, kept):
+    spec = {k: v for k, v in (("managementPolicies", mp), ("deletionPolicy", deletion)) if v is not None}
+    assert sl.already_retained("xp1", {"spec": spec}) is kept
+
+
+def test_orphaned_v1_memory_with_default_management_policies_is_not_recorded_for_deletion():
+    v1 = "memories.bedrockagentcore.aws.upbound.io"
+    kept = memory("kept.memory", MID, deletionPolicy="Orphan", managementPolicies=["*"])
+    assert sl.app_resource_ids(v1, kept, REGION) is None
+    deleted = memory("deleted.memory", MID, deletionPolicy="Orphan", managementPolicies=["Observe", "Delete"])
+    key, rec = sl.app_resource_ids(v1, deleted, REGION)
+    assert (key, rec["id"]) == ("agentcore_memories", MID)
+
+
 # 2. Read errors are per resource, recorded for the final check, and never stop the sweep.
 
 class DeniedAws(FakeAws):

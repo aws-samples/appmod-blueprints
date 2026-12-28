@@ -180,6 +180,23 @@ def test_retain_patches_per_family():
     assert "Delete" not in xp2 and "Observe" in xp2
 
 
+@pytest.mark.parametrize("deletion", ["Orphan", "Delete"])
+@pytest.mark.parametrize("mp", [None, ["*"], ["Observe", "Delete"], ["*", "Delete"], ["Observe"]])
+@pytest.mark.parametrize("family", ["xp1", "xp2"])
+def test_retain_patch_really_retains_the_item(family, mp, deletion):
+    spec = {} if mp is None else {"managementPolicies": mp}
+    if family == "xp1":
+        spec["deletionPolicy"] = deletion
+    patch = json.loads(sl.retain_patch(family, xp_role(SHARED, **spec))[-1])["spec"]
+    assert sl.already_retained(family, xp_role(SHARED, **dict(spec, **patch)))
+    if family == "xp1":
+        assert ("managementPolicies" in patch) is ("Delete" in (mp or [])), "other v1 items get Orphan only"
+
+
+def test_retain_patch_for_ack_ignores_the_item():
+    assert sl.retain_patch("ack", ack_role("n", "r", SHARED)) == sl.retain_patch("ack")
+
+
 def test_already_retained_is_detected():
     assert sl.already_retained("xp1", xp_role(SHARED, deletionPolicy="Orphan"))
     assert not sl.already_retained("xp1", xp_role(SHARED, deletionPolicy="Delete"))
@@ -234,6 +251,19 @@ def test_protect_cli_skips_already_retained_and_hub_unreachable(tmp_path, capsys
     assert kc.calls == []
     assert "already retained" in capsys.readouterr().out
     assert mod.main(["hb", "us-west-2", "hb-hub"], eks=FakeEks({}), kubectl=FakeKubectl({})) == 0
+
+
+def test_protect_cli_patches_both_fields_when_orphan_is_overridden_by_delete(capsys):
+    mod = load("protect-shared-iam.py")
+    v1 = "roles.iam.aws.upbound.io"
+    kc = FakeKubectl({v1: [
+        xp_role(SHARED, deletionPolicy="Orphan", managementPolicies=["Observe", "Delete"]),
+        xp_role("shared-default", deletionPolicy="Orphan", managementPolicies=["*"]),
+    ]})
+    assert mod.main(["hb", "us-west-2", "hb-hub"], eks=FakeEks(two_hubs()), kubectl=kc) == 0
+    assert kc.calls == [["patch", v1, SHARED, "--type", "merge", "-p",
+                         json.dumps({"spec": {"deletionPolicy": "Orphan", "managementPolicies": sl.XP_NO_DELETE}})]]
+    assert f"keep {v1} shared-default -> shared-default: already retained" in capsys.readouterr().out
 
 
 def test_protect_cli_fails_closed_when_eks_is_unreadable(tmp_path, capsys):

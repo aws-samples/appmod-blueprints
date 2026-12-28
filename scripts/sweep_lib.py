@@ -810,16 +810,18 @@ def iam_cr_aws_role(resource, item):
 
 def already_retained(family, item):
     """True when deleting the CR leaves its AWS object in place: ACK
-    deletion-policy=retain; Crossplane v1 deletionPolicy=Orphan; any Crossplane
-    (v1 or v2) whose managementPolicies has neither Delete nor '*' (e.g. [Observe],
-    an object this hub only reads: Crossplane itself never deletes it)."""
+    deletion-policy=retain; Crossplane v1 deletionPolicy=Orphan, unless
+    managementPolicies names Delete (Crossplane then ignores Orphan; the CRD default
+    ['*'] does not override it); any Crossplane (v1 or v2) whose managementPolicies
+    has neither Delete nor '*' (e.g. [Observe], an object this hub only reads:
+    Crossplane itself never deletes it)."""
     meta = item.get('metadata') or {}
     spec = item.get('spec') or {}
     if family == 'ack':
         return (meta.get('annotations') or {}).get('services.k8s.aws/deletion-policy') == 'retain'
+    mp = spec.get('managementPolicies') or []
     if family == 'xp1' and spec.get('deletionPolicy') == 'Orphan':
-        return True
-    mp = spec.get('managementPolicies')
+        return 'Delete' not in mp
     return bool(mp) and 'Delete' not in mp and '*' not in mp
 
 
@@ -829,7 +831,7 @@ def select_shared_iam_crs(items_by_kind, prefix, protected, guard_ok=True):
     or the reference check failed (fail closed: keep every role CR; the
     prefix-scoped role sweep of steps 3/6b deletes this stack's own leftovers).
     Returns (retain, kept_for_delete): lists of
-    (resource, ns, name, aws, reason, already_retained)."""
+    (resource, ns, name, aws, reason, already_retained, item)."""
     retain, delete = [], []
     own = f'{prefix}-'
     for resource, items in items_by_kind.items():
@@ -842,22 +844,27 @@ def select_shared_iam_crs(items_by_kind, prefix, protected, guard_ok=True):
             done = already_retained(family, it)
             is_policy = resource.startswith('policies.')
             if not aws.startswith(own):
-                retain.append(row + (f'not owned by this stack (outside {own}*)', done))
+                retain.append(row + (f'not owned by this stack (outside {own}*)', done, it))
             elif not is_policy and not guard_ok:
-                retain.append(row + ('reference check unavailable (fail closed)', done))
+                retain.append(row + ('reference check unavailable (fail closed)', done, it))
             elif not is_policy and aws in protected:
-                retain.append(row + ('still used by a live cluster outside this stack', done))
+                retain.append(row + ('still used by a live cluster outside this stack', done, it))
             else:
-                delete.append(row + ('', done))
+                delete.append(row + ('', done, it))
     return retain, delete
 
 
-def retain_patch(family):
-    """kubectl arguments (after the resource/name) that retain the AWS object."""
+def retain_patch(family, item=None):
+    """kubectl arguments (after the resource/name) that retain the AWS object. A
+    Crossplane v1 item whose managementPolicies names Delete ignores Orphan, so
+    both fields are patched for it."""
     if family == 'ack':
         return ['annotate', '--overwrite', 'services.k8s.aws/deletion-policy=retain']
     if family == 'xp1':
-        return ['patch', '--type', 'merge', '-p', json.dumps({'spec': {'deletionPolicy': 'Orphan'}})]
+        spec = {'deletionPolicy': 'Orphan'}
+        if 'Delete' in (((item or {}).get('spec') or {}).get('managementPolicies') or []):
+            spec['managementPolicies'] = XP_NO_DELETE
+        return ['patch', '--type', 'merge', '-p', json.dumps({'spec': spec})]
     return ['patch', '--type', 'merge', '-p', json.dumps({'spec': {'managementPolicies': XP_NO_DELETE}})]
 
 
