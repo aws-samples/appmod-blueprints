@@ -274,8 +274,10 @@ The `kind-crossplane`, `kind-kro-ack` and `terraform` provider Taskfiles export
 `aws`/`kubectl`/`helm` call so local multi-account users get consistent credential
 targeting.
 
-**ACK credentials in `kind-kro-ack`.** `credentials:refresh` writes the identity the
-bootstrap ACK controllers run with into `ack-system/aws-credentials`:
+**Controller credentials in `kind-kro-ack` and `kind-crossplane`.** `credentials:refresh`
+writes the identity the bootstrap controllers run with into a secret:
+`ack-system/aws-credentials` for ACK, `crossplane-system/aws-credentials` for Crossplane.
+Both providers pick the source in the same order:
 
 | `aws.profile` | Source |
 |---------------|--------|
