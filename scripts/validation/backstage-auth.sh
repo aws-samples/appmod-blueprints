@@ -131,8 +131,9 @@ backstage_scaffolder() (
   # start of the error body are printed on stderr as
   # "backstage_scaffolder: POST ... returned HTTP <code>: <body>".
   local RESP CODE BODY TASK_ID
-  RESP=$(curl -sLk --max-time 60 -w '\n%{http_code}' -X POST "${BACKSTAGE_URL}/api/scaffolder/v2/tasks" \
-    -H "Authorization: Bearer ${TOKEN}" \
+  RESP=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
+    curl -sLk --max-time 60 -w '\n%{http_code}' -X POST "${BACKSTAGE_URL}/api/scaffolder/v2/tasks" \
+    -H @- \
     -H "Content-Type: application/json" \
     -d "{\"templateRef\": \"${TEMPLATE_REF}\", \"values\": ${VALUES}}" 2>/dev/null || true)
   CODE=$(printf '%s\n' "$RESP" | tail -n 1)
