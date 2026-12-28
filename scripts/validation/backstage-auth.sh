@@ -61,13 +61,16 @@ backstage_get_token() (
   # -c the rotated connect.sid is dropped, so the callback below runs against a session
   # that has no OAuth state and Backstage fails with "did not find expected authorization
   # request details in session" -> "Missing session cookie".
+  # Steps 2 and 4 read a redirect without following it. curl then exits non-zero on
+  # success (-L with --max-redirs 0), so check the Location value, not curl's exit code.
   curl -sLk -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     "${BACKSTAGE_URL}/api/auth/keycloak-oidc/start?scope=openid%20profile%20email&env=production" \
     -H "X-Requested-With: XMLHttpRequest" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s2.txt" -o /dev/null 2>/dev/null || true
 
   local KC_URL FORM_ACTION CALLBACK
-  KC_URL=$(grep -i "^location:" "${BS_TMP}/_bs_s2.txt" | sed 's/^[Ll]ocation: //' | tr -d '\r\n')
+  KC_URL=$(grep -i "^location:" "${BS_TMP}/_bs_s2.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
+  [ -n "${KC_URL}" ] || _bs_fail "login step 2 (start OIDC)" "Backstage returned no redirect to Keycloak"
 
   # Step 3: Get Keycloak login form
   curl -sLk "${KC_URL}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_s3.txt"
