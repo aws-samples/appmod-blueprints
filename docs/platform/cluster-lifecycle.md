@@ -61,9 +61,13 @@ task kind-crossplane:spokes:disable-crossplane -- <cluster-name>
 
 What they do:
 1. Remove the cluster entry from the `fleet-config` overlay (Git).
-2. `argocd app get <app> --refresh` then print `argocd app diff` so you see
-   exactly what will be deleted.
-3. `argocd app sync <app> --prune` — the explicit destructive step.
+2. Prune the app — the explicit destructive step. With a live Argo CD session this is
+   `argocd app sync <app> --prune` (the Crossplane task prints `argocd app diff`
+   first). Without one, or if that fails, the task patches the same sync into the
+   Application with `kubectl`.
+3. Confirm that the spoke's `EksclusterWithVpc` (KRO) or `PlatformCluster`
+   (Crossplane) is gone or being deleted. If it is still live, delete it directly;
+   if it stays live, exit non-zero.
 4. (KRO only) After a successful prune, remove the `clusters/<name>.json`
    marker, the fleet member file and the per-cluster overlay (plus any legacy
    `configs/multi-acct` entry). Then delete the `clusters-kro-<name>` and
