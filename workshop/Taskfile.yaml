@@ -4601,16 +4601,40 @@ tasks:
         #    the explicit destructive step. Refresh + show the diff first so the
         #    operator sees exactly what will be deleted.
         printf '{{.C_ERR}}▸ Pruning app %s — this DELETES the live cluster {{.CLUSTER}} + its VPC.{{.C_RESET}}\n' "$APP"
+        printf '{{.C_ERR}}  All Crossplane spokes share this app: any other spoke already removed from Git is deleted too.{{.C_RESET}}\n'
+        TRIGGERED=false
+        # Only with a live Argo CD session. No SSO sign-in here: the Identity Center identity
+        # source is account-wide and may be another stack's Keycloak.
+        LOGGED_IN=""
         if command -v argocd >/dev/null 2>&1; then
+          LOGGED_IN=$(argocd account get-user-info -o json 2>/dev/null | jq -r '.loggedIn' 2>/dev/null) || LOGGED_IN=""
+        fi
+        if [ "$LOGGED_IN" = true ]; then
           argocd app get "$APP" --refresh >/dev/null 2>&1 || true
           argocd app diff "$APP" || true
-          if ! argocd app sync "$APP" --prune --timeout 600; then
-            printf '{{.C_ERR}}⚠ argocd prune failed (auth?). Run: argocd-refresh-token && source ~/.bashrc.d/platform.sh, then:{{.C_RESET}}\n'
-            printf '    argocd app sync %s --prune\n' "$APP"
+          if argocd app sync "$APP" --prune --timeout 600; then
+            TRIGGERED=true
+          else
+            printf '{{.C_ERR}}⚠ argocd prune failed. Falling back to kubectl patch...{{.C_RESET}}\n'
           fi
         else
-          printf '{{.C_INFO}}  argocd CLI not found. Finish the deletion manually:{{.C_RESET}}\n'
-          printf '    argocd app sync %s --prune\n' "$APP"
+          printf '{{.C_INFO}}  No Argo CD CLI session: pruning through the Application resource (kubectl).{{.C_RESET}}\n'
+        fi
+        # Same fallback as spokes:disable-kro: patch a sync operation with prune=true into the
+        # Application. It needs only the IDE's cluster-admin access to the hub.
+        if [ "$TRIGGERED" = false ]; then
+          # Make the controller re-read Git first, so the operation's HEAD is the commit
+          # pushed above (the one without this cluster), not a cached older revision.
+          $KC_HUB annotate application "$APP" -n argocd argocd.argoproj.io/refresh=hard --overwrite >/dev/null 2>&1 || true
+          sleep 5
+          # Argo CD reads sync options from the operation, not from app.spec: carry the app's
+          # own (CreateNamespace, ServerSideApply). On a read error the body is unchanged.
+          OP_BASE='{"operation":{"initiatedBy":{"username":"admin"},"sync":{"revision":"HEAD","prune":true}}}'
+          OP_BODY=$($KC_HUB get application "$APP" -n argocd -o json 2>/dev/null \
+            | jq -c --argjson b "$OP_BASE" '(.spec.syncPolicy.syncOptions // []) as $o | if ($o | length) > 0 then $b | .operation.sync.syncOptions = $o else $b end' 2>/dev/null) || OP_BODY=""
+          if ! $KC_HUB patch application "$APP" -n argocd --type merge -p "${OP_BODY:-$OP_BASE}" 2>/dev/null; then
+            printf '{{.C_ERR}}⚠ kubectl patch of %s failed.{{.C_RESET}}\n' "$APP"
+          fi
         fi
 
   spokes:disable-kro:
