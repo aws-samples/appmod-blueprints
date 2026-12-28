@@ -854,12 +854,17 @@ def select_shared_iam_crs(items_by_kind, prefix, protected, guard_ok=True):
     return retain, delete
 
 
-def retain_patch(family):
-    """kubectl arguments (after the resource/name) that retain the AWS object."""
+def retain_patch(family, item=None):
+    """kubectl arguments (after the resource/name) that retain the AWS object. A
+    Crossplane v1 item whose managementPolicies names Delete ignores Orphan, so
+    both fields are patched for it."""
     if family == 'ack':
         return ['annotate', '--overwrite', 'services.k8s.aws/deletion-policy=retain']
     if family == 'xp1':
-        return ['patch', '--type', 'merge', '-p', json.dumps({'spec': {'deletionPolicy': 'Orphan'}})]
+        spec = {'deletionPolicy': 'Orphan'}
+        if 'Delete' in (((item or {}).get('spec') or {}).get('managementPolicies') or []):
+            spec['managementPolicies'] = XP_NO_DELETE
+        return ['patch', '--type', 'merge', '-p', json.dumps({'spec': spec})]
     return ['patch', '--type', 'merge', '-p', json.dumps({'spec': {'managementPolicies': XP_NO_DELETE}})]
 
 
