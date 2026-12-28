@@ -146,8 +146,8 @@ def helper_env(tmp_path, post_code, post_body, task_status="completed", processi
     (tmp_path / "clock").write_text("0")
     (b / "curl").write_text(
         '#!/usr/bin/env bash\n'
-        'hdr=""; case "$*" in *"-H @-"*) hdr=" $(cat)";; esac\n'
-        'printf "%s\\n" "$*$hdr" >> "$FAKE_T/curl.calls"\n'
+        'hdr=""; case "$*" in *"-H @-"*) hdr="$(cat) ";; esac\n'
+        'printf "%s\\n" "$hdr$*" >> "$FAKE_T/curl.calls"\n'
         'case "$*" in\n'
         f'  *"-X POST"*"/api/scaffolder/v2/tasks"*) cat "$FAKE_T/post_body"; printf "\\n{post_code}";;\n'
         '  *"/events"*) test -f "$FAKE_T/task_events" || exit 22; cat "$FAKE_T/task_events";;\n'
