@@ -80,6 +80,11 @@ What they do:
 > would *orphan* the `EksclusterWithVpc` instead of deleting it. The task removes
 > the spec first, prunes through the still-existing app, then removes the marker.
 
+> Crossplane spokes share one app, `clusters-workshop`, so a prune deletes every
+> Crossplane spoke already removed from Git, not only the one you name. The task
+> skips the prune when the named spoke is already gone, and refuses the hub and
+> clusters that belong to another app.
+
 Once a KRO spoke is gone, `task spokes:sweep-kro -- <cluster-name>` removes what
 outlives it: the IAM roles and policies kept by `deletion-policy: retain` or
 created by the spoke's own Crossplane, its `IAMRoleSelector`s and hub namespace,
