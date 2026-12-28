@@ -98,11 +98,17 @@ argocd app sync clusters-workshop --prune
 change the Application's `prune: false` policy. Scope further with
 `--resource <group>:<kind>:<name>` if needed.
 
-If the ArgoCD CLI returns an auth error:
+If the ArgoCD CLI returns an auth error, use the disable tasks above: they need no
+Argo CD session. For other CLI work, get a new token:
 
 ```bash
 argocd-refresh-token && source ~/.bashrc.d/platform.sh
 ```
+
+> **Two workshop stacks in one account:** do not run `argocd-refresh-token`. It signs
+> in through IAM Identity Center, which is account-wide and may use the other stack's
+> Keycloak. Unless `IDC_CONFIGURE_SKIP=true` is set, a failed sign-in can also point
+> Identity Center at this stack's Keycloak and break the other stack's sign-in.
 
 ## What NOT to do
 
