@@ -405,6 +405,9 @@ spec:
                 - name: ${schema.spec.image_name}
                   image: ${schema.spec.image}
                   imagePullPolicy: Always
+                  resources:
+                    requests: ${schema.spec.?resources.?requests.orValue({})}
+                    limits: ${schema.spec.?resources.?limits.orValue({})}
                   ports:
                     - containerPort: ${schema.spec.targetPort}
                   env: "${(size(schema.spec.env) > 0 ? schema.spec.env : [{\"name\": \"ENVIRONMENT\", \"value\": \"production\"}]).filter(e, e.name != \"APP_BASE_PATH\") + [{\"name\": \"APP_BASE_PATH\", \"value\": schema.spec.ingress.path}]}"
