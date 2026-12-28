@@ -116,7 +116,9 @@ backstage_scaffolder() (
   local TEMPLATE_REF="$1"
   local VALUES="$2"
   local TOKEN
-  TOKEN=$(backstage_get_token)
+  # Explicit, because set -e is ignored when a caller uses this function in a condition.
+  # Exit code 1, not 2: 2 means the POST was refused.
+  TOKEN=$(backstage_get_token) || exit 1
 
   # Fail at once when the POST is refused. A 503 (catalog not started, e.g. the backend
   # failed with MigrationLocked) or a 404 (template not in the catalog) used to yield
