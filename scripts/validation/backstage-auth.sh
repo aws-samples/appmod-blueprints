@@ -84,7 +84,8 @@ backstage_get_token() (
     --data-urlencode "username=user1" \
     --data-urlencode "password=${USER1_PASSWORD}" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s4.txt" -o /dev/null 2>/dev/null || true
-  CALLBACK=$(grep -i "^location:" "${BS_TMP}/_bs_s4.txt" | sed 's/^[Ll]ocation: //' | tr -d '\r\n')
+  CALLBACK=$(grep -i "^location:" "${BS_TMP}/_bs_s4.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
+  [ -n "${CALLBACK}" ] || _bs_fail "login step 4 (submit credentials)" "Keycloak returned no redirect to Backstage (check USER1_PASSWORD)"
 
   # Step 5: Hit the callback (handler/frame) with the preserved session cookie. Backstage
   # exchanges the code and embeds the identity token in the returned HTML frame, which the
