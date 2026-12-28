@@ -7,8 +7,10 @@ echo "============================================"
 echo ""
 
 # --- GitLab token ---
-GL_TOKEN=$(curl -sLk "${GITLAB_URL}/oauth/token" \
-  -d "grant_type=password&username=user1&password=${USER1_PASSWORD}" | jq -r '.access_token')
+# Secrets reach curl on stdin, never as an argument: other users can read arguments in ps.
+# The password is URL-encoded, so one with & + or % arrives intact.
+GL_TOKEN=$(printf '%s' "${USER1_PASSWORD}" | curl -sLk "${GITLAB_URL}/oauth/token" \
+  -d "grant_type=password" --data-urlencode "username=user1" --data-urlencode "password@-" | jq -r '.access_token')
 echo "GitLab token obtained"
 
 # --- Backstage token ---
