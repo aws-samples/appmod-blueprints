@@ -81,6 +81,14 @@ def test_sqs_role_may_manage_this_accounts_dora_queues_only(run):
     assert not [c for c in calls if c.startswith("iam attach-role-policy") and "cluster-mgmt-sqs" in c]
 
 
+def test_rds_role_gets_no_policy_here(run):
+    # Only the sqs role is added for DORA; granting rds more in cross-account spokes is
+    # out of scope (review).
+    _, calls = run
+    rds = [c for c in calls if "cluster-mgmt-rds" in c and c.split()[:2] in (["iam", "attach-role-policy"], ["iam", "put-role-policy"])]
+    assert rds == []
+
+
 def test_roles_trust_only_the_hubs_ack_roles(run):
     _, calls = run
     trust = json.loads(next(c for c in calls if c.startswith("iam create-role") and "cluster-mgmt-sqs" in c)

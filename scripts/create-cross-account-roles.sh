@@ -63,7 +63,6 @@ EOF
   MANAGED_POLICIES[s3]="arn:aws:iam::aws:policy/AmazonS3FullAccess"
   MANAGED_POLICIES[dynamodb]="arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess"
   MANAGED_POLICIES[secretsmanager]="arn:aws:iam::aws:policy/SecretsManagerReadWrite"
-  MANAGED_POLICIES[rds]="arn:aws:iam::aws:policy/AmazonRDSFullAccess arn:aws:iam::aws:policy/SecretsManagerReadWrite"
   # sqs: no AWS managed policy (AmazonSQSFullAccess is account-wide); the inline policy below
   # allows only the <prefix>-dora-* queues of the devlake-spoke-queue addon.
   MANAGED_POLICIES[sqs]=""
@@ -76,13 +75,12 @@ EOF
   INLINE_POLICIES[s3]='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":"*"}]}'
   INLINE_POLICIES[dynamodb]='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:*"],"Resource":"*"}]}'
   INLINE_POLICIES[secretsmanager]='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["secretsmanager:*"],"Resource":"*"}]}'
-  # Same documents as the same-account roles (cluster-providers/kind-kro-ack/Taskfile.yaml):
-  # rds-kms for RDS, and sqs-dora-queues scoped to this account's <prefix>-dora-* queues (each
-  # spoke's DORA rollout-event queue lives in the spoke's account). This function runs with
-  # the target account's credentials in both modes, so the caller identity is that account.
+  # sqs-dora-queues, as for the same-account role (cluster-providers/kind-kro-ack/Taskfile.yaml):
+  # scoped to this account's <prefix>-dora-* queues (each spoke's DORA rollout-event queue
+  # lives in the spoke's account). This function runs with the target account's credentials
+  # in both modes, so the caller identity is that account.
   local TARGET_ACCOUNT
   TARGET_ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
-  INLINE_POLICIES[rds]='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["kms:CreateGrant","kms:DescribeKey","kms:GenerateDataKey","kms:GenerateDataKeyWithoutPlaintext","kms:Decrypt","kms:Encrypt","kms:ReEncryptFrom","kms:ReEncryptTo","kms:RetireGrant","kms:ListGrants","kms:ListAliases"],"Resource":"*"}]}'
   INLINE_POLICIES[sqs]='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sqs:CreateQueue","sqs:DeleteQueue","sqs:GetQueueAttributes","sqs:SetQueueAttributes","sqs:GetQueueUrl","sqs:TagQueue","sqs:UntagQueue","sqs:ListQueueTags"],"Resource":"arn:aws:sqs:*:'"${TARGET_ACCOUNT}"':'"${RESOURCE_PREFIX}"'-dora-*"}]}'
 
   # The iam role is the identity ACK uses for iam.services.k8s.aws CRs in a cross-account spoke.
@@ -106,8 +104,7 @@ EOF
     for policy_arn in ${MANAGED_POLICIES[$service]:-}; do
       aws iam attach-role-policy --role-name "$ROLE_NAME" --policy-arn "$policy_arn"
     done
-    # Every service above has an inline policy; the guard keeps a new service without one
-    # from aborting under `set -u`.
+    # rds has no managed/inline policy defined here; do not abort under `set -u` (pre-existing).
     if [ -n "${INLINE_POLICIES[$service]:-}" ]; then
       aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name "${service}-permissions" --policy-document "${INLINE_POLICIES[$service]}"
     fi
