@@ -4577,13 +4577,16 @@ tasks:
           rm -rf "$REPO_DIR"
           exit 1
         fi
+        CR_NAME="{{.CLUSTER}}"
         XP_VALUES="$REPO_DIR/gitops/fleet/spoke-values/tenants/workshop/crossplane-clusters/values.yaml"
         if [ -f "$XP_VALUES" ] && yq -e '.clusters."{{.CLUSTER}}"' "$XP_VALUES" >/dev/null 2>&1; then
+          # The chart names the PlatformCluster after clusterName, not after the map key.
+          CR_NAME=$(yq '.clusters."{{.CLUSTER}}".clusterName // "{{.CLUSTER}}"' "$XP_VALUES")
           yq -i 'del(.clusters."{{.CLUSTER}}")' "$XP_VALUES"
           ( cd "$REPO_DIR" && git add -A && git commit -m "feat: disable spoke {{.CLUSTER}} (remove from Crossplane overlay)" && git push 2>/dev/null )
           printf '{{.C_OK}}✓ Removed {{.CLUSTER}} from the Crossplane overlay (Git).{{.C_RESET}}\n'
         else
-          printf '{{.C_INFO}}  {{.CLUSTER}} not present in Crossplane overlay — proceeding to prune any leftover resources.{{.C_RESET}}\n'
+          printf '{{.C_INFO}}  {{.CLUSTER}} not present in Crossplane overlay — checking the hub for a leftover PlatformCluster.{{.C_RESET}}\n'
         fi
         rm -rf "$REPO_DIR"
 
@@ -4596,6 +4599,23 @@ tasks:
           mv -f "$KCT" {{.REPO}}/private/hub-kubeconfig || true
         else rm -f "$KCT"; fi
         KC_HUB="kubectl --kubeconfig {{.REPO}}/private/hub-kubeconfig"
+        # The spoke is the PlatformCluster claim the app renders, always in crossplane-system.
+        # Prints gone | deleting | live | unknown.
+        CR_KIND=platformclusters.platform.gitops.io; CR_NS=crossplane-system
+        cr_state() {
+          if ! $KC_HUB get crd "$CR_KIND" >/dev/null 2>&1; then echo unknown; return 0; fi
+          J=$($KC_HUB get "$CR_KIND" "$CR_NAME" -n "$CR_NS" -o json 2>&1) || {
+            case "$J" in *NotFound*|*"not found"*) echo gone ;; *) echo unknown ;; esac; return 0; }
+          R=$(printf '%s' "$J" | jq -r 'if .metadata.deletionTimestamp then "deleting" else "live" end' 2>/dev/null || true)
+          echo "${R:-unknown}"
+        }
+        CR_BEFORE=$(cr_state)
+        # Nothing to prune for this spoke, and the app is shared: a prune now could only
+        # delete other spokes.
+        if [ "$CR_BEFORE" = gone ] || [ "$CR_BEFORE" = deleting ]; then
+          printf '{{.C_OK}}✓ PlatformCluster %s/%s is already %s: nothing to prune. If you expected a live spoke, check the name.{{.C_RESET}}\n' "$CR_NS" "$CR_NAME" "$CR_BEFORE"
+          exit 0
+        fi
 
         # 2. Deliberate prune. With prune:false on the appset this manual --prune is
         #    the explicit destructive step. Refresh + show the diff first so the
