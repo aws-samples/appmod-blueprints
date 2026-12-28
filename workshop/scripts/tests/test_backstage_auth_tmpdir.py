@@ -58,14 +58,26 @@ for p in "$hdr" "$out"; do
     printf '%s\t%s\n' "$p" "$(ls -ld "$(dirname "$p")" 2>/dev/null | cut -c1-10)" >> "$FAKE_T/paths.log"
   fi
 done
-case "$hdr" in
-  *_bs_s2.txt) printf 'location: https://kc.example/auth\r\n' > "$hdr" 2>/dev/null || true ;;
-  *_bs_s4.txt) printf 'location: https://bs.example/api/auth/keycloak-oidc/handler/frame\r\n' > "$hdr" 2>/dev/null || true ;;
+# Which step this is, by the file it writes, and the one URL that step must request. Each
+# URL comes from the answer of the step before, so reading the wrong step file shows up.
+case "$hdr$out" in
+  *_bs_s2.txt*) step=2; want='https://bs.example/api/auth/keycloak-oidc/start?scope=openid%20profile%20email&env=production' ;;
+  *_bs_s3.txt) step=3; want='https://kc.example/auth?state=SECRET-STATE' ;;
+  *_bs_s4.txt*) step=4; want='https://kc.example/login?session_code=SECRET-SESSION&execution=E1' ;;
+  *_bs_frame.txt) step=5; want='https://bs.example/api/auth/keycloak-oidc/handler/frame?code=SECRET-CODE' ;;
+  *) step=1; want='https://bs.example' ;;
 esac
-case "$out" in
-  *_bs_s3.txt) echo '<form action="https://kc.example/login">' > "$out" 2>/dev/null || true ;;
-  *_bs_frame.txt)
-    echo "decodeURIComponent('%7B%22response%22%3A%7B%22backstageIdentity%22%3A%7B%22token%22%3A%22${tok}%22%7D%7D%7D')" > "$out" 2>/dev/null || true
+echo "$step" >> "$FAKE_T/steps.log"
+if [ "$url" != "$want" ]; then
+  echo "step $step: got '$url', want '$want'" >> "$FAKE_T/bad-urls.log"; exit 3
+fi
+case "$step" in
+  # curl exits 47 for a redirect it was told not to follow (-L --max-redirs 0).
+  2) printf 'HTTP/2 302\r\nlocation: https://kc.example/auth?state=SECRET-STATE\r\n' > "$hdr"; exit 47 ;;
+  3) echo '<form action="https://kc.example/login?session_code=SECRET-SESSION&amp;execution=E1">' > "$out" ;;
+  4) printf 'HTTP/2 302\r\nlocation: https://bs.example/api/auth/keycloak-oidc/handler/frame?code=SECRET-CODE\r\n' > "$hdr"; exit 47 ;;
+  5)
+    echo "decodeURIComponent('%7B%22response%22%3A%7B%22backstageIdentity%22%3A%7B%22token%22%3A%22${tok}%22%7D%7D%7D')" > "$out"
     if [ -n "${FAKE_BARRIER:-}" ]; then
       : > "$FAKE_T/ready.$tok"
       i=0
@@ -116,6 +128,12 @@ def logged(tmp_path):
     return [tuple(line.split("\t")) for line in p.read_text().splitlines()]
 
 
+def steps(tmp_path):
+    """The login steps that sent a request, in order."""
+    p = tmp_path / "steps.log"
+    return p.read_text().split() if p.exists() else []
+
+
 def run_exec(env, **extra):
     return subprocess.run(["bash", BSAUTH], env=dict(env, **extra), capture_output=True, text=True, timeout=60)
 
@@ -147,6 +165,8 @@ def test_get_token_writes_only_under_private_tmpdir(tmp_path):
         dirs.append(call_dirs.pop())
         assert os.listdir(td) == [], f"call {n} left {os.listdir(td)}"
     assert dirs[0] != dirs[1], "two calls shared one directory"
+    assert steps(tmp_path) == ["1", "2", "3", "4", "5"] * 2
+    assert not (tmp_path / "bad-urls.log").exists(), (tmp_path / "bad-urls.log").read_text()
 
 
 def test_get_token_concurrent_calls_get_own_token(tmp_path):
