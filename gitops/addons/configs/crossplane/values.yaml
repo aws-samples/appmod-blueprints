@@ -20,9 +20,14 @@ replicas: 2
 #
 # Pod resources. The crossplane chart reads `resourcesCrossplane` and
 # `resourcesRBACManager` (top-level keys); a `resources:` key here, or one under
-# `rbacManager:`, is silently ignored and the chart defaults apply. The values below
-# are the chart defaults that already run today, made explicit so that this file is
-# where they are changed. `resourcesCrossplane` also sizes the crossplane-init container.
+# `rbacManager:`, is silently ignored and the chart defaults apply. Before this file used
+# those keys, every pod ran with the chart defaults (crossplane 2.2.1): crossplane request
+# 100m / 256Mi, limit 500m / 1024Mi; rbac-manager request 100m / 256Mi, limit 100m / 512Mi.
+# The values below change the rendered pods (Helm render before and after):
+#   crossplane memory request 256Mi -> 640Mi on a spoke, 1100Mi on a hub (registry override,
+#     which also raises the hub limit 1024Mi -> 1800Mi); cpu unchanged.
+#   rbac-manager request 100m / 256Mi -> 50m / 64Mi; limits unchanged.
+# `resourcesCrossplane` also sizes the crossplane-init container.
 resourcesCrossplane:
   requests:
     cpu: 100m

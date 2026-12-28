@@ -687,7 +687,7 @@ def test_core_requests_follow_the_measured_leader():
 
 def test_core_hub_override_covers_the_hub_leader():
     """The registry raises the core pod on the hub only (fleet_member control-plane), and its
-    spoke branch repeats the values file, so a spoke is unchanged."""
+    spoke branch repeats the values file, so a spoke gets the values-file spec."""
     reg = load(REGISTRY)["crossplane"]["valuesObject"]["resourcesCrossplane"]
     core = load(CORE_VALUES)["resourcesCrossplane"]
     hub, spoke = {}, {}
