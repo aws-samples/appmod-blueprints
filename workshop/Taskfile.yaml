@@ -4587,6 +4587,16 @@ tasks:
         fi
         rm -rf "$REPO_DIR"
 
+        # The kubectl steps below need the hub kubeconfig; (re)write it as spokes:disable-kro does.
+        # Written aside then renamed: destroy runs this alongside Phase 2.5, which reads
+        # the same file, and a rewrite in place can be seen half-written.
+        KCT="{{.REPO}}/private/hub-kubeconfig.$$"
+        if aws eks update-kubeconfig --name {{.HUB_CLUSTER_NAME}} --region {{.AWS_REGION}} \
+            --kubeconfig "$KCT" >/dev/null 2>&1 && [ -s "$KCT" ]; then
+          mv -f "$KCT" {{.REPO}}/private/hub-kubeconfig || true
+        else rm -f "$KCT"; fi
+        KC_HUB="kubectl --kubeconfig {{.REPO}}/private/hub-kubeconfig"
+
         # 2. Deliberate prune. With prune:false on the appset this manual --prune is
         #    the explicit destructive step. Refresh + show the diff first so the
         #    operator sees exactly what will be deleted.
