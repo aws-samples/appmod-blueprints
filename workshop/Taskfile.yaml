@@ -5231,8 +5231,10 @@ tasks:
           for E in $HUB_XP; do
             ENS=$(echo "$E" | cut -d/ -f1); EN=$(echo "$E" | cut -d/ -f2)
             printf '{{.C_ERR}}▸ Deleting PlatformCluster %s/%s — this DELETES the live cluster + its VPC.{{.C_RESET}}\n' "$ENS" "$EN"
-            $KC_HUB delete platformclusters.platform.gitops.io "$EN" -n "$ENS" --wait=false --ignore-not-found \
-              || printf '{{.C_ERR}}⚠ delete failed for %s/%s (continuing).{{.C_RESET}}\n' "$ENS" "$EN"
+            if ! $KC_HUB delete platformclusters.platform.gitops.io "$EN" -n "$ENS" --wait=false --ignore-not-found; then
+              printf '{{.C_ERR}}⚠ delete failed for %s/%s (continuing).{{.C_RESET}}\n' "$ENS" "$EN"
+              FAILED_XP="$FAILED_XP $(echo "$E" | cut -d/ -f3)"
+            fi
           done
           printf '{{.C_INFO}}  The overlay still declares them: remove them from fleet-config once it is reachable (task spokes:disable-kro / disable-crossplane).{{.C_RESET}}\n'
         fi
