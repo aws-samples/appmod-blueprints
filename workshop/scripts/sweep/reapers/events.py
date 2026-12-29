@@ -1,6 +1,7 @@
 """EventBridge reaper (§9a): rules and CloudWatch Logs resource policies left by the
-eksclusterevents.kro.run RGD (gitops/addons/charts/kro/resource-groups/manifests/
-eks-cluster-events) when its instance was not deleted before the hub went away.
+eksclusterevents.kro.run and eksclustereventsforwarder.kro.run RGDs (gitops/addons/charts/kro/
+resource-groups/manifests/eks-cluster-events) when their instances were not deleted before the
+hub went away.
 
 Everything it creates carries platform.gitops.io/prefix=<prefix> and
 platform.gitops.io/component=eks-cluster-events, except the log resource policy. This

@@ -382,7 +382,8 @@ kro-eks-cluster-events-rgd-hub:
 # preserveResourcesOnDeletion): delete the EksClusterEvents and EksClusterEventsForwarder CRs
 # BEFORE turning the flag off (the kro eventbridge grant goes with it), or let the teardown
 # sweep reap them (workshop/scripts/sweep/reapers/events.py). Removing a Region from
-# forwardFrom or changing an entry's region also leaves the old objects (prune: false).
+# forwardFrom leaves its forwarder object (prune: false); changing an entry's region updates the
+# object in place and ACK does not move the AWS resources, so the old Region's ones stay.
 eks-cluster-events:
   namespace: eks-cluster-events
   path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/eks-cluster-events'

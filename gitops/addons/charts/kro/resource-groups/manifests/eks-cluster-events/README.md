@@ -169,15 +169,17 @@ an event pattern over 4096 characters (the `PutRule` limit; each Region repeats 
 filter). `forwardedRegions` on a raw `EksClusterEvents` object forwards nothing by itself: it
 only widens the patterns, so it needs a forwarder in each listed Region.
 
-**Changing an entry later.** The addon apps run with Argo CD `prune: false`, so an object that
-leaves the chart render stays in the cluster with its AWS resources:
+**Changing an entry later.**
 
-- Removing a Region from `forwardFrom` leaves its forwarder running: delete the
-  `<name>-fwd-<region>` `EksClusterEventsForwarder` object by hand
+- Removing a Region from `forwardFrom` leaves its forwarder running, because the addon apps run
+  with Argo CD `prune: false` and an object that leaves the chart render stays in the cluster:
+  delete the `<name>-fwd-<region>` `EksClusterEventsForwarder` object by hand
   (`kubectl -n eks-cluster-events delete eksclustereventsforwarder <name>-fwd-<region>`).
-- Changing `region` of a live entry leaves the rule, queue and DLQ behind in the old Region.
-  Add a new entry (another name) with the new Region instead, then delete the old entry and
-  its `EksClusterEvents` object.
+- Changing `region` of a live entry updates the same `EksClusterEvents` object in place (same
+  name), and ACK does not move AWS resources between Regions, so the old Region's rule, queue
+  and DLQ are left behind. Add a new entry (another name) with the new Region instead, then
+  remove the old entry and delete its `EksClusterEvents` object and its `<name>-fwd-<region>`
+  `EksClusterEventsForwarder` objects (they stay too, for the `prune: false` reason above).
 
 **Why a second RGD and not a mode of `EksClusterEvents`.** A forwarder lives in another Region
 than the hub instance and has other resources (no queue to consume, a delivery role, a bus
@@ -321,8 +323,9 @@ removes what is left, in the hub Region and in every other enabled Region of the
   (`<prefix>-...-fwd-<region>`, `<prefix>-cluster-mgmt-evbf-...`) are global and go with the IAM
   reaper (§7). The §16b final net and the §17 gate look at the home Region only, so the
   `[<region>]` lines of §9a are the record for the other Regions.
-- The §16b final net deletes tagged SQS queues, SNS topics and rules, and the §17 gate reports
-  any of them that remain. The IAM reaper (§7) already takes `<prefix>-*` roles.
+- The §16b final net deletes tagged SQS queues, SNS topics and rules in the hub Region, and the
+  §17 gate reports any of them that remain there. The IAM reaper (§7) already takes `<prefix>-*`
+  roles.
 
 Every AWS resource of this RGD carries `platform.gitops.io/prefix` and
 `platform.gitops.io/component: eks-cluster-events`.
@@ -347,8 +350,9 @@ in every Region used (`<region>` can be `*`):
 **PEEKS:** the PEEKS CloudFormation teardown runs the sweep under its own teardown role, which
 must carry these deletes, including `logs:DeleteLogGroup` on the `/aws/events/<prefix>*` log
 groups. Until it does, keep `eks_cluster_events` off in PEEKS, or delete the `EksClusterEvents`
-objects before the teardown: the sweep logs and counts an AccessDenied, does not fail on it, and
-the §17 gate then reports the leftovers.
+and `EksClusterEventsForwarder` objects before the teardown: the sweep logs and counts an
+AccessDenied and does not fail on it. The §17 gate reports leftovers in the hub Region only; for
+other Regions, read the `[<region>]` lines of §9a.
 
 ## Limits
 
