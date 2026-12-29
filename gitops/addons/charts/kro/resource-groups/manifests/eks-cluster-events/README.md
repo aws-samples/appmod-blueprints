@@ -169,6 +169,16 @@ an event pattern over 4096 characters (the `PutRule` limit; each Region repeats 
 filter). `forwardedRegions` on a raw `EksClusterEvents` object forwards nothing by itself: it
 only widens the patterns, so it needs a forwarder in each listed Region.
 
+**Changing an entry later.** The addon apps run with Argo CD `prune: false`, so an object that
+leaves the chart render stays in the cluster with its AWS resources:
+
+- Removing a Region from `forwardFrom` leaves its forwarder running: delete the
+  `<name>-fwd-<region>` `EksClusterEventsForwarder` object by hand
+  (`kubectl -n eks-cluster-events delete eksclustereventsforwarder <name>-fwd-<region>`).
+- Changing `region` of a live entry leaves the rule, queue and DLQ behind in the old Region.
+  Add a new entry (another name) with the new Region instead, then delete the old entry and
+  its `EksClusterEvents` object.
+
 **Why a second RGD and not a mode of `EksClusterEvents`.** A forwarder lives in another Region
 than the hub instance and has other resources (no queue to consume, a delivery role, a bus
 target). Doing it inside one graph would need a variable number of rules (kro `forEach`), which
@@ -288,9 +298,11 @@ spec:
 
 Setting the flag back to `false` does not delete the AWS resources: the addon ApplicationSets
 run with `prune: false` and `preserveResourcesOnDeletion`. It does remove the kro RBAC grant for
-the `eventbridge` and `cloudwatchlogs` groups, so **delete the `EksClusterEvents` objects
-first**, then turn the flag off. kro deletes the rules before the queues, and the selectors and
-role last.
+the `eventbridge` and `cloudwatchlogs` groups, so **delete the `EksClusterEvents` and
+`EksClusterEventsForwarder` objects first**, then turn the flag off. A forwarder left behind
+keeps its Rule CR stuck on the kro finalizer once the grant is gone, and its rule keeps sending
+every matching event of its Region to the hub bus. kro deletes the rules before the queues, and
+the selectors and roles last.
 
 If the hub disappears first, the teardown sweep (`workshop/scripts/sweep-workshop-resources.py`)
 removes what is left, in the hub Region and in every other enabled Region of the account

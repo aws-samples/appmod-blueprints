@@ -379,8 +379,10 @@ kro-eks-cluster-events-rgd-hub:
 # not covered. Per-environment or per-cluster settings go
 # in the fleet overlay: overlays/environments/<env>/eks-cluster-events/values.yaml.
 # Removing the flag does not delete the AWS resources (appset prune: false,
-# preserveResourcesOnDeletion): delete the EksClusterEvents CR, or let the teardown sweep reap
-# them (workshop/scripts/sweep/reapers/events.py).
+# preserveResourcesOnDeletion): delete the EksClusterEvents and EksClusterEventsForwarder CRs
+# BEFORE turning the flag off (the kro eventbridge grant goes with it), or let the teardown
+# sweep reap them (workshop/scripts/sweep/reapers/events.py). Removing a Region from
+# forwardFrom or changing an entry's region also leaves the old objects (prune: false).
 eks-cluster-events:
   namespace: eks-cluster-events
   path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/eks-cluster-events'
