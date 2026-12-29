@@ -18,8 +18,9 @@
 # created in the HUB's account. That account is read from the dora-deployment-tracking-hub
 # ConfigMap, which the devlake chart (hub only) writes in this same namespace, because this
 # instance is rendered from the spoke's cluster secret, which carries the spoke's account
-# only. The queue policy allows the consumer role by ARN, which is what lets a hub in another
-# account read the queue (and is a no-op extra for a same-account spoke).
+# only. The queue policy allows the consumer role (hub account principal, narrowed to the
+# role's ARN by condition), which is what lets a hub in another account read the queue (and
+# is a no-op extra for a same-account spoke).
 #
 # Teardown ordering: every ACK resource depends on its IAMRoleSelector (peeks/depends-on),
 # so kro creates the selector first (the managed ACK capability caches "no role selected"
@@ -136,8 +137,13 @@ spec:
     # Standard queue: at-least-once and unordered, which is fine because each record's id
     # is deterministic (a duplicate updates the same DevLake row) and carries its own
     # timestamps. 4-day retention holds events while the hub or DevLake is down. The
-    # policy refuses any request not made over TLS, and allows the hub's consumer role (by
-    # ARN, so the queue waits for the role) to read it, also from another account. Tagged
+    # policy refuses any request not made over TLS, and allows the hub's consumer role to
+    # read it, also from another account. The principal is the hub ACCOUNT, narrowed to the
+    # role by an aws:PrincipalArn condition, never the role ARN itself: SQS resolves a role
+    # principal when the policy is set and rejects one IAM has not propagated yet with
+    # InvalidAttributeValue, which ACK marks ACK.Terminal and never retries (the role is
+    # created a second earlier). A condition is not resolved, so the queue needs no wait,
+    # and it keeps matching if the role is ever deleted and recreated. Tagged
     # platform.gitops.io/prefix so the teardown sweep's final net can find and delete it if it
     # is ever stranded.
     - id: queue
@@ -160,15 +166,15 @@ spec:
           messageRetentionPeriod: "345600"
           sqsManagedSSEEnabled: "true"
           policy: >-
-            {"Version":"2012-10-17","Statement":[{"Sid":"DenyInsecureTransport","Effect":"Deny","Principal":"*","Action":"sqs:*","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}","Condition":{"Bool":{"aws:SecureTransport":"false"}}},{"Sid":"HubConsumerReads","Effect":"Allow","Principal":{"AWS":"${consumerRole.status.ackResourceMetadata.arn}"},"Action":["sqs:ReceiveMessage","sqs:DeleteMessage","sqs:GetQueueUrl","sqs:GetQueueAttributes"],"Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}"}]}
+            {"Version":"2012-10-17","Statement":[{"Sid":"DenyInsecureTransport","Effect":"Deny","Principal":"*","Action":"sqs:*","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}","Condition":{"Bool":{"aws:SecureTransport":"false"}}},{"Sid":"HubConsumerReads","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::${hubSettings.data.hubAccountId}:root"},"Action":["sqs:ReceiveMessage","sqs:DeleteMessage","sqs:GetQueueUrl","sqs:GetQueueAttributes"],"Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}","Condition":{"ArnEquals":{"aws:PrincipalArn":"arn:aws:iam::${hubSettings.data.hubAccountId}:role/${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}-consumer"}}}]}
           tags:
             platform.gitops.io/prefix: ${schema.spec.resourcePrefix}
             platform.gitops.io/cluster: ${schema.spec.clusterName}
             app.kubernetes.io/part-of: devlake
 
     # ── The consumer's identity, in the hub's account: read and delete on this queue only ─
-    # The queue ARN is built, not read from the queue: the queue's policy names this role,
-    # so the role comes first (reading queue.status here would be a cycle).
+    # The queue ARN is built, not read from the queue, and the queue's policy names this
+    # role by its built ARN: neither waits for the other.
     - id: consumerPolicy
       readyWhen:
         - ${consumerPolicy.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}

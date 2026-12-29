@@ -175,21 +175,34 @@ def test_the_hub_account_configmap_is_the_one_the_devlake_chart_publishes(rgd, t
     assert "hubAccountId" in cm["data"] and cm["metadata"]["namespace"] == "devlake"
 
 
+CONSUMER_ROLE_ARN = ("arn:aws:iam::${hubSettings.data.hubAccountId}:role/"
+                     "${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}-consumer")
+
+
 def test_queue_policy_lets_only_the_consumer_role_read_it(res):
     stmts = {st["Sid"]: st for st in json.loads(res["queue"]["spec"]["policy"])["Statement"]}
     allow = stmts["HubConsumerReads"]
-    assert allow["Effect"] == "Allow" and allow["Principal"] == {"AWS": "${consumerRole.status.ackResourceMetadata.arn}"}
+    # The hub account as principal, narrowed to the role by condition. A role ARN as
+    # principal is resolved by SQS when the policy is set, and a role created a second
+    # earlier is rejected (InvalidAttributeValue, ACK.Terminal, never retried).
+    assert allow["Effect"] == "Allow" and allow["Principal"] == {"AWS": "arn:aws:iam::${hubSettings.data.hubAccountId}:root"}
+    assert allow["Condition"] == {"ArnEquals": {"aws:PrincipalArn": CONSUMER_ROLE_ARN}}
+    assert res["consumerRole"]["spec"]["name"] == "${schema.spec.resourcePrefix}-dora-${schema.spec.clusterName}-consumer"
+    assert res["consumerRole"]["spec"]["path"] == "/"
     assert set(allow["Action"]) == {"sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueUrl", "sqs:GetQueueAttributes"}
     assert allow["Resource"] == QUEUE_ARN
     assert stmts["DenyInsecureTransport"]["Effect"] == "Deny"
     assert [st for st in stmts.values() if st["Effect"] == "Allow"] == [allow]
 
 
-def test_resource_graph_has_no_cycle_and_the_queue_waits_for_the_consumer_role(rgd):
+def test_resource_graph_has_no_cycle_and_the_queue_does_not_wait_for_the_role(rgd):
     ids = [r["id"] for r in rgd["spec"]["resources"]]
     deps = {r["id"]: {i for i in ids if i != r["id"] and re.search(r"\$\{" + i + r"\b", json.dumps(r))}
             for r in rgd["spec"]["resources"]}
-    assert "consumerRole" in deps["queue"] and "queue" not in deps["consumerPolicy"]
+    # The queue policy names the role by its built ARN: reading consumerRole.status there
+    # would put the role's ARN in the policy a second after IAM created it.
+    assert "consumerRole" not in deps["queue"] and "consumerPolicy" not in deps["queue"]
+    assert "queue" not in deps["consumerPolicy"] and "queue" not in deps["consumerRole"]
     seen, done = set(), set()
 
     def visit(n):
