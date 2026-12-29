@@ -191,7 +191,7 @@ curl -s -H "Authorization: Bearer $BS_TOKEN" \
   | jq '.spec.gitlab_hostname'
 ```
 
-**Expected**: A real hostname (e.g., `d3asb3i2t94xpq.cloudfront.net`).
+**Expected**: A real hostname (e.g., `d111111abcdef8.cloudfront.net`).
 
 If it shows `{{ values.gitlabDomain }}`, the `catalog-info.yaml` was never rendered
 by the bootstrap. Trace to the `backstage-catalog` bootstrap step (`task backstage-catalog`

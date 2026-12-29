@@ -94,7 +94,7 @@ argocd app sync multi-acct-peeks-hub
 ## How It Works
 
 ```
-Hub Cluster                          Spoke Account (825765380480)
+Hub Cluster                          Spoke Account (<account-id>)
 ┌─────────────────────┐              ┌──────────────────────────┐
 │ ACK Capability Role │──assumes──>  │ peeks-cluster-mgmt-<svc> │
 │ (peeks-peeks-hub-   │              │   - Trust: hub ACK role  │
