@@ -79,18 +79,22 @@ backstage_get_token() (
   [ -n "${FORM_ACTION}" ] || _bs_fail "login step 3 (get the Keycloak login page)" "the page has no login form"
 
   # Step 4: Submit credentials -> Keycloak issues a 302 back to the Backstage callback
-  curl -sLk -X POST "${FORM_ACTION}" \
+  # Secrets reach curl on stdin, never as an argument: other users can read arguments in
+  # ps. printf is a shell builtin, and unlike echo or <<< it adds no newline to the password.
+  printf '%s' "${USER1_PASSWORD}" | curl -sLk -X POST "${FORM_ACTION}" \
     -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     --data-urlencode "username=user1" \
-    --data-urlencode "password=${USER1_PASSWORD}" \
+    --data-urlencode "password@-" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s4.txt" -o /dev/null 2>/dev/null || true
   CALLBACK=$(grep -i "^location:" "${BS_TMP}/_bs_s4.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
   [ -n "${CALLBACK}" ] || _bs_fail "login step 4 (submit credentials)" "Keycloak returned no redirect to Backstage (check USER1_PASSWORD)"
 
   # Step 5: Hit the callback (handler/frame) with the preserved session cookie. Backstage
   # exchanges the code and embeds the identity token in the returned HTML frame, which the
-  # browser flow would postMessage back to the opener.
-  curl -sLk "${CALLBACK}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || true
+  # browser flow would postMessage back to the opener. The URL holds the authorization code,
+  # so it goes in as a curl config line on stdin (\ and " escaped), not as an argument.
+  printf '%s\n' "${CALLBACK}" | sed 's/[\\"]/\\&/g; s/^/url = "/; s/$/"/' |
+    curl -sLk -K - -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || true
   [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned"
 
   # Step 6: Extract the Backstage identity token from the frame's authResponse payload.
@@ -127,8 +131,9 @@ backstage_scaffolder() (
   # start of the error body are printed on stderr as
   # "backstage_scaffolder: POST ... returned HTTP <code>: <body>".
   local RESP CODE BODY TASK_ID
-  RESP=$(curl -sLk --max-time 60 -w '\n%{http_code}' -X POST "${BACKSTAGE_URL}/api/scaffolder/v2/tasks" \
-    -H "Authorization: Bearer ${TOKEN}" \
+  RESP=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
+    curl -sLk --max-time 60 -w '\n%{http_code}' -X POST "${BACKSTAGE_URL}/api/scaffolder/v2/tasks" \
+    -H @- \
     -H "Content-Type: application/json" \
     -d "{\"templateRef\": \"${TEMPLATE_REF}\", \"values\": ${VALUES}}" 2>/dev/null || true)
   CODE=$(printf '%s\n' "$RESP" | tail -n 1)
@@ -154,8 +159,9 @@ backstage_scaffolder() (
     remaining=$(( deadline - $(date +%s) ))
     if [ "$remaining" -le 0 ]; then break; fi
     request_timeout=$(( remaining < 20 ? remaining : 20 ))
-    STATUS=$(curl -fsSLk --max-time "$request_timeout" "$task_url" \
-      -H "Authorization: Bearer ${TOKEN}" | jq -er '.status | strings') || STATUS=unavailable
+    STATUS=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
+      curl -fsSLk --max-time "$request_timeout" "$task_url" \
+      -H @- | jq -er '.status | strings') || STATUS=unavailable
     echo "  status: ${STATUS}" >&2
     case "${STATUS}" in
       completed) echo "${TASK_ID}"; return 0 ;;
@@ -170,7 +176,8 @@ backstage_scaffolder() (
   done
   echo "backstage_scaffolder: timed out waiting for task ${TASK_ID} (10-minute polling budget)" >&2
   local last_step
-  last_step=$(curl -fsSLk --max-time 5 "$task_url/events" -H "Authorization: Bearer ${TOKEN}" |
+  last_step=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
+    curl -fsSLk --max-time 5 "$task_url/events" -H @- |
     jq -er 'last(.[] | .body.stepId? | strings | select(length > 0))') || last_step=""
   printf '  Last recorded scaffold step: %s\n' "${last_step:-unavailable}" >&2
   echo "${TASK_ID}"; return 1
@@ -187,8 +194,9 @@ backstage_template_status() (
   set -uo pipefail
   local NAME="${1:-cicd-pipeline-gitops}" TOKEN CODE
   TOKEN=$(backstage_get_token || true)
-  CODE=$(curl -sLk -o /dev/null -w '%{http_code}' --max-time 20 \
-    -H "Authorization: Bearer ${TOKEN}" \
+  CODE=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
+    curl -sLk -o /dev/null -w '%{http_code}' --max-time 20 \
+    -H @- \
     "${BACKSTAGE_URL}/api/catalog/entities/by-name/template/default/${NAME}" 2>/dev/null || true)
   case "$CODE" in [0-9][0-9][0-9]) echo "$CODE" ;; *) echo 000 ;; esac
 )
