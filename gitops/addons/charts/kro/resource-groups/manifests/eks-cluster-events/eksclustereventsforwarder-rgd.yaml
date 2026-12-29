@@ -1,0 +1,220 @@
+# eksclustereventsforwarder.kro.run: forwards the EKS cluster events of ONE other Region of
+# the hub account to the default EventBridge bus of the hub Region, where an EksClusterEvents
+# instance with that Region in spec.forwardedRegions puts them in its queue. Off by default:
+# the eks-cluster-events chart renders one instance per entry of an instance's `forwardFrom`,
+# and none when the list is empty. See README.md in this folder ("Spokes in other Regions").
+#
+# Why a separate RGD and not a mode of eksclusterevents.kro.run: one forwarder lives in one
+# Region and the hub instance in another, with different resources (no queue to consume, a
+# delivery role, a cross-Region bus target). A mode would need a variable number of rules in
+# one graph (kro forEach), which no RGD of this repo uses yet and which the managed kro
+# capability version may not support. One small instance per Region also keeps the IAM
+# scope, the selectors and the teardown per Region.
+#
+# Shipped by the same `kro-eks-cluster-events-rgd-hub` registry app (whole folder, same gate).
+#
+# What one instance creates (names use <base> = <resourcePrefix>-<instance name>):
+#   IAMRoleSelector <ns>-<name>-evbf-iam   iam CRs of this instance -> <prefix>-cluster-mgmt-iam
+#   IAMRoleSelector <ns>-<name>-evbf-aws   events/sqs CRs of this instance -> provisioning role
+#   iam Role <prefix>-cluster-mgmt-evbf-<name>  provisioning role, exact ARNs only
+#   iam Role <base>                        delivery role assumed by EventBridge: events:PutEvents
+#                                          on the hub Region's default bus only
+#   sqs Queue <base>-dlq (spec.region)     DLQ of the forward target (an EventBridge DLQ must be
+#                                          in the Region of the rule)
+#   events Rule <base> (spec.region)       default bus, source aws.eks, clusters of spec.region,
+#                                          target arn:aws:events:<hubRegion>:<account>:event-bus/default
+#
+# The pattern only matches cluster ARNs of spec.region, so an event that arrives from another
+# Region is never sent on (no ping-pong between two forwarders), and EventBridge refuses a
+# third Region hop anyway (THIRD_REGION_HOP_DETECTED in the DLQ).
+#
+# Field names checked against eventbridge-controller v1.11.0 (Rule targets[].roleARN),
+# sqs-controller v1.11.0 and iam-controller v1.14.0.
+apiVersion: kro.run/v1alpha1
+kind: ResourceGraphDefinition
+metadata:
+  name: eksclustereventsforwarder.kro.run
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  schema:
+    apiVersion: v1alpha1
+    kind: EksClusterEventsForwarder
+    spec:
+      accountId: string
+      # Region of the clusters whose events are forwarded; the rule and its DLQ live here.
+      region: string
+      # Region of the hub bus that receives them. Must differ from region (the chart refuses it).
+      hubRegion: string
+      resourcePrefix: string | default="peeks"
+      # Same meaning as in EksClusterEvents, applied to the clusters of `region`.
+      clusters:
+        namePrefixes: "[]string | default=[]"
+        names: "[]string | default=[]"
+      events:
+        lifecycle: boolean | default=true
+        managedUpdates: boolean | default=true
+    status:
+      ruleArn: ${rule.status.ackResourceMetadata.arn}
+      eventPattern: ${rule.spec.eventPattern}
+      dlqArn: ${dlq.status.queueARN}
+      deliveryRoleArn: ${deliveryrole.status.ackResourceMetadata.arn}
+      targetBusArn: '${"arn:aws:events:" + schema.spec.hubRegion + ":" + schema.spec.accountId + ":event-bus/default"}'
+  resources:
+    # ── CARM routing, as in eksclusterevents.kro.run (one selector pair per instance,
+    #    bounded by the instance label).
+    - id: iamselector
+      template:
+        apiVersion: services.k8s.aws/v1alpha1
+        kind: IAMRoleSelector
+        metadata:
+          name: ${schema.metadata.namespace}-${schema.metadata.name}-evbf-iam
+        spec:
+          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-iam
+          namespaceSelector:
+            names:
+              - ${schema.metadata.namespace}
+          resourceTypeSelector:
+            - group: iam.services.k8s.aws
+              kind: ""
+              version: ""
+          resourceLabelSelector:
+            matchLabels:
+              eksclustereventsforwarder.kro.run/instance: ${schema.metadata.name}
+    - id: awsselector
+      template:
+        apiVersion: services.k8s.aws/v1alpha1
+        kind: IAMRoleSelector
+        metadata:
+          name: ${schema.metadata.namespace}-${schema.metadata.name}-evbf-aws
+        spec:
+          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-evbf-${schema.metadata.name}
+          namespaceSelector:
+            names:
+              - ${schema.metadata.namespace}
+          resourceTypeSelector:
+            - group: eventbridge.services.k8s.aws
+              kind: ""
+              version: ""
+            - group: sqs.services.k8s.aws
+              kind: ""
+              version: ""
+          resourceLabelSelector:
+            matchLabels:
+              eksclustereventsforwarder.kro.run/instance: ${schema.metadata.name}
+
+    # ── Delivery role: EventBridge assumes it to call PutEvents on the hub bus (a cross-Region
+    #    event bus target needs a RoleArn). Trust limited to this rule and this account.
+    - id: deliveryrole
+      readyWhen:
+        - ${deliveryrole.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
+      template:
+        apiVersion: iam.services.k8s.aws/v1alpha1
+        kind: Role
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          labels:
+            eksclustereventsforwarder.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            peeks/depends-on: ${iamselector.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          description: EventBridge delivery role, forwards EKS cluster events to the hub Region default bus
+          assumeRolePolicyDocument: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sts:AssumeRole","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}"},"StringEquals":{"aws:SourceAccount":"${schema.spec.accountId}"}}}]}
+          inlinePolicies:
+            put-events-hub-bus: >-
+              {"Version":"2012-10-17","Statement":[{"Sid":"HubDefaultBus","Effect":"Allow","Action":"events:PutEvents","Resource":"arn:aws:events:${schema.spec.hubRegion}:${schema.spec.accountId}:event-bus/default"}]}
+          tags:
+            - key: platform.gitops.io/prefix
+              value: ${schema.spec.resourcePrefix}
+            - key: platform.gitops.io/component
+              value: eks-cluster-events
+
+    # ── Provisioning role for the rule and the DLQ, in spec.region only. PassRole only for
+    #    the delivery role, only to EventBridge.
+    - id: role
+      readyWhen:
+        - ${role.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
+      template:
+        apiVersion: iam.services.k8s.aws/v1alpha1
+        kind: Role
+        metadata:
+          name: ${schema.spec.resourcePrefix}-cluster-mgmt-evbf-${schema.metadata.name}
+          labels:
+            eksclustereventsforwarder.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            peeks/depends-on: ${iamselector.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-cluster-mgmt-evbf-${schema.metadata.name}
+          description: ACK provisioning role for EksClusterEventsForwarder (EventBridge rule, SQS DLQ)
+          assumeRolePolicyDocument: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::${schema.spec.accountId}:root"},"Action":["sts:AssumeRole","sts:TagSession"],"Condition":{"ArnLike":{"aws:PrincipalArn":["arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-ack-*","arn:aws:iam::${schema.spec.accountId}:role/*-ack-capability-role"]}}}]}
+          inlinePolicies:
+            eks-cluster-events-forwarder-provisioning: >-
+              {"Version":"2012-10-17","Statement":[{"Sid":"Rules","Effect":"Allow","Action":["events:PutRule","events:DescribeRule","events:DeleteRule","events:PutTargets","events:RemoveTargets","events:ListTargetsByRule","events:TagResource","events:UntagResource","events:ListTagsForResource"],"Resource":"arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}"},{"Sid":"Queues","Effect":"Allow","Action":["sqs:CreateQueue","sqs:DeleteQueue","sqs:GetQueueAttributes","sqs:SetQueueAttributes","sqs:GetQueueUrl","sqs:ListQueueTags","sqs:TagQueue","sqs:UntagQueue"],"Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}-dlq"},{"Sid":"PassDeliveryRole","Effect":"Allow","Action":"iam:PassRole","Resource":"arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-${schema.metadata.name}","Condition":{"StringEquals":{"iam:PassedToService":"events.amazonaws.com"}}}]}
+          tags:
+            - key: platform.gitops.io/prefix
+              value: ${schema.spec.resourcePrefix}
+            - key: platform.gitops.io/component
+              value: eks-cluster-events
+
+    - id: dlq
+      template:
+        apiVersion: sqs.services.k8s.aws/v1alpha1
+        kind: Queue
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}-dlq
+          labels:
+            eksclustereventsforwarder.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+        spec:
+          queueName: ${schema.spec.resourcePrefix}-${schema.metadata.name}-dlq
+          messageRetentionPeriod: "1209600"
+          sqsManagedSSEEnabled: "true"
+          policy: >-
+            {"Version":"2012-10-17","Statement":[{"Sid":"AllowEventBridgeDeadLetters","Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}-dlq","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}"},"StringEquals":{"aws:SourceAccount":"${schema.spec.accountId}"}}}]}
+          tags:
+            platform.gitops.io/prefix: ${schema.spec.resourcePrefix}
+            platform.gitops.io/component: eks-cluster-events
+
+    # ── Forward rule. Same detail-types and cluster filter as the hub instance, for the
+    #    clusters of spec.region only. Target: the hub Region default bus, with the delivery
+    #    role and the local DLQ.
+    - id: rule
+      template:
+        apiVersion: eventbridge.services.k8s.aws/v1alpha1
+        kind: Rule
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          labels:
+            eksclustereventsforwarder.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          description: Forwards EKS cluster events (aws.eks) of the selected clusters to the hub Region default bus
+          eventBusName: default
+          state: ENABLED
+          eventPattern: >-
+            ${'{"source":["aws.eks"],"detail-type":[' +
+            ((schema.spec.?events.?lifecycle.orValue(true) ? ["EKS Cluster Creation Started", "EKS Cluster Creation Succeeded", "EKS Cluster Creation Failed", "EKS Cluster Deletion Started", "EKS Cluster Deletion Succeeded", "EKS Cluster Update Started", "EKS Cluster Update Succeeded", "EKS Cluster Update Failed", "EKS Cluster Update Cancelled"] : []) +
+            (schema.spec.?events.?managedUpdates.orValue(true) ? ["EKS Managed Update Started", "EKS Managed Update Succeeded", "EKS Managed Update Failed"] : [])).map(d, '"' + d + '"').join(",") +
+            '],"resources":[' +
+            ((size(schema.spec.?clusters.?namePrefixes.orValue([])) + size(schema.spec.?clusters.?names.orValue([])) == 0) ?
+            ['{"prefix":"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + schema.spec.resourcePrefix + '-"}'] :
+            (schema.spec.?clusters.?namePrefixes.orValue([]).map(p, '{"prefix":"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + p + '"}') +
+            schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",") +
+            ']}'}
+          targets: >-
+            ${[{"id": "hub-bus", "arn": "arn:aws:events:" + schema.spec.hubRegion + ":" + schema.spec.accountId + ":event-bus/default", "roleARN": deliveryrole.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.queueARN}}]}
+          tags:
+            - key: platform.gitops.io/prefix
+              value: ${schema.spec.resourcePrefix}
+            - key: platform.gitops.io/component
+              value: eks-cluster-events

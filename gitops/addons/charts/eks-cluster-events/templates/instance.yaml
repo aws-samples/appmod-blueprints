@@ -1,6 +1,8 @@
 {{- /*
 EksClusterEvents instances, one per entry of .Values.instances. Each entry overrides the
-top-level defaults (clusters, events, queue, logs, alerts). The RGD (eksclusterevents.kro.run)
+top-level defaults (clusters, events, queue, logs, alerts). An entry may also set `region`
+(default: the hub Region from the cluster secret) and `forwardFrom` (other Regions whose
+cluster events are forwarded to this entry's Region; one EksClusterEventsForwarder each). The RGD (eksclusterevents.kro.run)
 is shipped by the kro-eks-cluster-events-rgd-hub registry app at an earlier sync-wave; until
 kro has registered the kind, SkipDryRunOnMissingResource lets Argo CD retry instead of
 failing the dry run.
@@ -12,10 +14,12 @@ failing the dry run.
 {{- $defaults := dict "clusters" .Values.clusters "events" .Values.events "queue" .Values.queue "logs" .Values.logs "alerts" .Values.alerts -}}
 {{- $retention := list 1 3 5 7 14 30 60 90 120 150 180 365 400 545 731 1096 1827 2192 2557 2922 3288 3653 -}}
 {{- $seen := dict -}}
+{{- $pairs := dict -}}
+{{- $regionRe := "^[a-z]{2}(-[a-z]+)+-[0-9]+$" -}}
 {{- range .Values.instances }}
 {{- /* Field by field with hasKey: sprig mergeOverwrite does not let false or [] override a default. */ -}}
 {{- $in := . -}}
-{{- range $k, $_v := $in }}{{ if and (ne $k "name") (not (hasKey $defaults $k)) }}{{ fail (printf "instances[%v].%s is not a known setting" (index $in "name") $k) }}{{ end }}{{ end -}}
+{{- range $k, $_v := $in }}{{ if and (not (has $k (list "name" "region" "forwardFrom"))) (not (hasKey $defaults $k)) }}{{ fail (printf "instances[%v].%s is not a known setting" (index $in "name") $k) }}{{ end }}{{ end -}}
 {{- $i := dict "name" (index $in "name") -}}
 {{- range $section, $dsec := $defaults }}
 {{- $isec := default dict (index $in $section) -}}
@@ -27,6 +31,10 @@ failing the dry run.
 {{- $name := required "instances[].name is required" $i.name -}}
 {{- if hasKey $seen $name }}{{ fail (printf "instances: name %q is used twice" $name) }}{{ end -}}
 {{- $_ := set $seen $name true -}}
+{{- $iregion := toString (default $region (index $in "region")) -}}
+{{- if not (regexMatch $regionRe $iregion) }}{{ fail (printf "instance %q: region %q is not an AWS Region name" $name $iregion) }}{{ end -}}
+{{- $fwd := default list (index $in "forwardFrom") -}}
+{{- if not (kindIs "slice" $fwd) }}{{ fail (printf "instance %q: forwardFrom must be a list of Regions" $name) }}{{ end -}}
 {{- $base := printf "%s-%s" $prefix $name -}}
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $base) }}{{ fail (printf "%q (resourcePrefix-name) must be lowercase letters, digits and hyphens" $base) }}{{ end -}}
 {{- $role := printf "%s-cluster-mgmt-evb-%s" $prefix $name -}}
@@ -35,6 +43,30 @@ failing the dry run.
 {{- range concat (default list $i.clusters.namePrefixes) (default list $i.clusters.names) }}
 {{- if not (regexMatch "^[0-9A-Za-z][A-Za-z0-9_-]*$" (toString .)) }}{{ fail (printf "cluster name or prefix %q is not a valid EKS cluster name" (toString .)) }}{{ end -}}
 {{- end }}
+{{- $fwdSeen := dict -}}
+{{- range $fwd }}
+{{- $r := toString . -}}
+{{- if not (regexMatch $regionRe $r) }}{{ fail (printf "instance %q: forwardFrom %q is not an AWS Region name" $name $r) }}{{ end -}}
+{{- if eq $r $iregion }}{{ fail (printf "instance %q: forwardFrom %q is the instance's own Region" $name $r) }}{{ end -}}
+{{- if hasKey $fwdSeen $r }}{{ fail (printf "instance %q: forwardFrom %q is listed twice" $name $r) }}{{ end -}}
+{{- $_ := set $fwdSeen $r true -}}
+{{- $pair := printf "%s>%s" $r $iregion -}}
+{{- if hasKey $pairs $pair }}{{ fail (printf "instances %q and %q both forward %s to %s: each event would reach the bus twice" (index $pairs $pair) $name $r $iregion) }}{{ end -}}
+{{- $_ := set $pairs $pair $name -}}
+{{- $fname := printf "%s-fwd-%s" $name $r -}}
+{{- if hasKey $seen $fname }}{{ fail (printf "instances: name %q is used twice" $fname) }}{{ end -}}
+{{- $_ := set $seen $fname true -}}
+{{- if gt (len (printf "%s-cluster-mgmt-evbf-%s" $prefix $fname)) 64 }}{{ fail (printf "IAM role name %q is longer than 64 characters: shorten the instance name" (printf "%s-cluster-mgmt-evbf-%s" $prefix $fname)) }}{{ end -}}
+{{- end }}
+{{- /* EventPattern is at most 4096 characters (PutRule). 600 covers the source and the 12
+detail-types; the rest is the resources filter, repeated for each Region. */ -}}
+{{- $filters := concat (default list $i.clusters.namePrefixes) (default list $i.clusters.names) -}}
+{{- $plen := 600 -}}
+{{- range (prepend $fwd $iregion) }}
+{{- $r := toString . -}}
+{{- if $filters }}{{ range $filters }}{{ $plen = add $plen (len (printf "{\"prefix\":\"arn:aws:eks:%s:%s:cluster/%s\"}," $r $account (toString .))) }}{{ end }}{{ else }}{{ $plen = add $plen (len (printf "{\"prefix\":\"arn:aws:eks:%s:%s:cluster/%s-\"}," $r $account $prefix)) }}{{ end -}}
+{{- end }}
+{{- if gt (int $plen) 4096 }}{{ fail (printf "instance %q: the event pattern would exceed 4096 characters (%d Regions x %d cluster filters): use fewer names, or a shorter common prefix" $name (len (prepend $fwd $iregion)) (max 1 (len $filters))) }}{{ end -}}
 {{- if not (or $i.events.lifecycle $i.events.managedUpdates) }}{{ fail (printf "instance %q: events.lifecycle and events.managedUpdates are both false, the rule would match nothing" $name) }}{{ end -}}
 {{- if not (has (int $i.logs.retentionDays) $retention) }}{{ fail (printf "instance %q: logs.retentionDays %v is not a CloudWatch Logs retention value (1, 3, 5, 7, 14, 30, ...)" $name $i.logs.retentionDays) }}{{ end }}
 ---
@@ -47,8 +79,11 @@ metadata:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   accountId: {{ $account | quote }}
-  region: {{ $region | quote }}
+  region: {{ $iregion | quote }}
   resourcePrefix: {{ $prefix | quote }}
+  {{- if $fwd }}
+  forwardedRegions: {{ $fwd | toJson }}
+  {{- end }}
   clusters:
     namePrefixes: {{ default list $i.clusters.namePrefixes | toJson }}
     names: {{ default list $i.clusters.names | toJson }}
@@ -64,4 +99,25 @@ spec:
     retentionDays: {{ int $i.logs.retentionDays }}
   alerts:
     enabled: {{ $i.alerts.enabled }}
+{{- range $fwd }}
+---
+apiVersion: kro.run/v1alpha1
+kind: EksClusterEventsForwarder
+metadata:
+  name: {{ printf "%s-fwd-%s" $name (toString .) }}
+  namespace: {{ $.Release.Namespace }}
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  accountId: {{ $account | quote }}
+  region: {{ toString . | quote }}
+  hubRegion: {{ $iregion | quote }}
+  resourcePrefix: {{ $prefix | quote }}
+  clusters:
+    namePrefixes: {{ default list $i.clusters.namePrefixes | toJson }}
+    names: {{ default list $i.clusters.names | toJson }}
+  events:
+    lifecycle: {{ $i.events.lifecycle }}
+    managedUpdates: {{ $i.events.managedUpdates }}
+{{- end }}
 {{- end }}

@@ -373,8 +373,10 @@ kro-eks-cluster-events-rgd-hub:
 # clusters of the environment). Same gate as the RGD app above, plus provider kro-ack: the
 # provisioning role relies on the kro-ack <prefix>-cluster-mgmt-iam role and the capability's
 # AssumeWorkloadRoles grant. The rule lives on the default bus of the hub's account and region,
-# so it sees the hub and every spoke in that account and region; a spoke in another account or
-# region needs its own instance there (not covered). Per-environment or per-cluster settings go
+# so it sees the hub and every spoke in that account and region. Spokes in other regions of the
+# account: an instance per region (`region`) or forward mode (`forwardFrom`, one
+# EksClusterEventsForwarder per region, same RGD app); see the RGD README. Another account is
+# not covered. Per-environment or per-cluster settings go
 # in the fleet overlay: overlays/environments/<env>/eks-cluster-events/values.yaml.
 # Removing the flag does not delete the AWS resources (appset prune: false,
 # preserveResourcesOnDeletion): delete the EksClusterEvents CR, or let the teardown sweep reap
