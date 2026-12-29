@@ -1,0 +1,23 @@
+PEEKS-local edit, re-applied on every refresh by scripts/sync-apex-skills.sh.
+
+Restores the awsTags note from aws-samples/appmod-blueprints#1349. On this
+platform the self-service Backstage template stamps the SpringClean tags onto
+spec.awsTags, so a generated kro composition that omits the field makes the
+table fail to sync. Upstream APEX has no such template, so the note is wrong
+there and this stays local until upstream carries an equivalent.
+
+Upstream issue: aws-samples/sample-apex-skills#619 — drop this patch once a
+pinned tag carries the change.
+Regenerate: see "APEX sync edits" in README.md.
+
+--- a/references/genai-platform-engineering.md
++++ b/references/genai-platform-engineering.md
+@@ -40,7 +40,7 @@
+ ```
+ 
+ Examples from the platform:
+-- **Generate a kro composition** — "use the S3 `ResourceGraphDefinition` as a template and create a `ddb-table` composition from this DynamoDB ACK CRD; only required properties except `billingMode: PAY_PER_REQUEST`; 4 params." Developers then self-serve the resulting custom resource. *(On a KubeVela platform, the analogous task is generating an OAM `ddb-table` component into `vela-system`.)*
++- **Generate a kro composition** — "use the S3 `ResourceGraphDefinition` as a template and create a `ddb-table` composition from this DynamoDB ACK CRD; only required properties except `billingMode: PAY_PER_REQUEST`, plus an optional `awsTags: "map[string]string"` map layered onto the table's tags; 4 params." The `awsTags` field is required because the self-service Backstage template stamps the platform's SpringClean tags onto `spec.awsTags`; a composition that omits it makes the generated table fail to sync. Developers then self-serve the resulting custom resource. *(On a KubeVela platform, the analogous task is generating an OAM `ddb-table` component into `vela-system`.)*
+ - **Generate a Backstage template** — "use the S3 Backstage template's folder structure and stages to create a DynamoDB template; reference this composition." Produces `template.yaml` + `skeleton/` (catalog-info + manifests).
+ - **Generate a deployment manifest** — "create the application manifest using these templates, in strict dependency order: DynamoDB table → service account → app → path-based ingress; default/required params; reference `src/` for context."
+ 
