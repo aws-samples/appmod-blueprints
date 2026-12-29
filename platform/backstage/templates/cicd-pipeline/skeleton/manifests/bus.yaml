@@ -16,3 +16,15 @@ spec:
           memory: "256Mi"
         limits:
           memory: "512Mi"
+    # The config-reloader and metrics sidecars get no requests from Argo Events, which
+    # leaves them without any (observed ~0-1Mi and ~3-4Mi). Requests only.
+    reloaderContainerTemplate:
+      resources:
+        requests:
+          cpu: "5m"
+          memory: "16Mi"
+    metricsContainerTemplate:
+      resources:
+        requests:
+          cpu: "5m"
+          memory: "16Mi"

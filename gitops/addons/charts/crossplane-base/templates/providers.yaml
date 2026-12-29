@@ -1,4 +1,4 @@
-{{- if .Values.providers.family.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.family)) }}
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
@@ -11,7 +11,7 @@ spec:
   runtimeConfigRef:
     name: iam-drc
 {{- end }}
-{{- if .Values.providers.iam.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.iam)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -25,7 +25,7 @@ spec:
   runtimeConfigRef:
     name: iam-drc
 {{- end }}
-{{- if .Values.providers.ec2.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.ec2)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -39,7 +39,7 @@ spec:
   runtimeConfigRef:
     name: ec2-drc
 {{- end }}
-{{- if .Values.providers.eks.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.eks)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -53,7 +53,7 @@ spec:
   runtimeConfigRef:
     name: eks-drc
 {{- end }}
-{{- if .Values.providers.s3.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.s3)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -67,7 +67,7 @@ spec:
   runtimeConfigRef:
     name: s3-drc
 {{- end }}
-{{- if .Values.providers.dynamodb.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.dynamodb)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -81,7 +81,7 @@ spec:
   runtimeConfigRef:
     name: dynamodb-drc
 {{- end }}
-{{- if .Values.providers.rds.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.rds)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -95,7 +95,7 @@ spec:
   runtimeConfigRef:
     name: rds-drc
 {{- end }}
-{{- if .Values.providers.secretsmanager.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.secretsmanager)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -109,7 +109,7 @@ spec:
   runtimeConfigRef:
     name: secretsmanager-drc
 {{- end }}
-{{- if .Values.providers.amp.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.amp)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -123,7 +123,7 @@ spec:
   runtimeConfigRef:
     name: amp-drc
 {{- end }}
-{{- if .Values.providers.grafana.version }}
+{{- if (include "crossplane-base.on" (dict "root" $ "item" .Values.providers.grafana)) }}
 ---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
