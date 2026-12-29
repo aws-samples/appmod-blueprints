@@ -255,6 +255,21 @@ spec:
             - containerPort: 5432
               name: postgresdb
               protocol: TCP
+          # Ready only once postgres accepts TCP connections, so Argo CD does not report
+          # this StatefulSet Healthy (and start keycloak, wave 7) while the image is still
+          # initialising. TCP on 127.0.0.1 on purpose: the first-boot init server listens on
+          # the Unix socket only. sh -c because kubelet does not expand $(VAR) from envFrom
+          # in probe commands.
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 6
           resources:
             limits:
               memory: 500Mi
