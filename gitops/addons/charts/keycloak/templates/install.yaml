@@ -47,7 +47,11 @@ metadata:
   name: keycloak
   namespace: keycloak
   annotations:
-    argocd.argoproj.io/sync-wave: "6"
+    # One wave AFTER postgresql (6): Argo CD applies a wave, then waits for it to be
+    # healthy. In the same wave a throttled (HTTP 429) create of the postgresql
+    # StatefulSet left keycloak running with no database, and the sync then waited for
+    # keycloak to become healthy forever.
+    argocd.argoproj.io/sync-wave: "7"
 spec:
   serviceName: keycloak
   podManagementPolicy: OrderedReady
