@@ -314,11 +314,11 @@ def memory(name, mid, **spec):
             "spec": dict({"forProvider": {"region": REGION}}, **spec), "status": {"atProvider": {"id": mid}}}
 
 
-def ack(kind, name, arn, url="", annotations=None):
+def ack(kind, name, arn, url="", annotations=None, namespace="aiops-agent"):
     st = {"ackResourceMetadata": {"arn": arn}}
     if url:
         st["queueURL"] = url
-    return {"kind": kind, "metadata": {"name": name, "namespace": "aiops-agent", "annotations": annotations or {}},
+    return {"kind": kind, "metadata": {"name": name, "namespace": namespace, "annotations": annotations or {}},
             "status": st}
 
 
@@ -488,6 +488,41 @@ def test_other_names_under_the_prefix_are_not_swept():
     rec["sqs_queues"] = [{"arn": sqs_arn("hb-amp-incidents-x"), "name": "hb-amp-incidents-x", "region": REGION}]
     sel, skipped = sl.select_app_resources(rec, "hb")
     assert sel["sns_topics"] == [] and sel["sqs_queues"] == [] and len(skipped) == 2
+
+
+def test_record_keeps_the_namespace_of_queues(tmp_path):
+    mod = load("record-app-resources.py")
+    inv = inventory(tmp_path)
+    crs = {"queues.sqs.services.k8s.aws": [
+        ack("Queue", "hb-dora-spoke-dev", sqs_arn("hb-dora-spoke-dev"), namespace="devlake")]}
+    assert mod.main([REGION, "hb-hub", "--inventory", inv], kubectl=FakeKubectl(crs)) == 0
+    rec = sl.load_app_record(sl.app_record_path(inv), "hb-hub")
+    assert [(q["name"], q["namespace"]) for q in rec["sqs_queues"]] == [("hb-dora-spoke-dev", "devlake")]
+
+
+def _dora(name, namespace="devlake"):
+    return {"arn": sqs_arn(name), "name": name, "region": REGION, "namespace": namespace}
+
+
+def test_dora_queues_in_devlake_are_swept():
+    # One queue per spoke, named after the customer-supplied spoke cluster.
+    rec = {k: [] for k in sl.APP_KEYS}
+    rec["sqs_queues"] = [_dora("hb-dora-spoke-dev"), _dora("hb-dora-acme-prod-eu")]
+    sel, skipped = sl.select_app_resources(rec, "hb")
+    assert [q["name"] for q in sel["sqs_queues"]] == ["hb-dora-spoke-dev", "hb-dora-acme-prod-eu"]
+    assert skipped == []
+
+
+def test_dora_named_queues_outside_devlake_or_of_another_prefix_are_not_swept():
+    rec = {k: [] for k in sl.APP_KEYS}
+    rec["sqs_queues"] = [
+        _dora("hb-dora-spoke-dev", namespace="team-x"),   # same name shape, wrong namespace
+        _dora("hb-a-dora-spoke-dev"),                     # longer prefix hb-a: not ours
+        _dora("hb-dora-"),                                # no spoke part
+        {"arn": sqs_arn("hb-dora-old"), "name": "hb-dora-old", "region": REGION},  # record without namespace
+    ]
+    sel, skipped = sl.select_app_resources(rec, "hb")
+    assert sel["sqs_queues"] == [] and len(skipped) == 4
 
 
 def test_no_record_is_a_no_op(tmp_path, capsys):

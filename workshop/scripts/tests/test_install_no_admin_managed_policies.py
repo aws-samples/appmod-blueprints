@@ -904,7 +904,7 @@ def test_mgmt_default_no_iam_full_access(tmp_path):
     r, out, log = run(tmp_path, b, "mgmt")
     assert r.returncode == 0, out
     created = calls_of(log, "create-role")
-    assert len(created) == 8, created
+    assert len(created) == 9, created
     attaches = calls_of(log, "attach-role-policy")
     assert attaches and not [a for a in attaches if ADMIN_ARN.search(a)], attaches
     assert any("AmazonS3FullAccess" in a for a in attaches)  # other services unchanged
@@ -916,9 +916,9 @@ def test_mgmt_default_no_iam_full_access(tmp_path):
 
 @needs_task
 def test_mgmt_rerun_on_existing_roles_without_policy_converges(tmp_path):
-    """A failed earlier run left the 8 roles with no scoped policy: the re-run creates it."""
+    """A failed earlier run left the 9 roles with no scoped policy: the re-run creates it."""
     b = harness(tmp_path)
-    roles = [f"pfx-cluster-mgmt-{s}" for s in ("ec2", "eks", "iam", "ecr", "s3", "dynamodb", "secretsmanager", "rds")]
+    roles = [f"pfx-cluster-mgmt-{s}" for s in ("ec2", "eks", "iam", "ecr", "s3", "dynamodb", "secretsmanager", "rds", "sqs")]
     seed_state(tmp_path, roles=roles)
     r, out, log = run(tmp_path, b, "mgmt")
     assert r.returncode == 0, out
@@ -970,9 +970,10 @@ def test_mgmt_byo_roles_are_used_as_is(tmp_path):
                and " get-role " not in c and "list-attached" not in c]
     assert not touched, touched
     assert not calls_of(log, "create-policy"), log
-    assert len(calls_of(log, "create-role")) == 6, log
-    # rds is not BYO here, so its inline KMS policy is still put
+    assert len(calls_of(log, "create-role")) == 7, log
+    # rds and sqs are not BYO here, so their inline policies are still put
     assert [p for p in calls_of(log, "put-role-policy") if "pfx-cluster-mgmt-rds" in p]
+    assert [p for p in calls_of(log, "put-role-policy") if "pfx-cluster-mgmt-sqs" in p]
 
 
 @needs_task

@@ -1,0 +1,45 @@
+{{- if .Values.doraDeploymentTracking.enabled }}
+# Argo Events EventBus that carries DORA deployment events: each spoke's rollout events,
+# from its EventSource to its Sensor (devlake-spoke-queue addon, which sets
+# eventBusName: dora-deployment-events). Named rather than `default`, so nothing else in
+# this namespace lands on it by accident. Same spec as the team namespaces' bus
+# (platform/backstage/templates/cicd-pipeline/skeleton/manifests/bus.yaml).
+apiVersion: argoproj.io/v1alpha1
+kind: EventBus
+metadata:
+  name: dora-deployment-events
+  namespace: {{ .Values.namespace | default "devlake" }}
+  labels:
+    app.kubernetes.io/part-of: devlake
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  jetstream:
+    version: latest
+    replicas: 3
+    containerTemplate:
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "256Mi"
+        limits:
+          memory: "512Mi"
+---
+# One EventBus pod at a time, so a drain or consolidation keeps JetStream quorum
+# (2 of 3). AlwaysAllow: a pod that isn't Ready never blocks the drain. Same as the
+# cicd-pipeline RGD's eventbus-pdb, scoped to this bus by its eventbus-name label.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: dora-deployment-events-pdb
+  namespace: {{ .Values.namespace | default "devlake" }}
+  labels:
+    app.kubernetes.io/part-of: devlake
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      controller: eventbus-controller
+      eventbus-name: dora-deployment-events
+{{- end }}
