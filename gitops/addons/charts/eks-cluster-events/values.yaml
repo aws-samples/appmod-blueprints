@@ -41,6 +41,8 @@ events:
   managedUpdates: true
 
 queue:
+  # Seconds, quoted or not (the chart renders them as integer strings): retention 60-1209600,
+  # visibility timeout 0-43200, as SQS accepts.
   messageRetentionPeriod: "345600"
   visibilityTimeout: "60"
   maxReceiveCount: 5
