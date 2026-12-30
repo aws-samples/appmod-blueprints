@@ -15,7 +15,9 @@ The fix has three parts, all tested here:
   * the init container's SQL, run for real against Postgres (skipped without docker).
 
 `kubectl` is a fake on PATH that simulates the Deployment, its pods and the lock tables
-(state in a JSON file); `sleep` is a no-op. The task's cmds are read from the Taskfile and
+(state in a JSON file); `sleep` is a no-op. For `kubectl exec`, the fake runs the script's
+own node snippet locally (when node is on PATH) with `http.get` replaced by a canned
+catalog answer, so the JSON body check is exercised, not mirrored. The task's cmds are read from the Taskfile and
 run with bash, so `test_task_repairs_duplicated_lock` fails on the old task. No AWS.
 
 Run:  python -m pytest workshop/scripts/tests/test_backstage_restart_migration_lock.py -q
@@ -44,7 +46,7 @@ BEFORE, AFTER = "2026-01-01T10:04:00Z", "2026-01-01T10:06:00Z"
 
 # Fake kubectl: a tiny simulation of the backstage namespace.
 FAKE_KUBECTL = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, shutil, subprocess, sys
 P = os.environ["SIM_STATE"]
 s = json.load(open(P))
 argv = sys.argv[1:]
@@ -81,6 +83,32 @@ def new_pod():
     return {"name": "backstage-%d" % s["seq"], "start": "2026-01-01T11:%02d:00Z" % s["seq"],
             "deleting": False, "phase": "failed" if broken else "initialized",
             "polls_to_init": 0}
+
+HOOK = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "fake-http.js")
+
+WEB_PAGE = "<!doctype html><html><head><title>Backstage</title></head><body></body></html>"
+
+def catalog_answer(p, path):
+    """(status, body) the pod's port 7007 would return for path. 0 = no answer."""
+    if not p or p["phase"] != "initialized":
+        return 503, "Service Unavailable"
+    if s["catalog_down"]:
+        return 0, ""
+    if s["catalog_web_page"] or not path.startswith("/api/"):
+        # The frontend answers any non-API path (the /backstage/... base path included) with
+        # its web page and 200, which is what the issue saw.
+        return 200, WEB_PAGE
+    if s["catalog_body"] is not None:
+        return 200, s["catalog_body"]
+    if "/by-name/" in path:
+        name = path.rsplit("/", 1)[1]
+        if not s["template_present"]:
+            return 404, json.dumps({"error": {"name": "NotFoundError",
+                                              "message": "No entity named '%s' found" % name}})
+        return 200, json.dumps({"apiVersion": "scaffolder.backstage.io/v1beta3", "kind": "Template",
+                                "metadata": {"name": name, "namespace": "default"}})
+    items = [{"kind": "Template", "metadata": {"name": "x"}}] if s["catalog_items"] else []
+    return 200, json.dumps({"items": items, "totalItems": len(items), "pageInfo": {}})
 
 if args[:3] == ["get", "deploy", "backstage"]:
     if not s["deploy"] and s["deploy_after"] > 0:
@@ -123,10 +151,34 @@ elif args[:1] == ["logs"]:
                 p["phase"] = "initialized"
 elif args[:1] == ["exec"]:
     p = pod(args[1])
-    path = args[-1]
+    cmd = args[args.index("--") + 1:]  # node -e <snippet> <path> [<template>]
+    path, want = cmd[3], (cmd[4] if len(cmd) > 4 else "")
     s["catalog_paths"].append(path)
-    ok = p and p["phase"] == "initialized" and (s["template_present"] or "by-name" not in path)
-    out = "200\n" if ok else "503\n"
+    status, body = catalog_answer(p, path)
+    if shutil.which("node") and not os.environ.get("FAKE_NO_NODE"):
+        seen = P + ".http-seen"
+        r = subprocess.run(["node", "-r", HOOK, *cmd[1:]], capture_output=True, text=True,
+                           env=dict(os.environ, FAKE_HTTP_STATUS=str(status), FAKE_HTTP_BODY=body,
+                                    FAKE_HTTP_SEEN=seen, BACKEND_SECRET="test-secret"))
+        out = r.stdout
+        if os.path.exists(seen):
+            s["http_seen"].append(json.load(open(seen)))
+    else:
+        # shortcut: mirror of the snippet for hosts without node; the node path is the real test.
+        if status == 0:
+            v = "none"
+        elif status != 200:
+            v = "http"
+        else:
+            try:
+                j = json.loads(body)
+                if want:
+                    v = "ok" if j.get("kind") == "Template" and j.get("metadata", {}).get("name") == want else "wrong-entity"
+                else:
+                    v = "ok" if j.get("items") else "no-items"
+            except ValueError:
+                v = "not-json"
+        out = "%03d %s\n" % (status, v)
 elif args[:1] == ["patch"]:
     s["strategy"] = "Recreate"
 elif args[:2] == ["rollout", "restart"]:
@@ -150,13 +202,42 @@ sys.exit(rc)
 '''
 
 
+# Preloaded into the script's node snippet: http.get returns FAKE_HTTP_STATUS/FAKE_HTTP_BODY
+# (status 0 = connection error) and records what the snippet requested.
+FAKE_HTTP_JS = r'''
+const http = require("http");
+const fs = require("fs");
+const { EventEmitter } = require("events");
+http.get = function (opts, cb) {
+  fs.writeFileSync(process.env.FAKE_HTTP_SEEN, JSON.stringify({
+    host: opts.host, port: opts.port, path: opts.path,
+    auth: (opts.headers || {}).Authorization || "" }));
+  const req = new EventEmitter();
+  req.destroy = (e) => req.emit("error", e || new Error("destroyed"));
+  const status = Number(process.env.FAKE_HTTP_STATUS);
+  process.nextTick(() => {
+    if (status === 0) { req.emit("error", new Error("ECONNRESET")); return; }
+    const res = new EventEmitter();
+    res.statusCode = status;
+    res.setEncoding = () => res;
+    res.resume = () => res;
+    cb(res);
+    res.emit("data", process.env.FAKE_HTTP_BODY || "");
+    res.emit("end");
+  });
+  return req;
+};
+'''
+
+
 def _state(**over):
     st = {"deploy": True, "strategy": "Recreate", "init_containers": _chart_init_containers(),
           "kc_finished": KC_DONE, "locks": {"backstage_plugin_proxy.lock": 1},
           "pods": [{"name": "backstage-0", "start": BEFORE, "deleting": False,
                     "phase": "initialized", "polls_to_init": 0}],
           "seq": 0, "always_fail": False, "template_present": True,
-          "calls": [], "restarts": [], "catalog_paths": [],
+          "catalog_web_page": False, "catalog_body": None, "catalog_items": True, "catalog_down": False,
+          "calls": [], "restarts": [], "catalog_paths": [], "http_seen": [],
           "backstage_app": True, "hub_labels": {"enable_backstage": "true"}, "deploy_after": 0,
           "appearing_pod": {"name": "backstage-new", "start": AFTER, "deleting": False,
                             "phase": "starting", "polls_to_init": 2}}
@@ -169,6 +250,7 @@ def _env(tmp_path, state):
     bindir.mkdir(exist_ok=True)
     (bindir / "kubectl").write_text(FAKE_KUBECTL)
     (bindir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    (bindir / "fake-http.js").write_text(FAKE_HTTP_JS)
     for f in ("kubectl", "sleep"):
         (bindir / f).chmod(0o755)
     sim = tmp_path / "state.json"
@@ -287,9 +369,68 @@ def test_missing_gate_template_fails_loud(tmp_path):
     res, out = _run_script(tmp_path, st, GATE_TIMEOUT="30")
     assert res.returncode == 1
     assert len(out["restarts"]) == 1
-    assert "HTTP 503" in res.stderr
-    assert all(p.endswith("/backstage/api/catalog/entities/by-name/template/default/cicd-pipeline-gitops")
-               for p in out["catalog_paths"]), out["catalog_paths"]
+    assert "HTTP 404 (http)" in res.stderr
+    # The backend API path, without the /backstage base path where the web page answers 200
+    # for anything (#1433).
+    assert out["catalog_paths"] and all(
+        p == "/api/catalog/entities/by-name/template/default/cicd-pipeline-gitops"
+        for p in out["catalog_paths"]), out["catalog_paths"]
+
+
+def _initialized_after():
+    return [{"name": "backstage-0", "start": AFTER, "deleting": False,
+             "phase": "initialized", "polls_to_init": 0}]
+
+
+def test_web_page_with_200_does_not_pass_the_gate(tmp_path):
+    """#1433: the template is missing but every path answers the web page with 200. The
+    gate used to accept any 200; it must read the body and fail."""
+    st = _state(template_present=False, catalog_web_page=True, pods=_initialized_after())
+    res, out = _run_script(tmp_path, st, GATE_TIMEOUT="30")
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "gate passed" not in res.stdout
+    assert "HTTP 200 (not-json)" in res.stderr
+
+
+def test_other_entity_with_200_does_not_pass_the_gate(tmp_path):
+    body = json.dumps({"kind": "Component", "metadata": {"name": "cicd-pipeline-gitops"}})
+    st = _state(catalog_body=body, pods=_initialized_after())
+    res, _ = _run_script(tmp_path, st, GATE_TIMEOUT="30")
+    assert res.returncode == 1 and "HTTP 200 (wrong-entity)" in res.stderr, res.stderr
+    body = json.dumps({"kind": "Template", "metadata": {"name": "another-template"}})
+    d = tmp_path / "other-name"; d.mkdir()
+    res, _ = _run_script(d, _state(catalog_body=body, pods=_initialized_after()), GATE_TIMEOUT="30")
+    assert res.returncode == 1 and "HTTP 200 (wrong-entity)" in res.stderr, res.stderr
+
+
+def test_without_gate_template_the_catalog_must_return_an_entity(tmp_path):
+    st = _state(catalog_items=False, pods=_initialized_after())
+    res, out = _run_script(tmp_path, st, GATE_TEMPLATE="", GATE_TIMEOUT="30")
+    assert res.returncode == 1 and "HTTP 200 (no-items)" in res.stderr, res.stderr
+    assert set(out["catalog_paths"]) == {"/api/catalog/entities/by-query?limit=1"}
+    d = tmp_path / "with-items"; d.mkdir()
+    res, out = _run_script(d, _state(pods=_initialized_after()), GATE_TEMPLATE="")
+    assert res.returncode == 0 and "gate passed" in res.stdout, res.stdout + res.stderr
+
+
+def test_truncated_json_or_no_answer_fails(tmp_path):
+    res, _ = _run_script(tmp_path, _state(catalog_body="{not json", pods=_initialized_after()),
+                         GATE_TIMEOUT="30")
+    assert res.returncode == 1 and "HTTP 200 (not-json)" in res.stderr, res.stderr
+    d = tmp_path / "down"; d.mkdir()
+    res, _ = _run_script(d, _state(catalog_down=True, pods=_initialized_after()), GATE_TIMEOUT="30")
+    assert res.returncode == 1 and "HTTP 000 (none)" in res.stderr, res.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not on PATH")
+def test_snippet_reads_port_7007_with_the_token(tmp_path):
+    """The real node snippet ran (not the mirror) and sent the in-pod token to the backend."""
+    res, out = _run_script(tmp_path, _state(pods=_initialized_after()))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert out["http_seen"], "the node snippet did not run"
+    seen = out["http_seen"][-1]
+    assert seen == {"host": "127.0.0.1", "port": 7007, "auth": "Bearer test-secret",
+                    "path": "/api/catalog/entities/by-name/template/default/cicd-pipeline-gitops"}, seen
 
 
 def test_catalog_read_is_authenticated_inside_the_pod(tmp_path):
