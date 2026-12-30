@@ -274,8 +274,10 @@ The `kind-crossplane`, `kind-kro-ack` and `terraform` provider Taskfiles export
 `aws`/`kubectl`/`helm` call so local multi-account users get consistent credential
 targeting.
 
-**ACK credentials in `kind-kro-ack`.** `credentials:refresh` writes the identity the
-bootstrap ACK controllers run with into `ack-system/aws-credentials`:
+**Controller credentials in `kind-kro-ack` and `kind-crossplane`.** `credentials:refresh`
+writes the identity the bootstrap controllers run with into a secret:
+`ack-system/aws-credentials` for ACK, `crossplane-system/aws-credentials` for Crossplane.
+Both providers pick the source in the same order:
 
 | `aws.profile` | Source |
 |---------------|--------|
@@ -285,8 +287,15 @@ bootstrap ACK controllers run with into `ack-system/aws-credentials`:
 
 Whatever the source, the resolved account must equal `aws.accountId` (when it is a
 12-digit id), otherwise the task fails without writing the secret.
+A wrong-account secret does not survive re-runs either: in `kind-kro-ack`,
 `credentials:check-and-refresh` also refreshes a secret that is valid but on another
-account, so a wrong-account secret does not survive re-runs. On an EC2 instance authenticated by an **instance role**,
+account; in `kind-crossplane`, `credentials:setup` always runs `credentials:refresh`.
+
+`kind-crossplane:destroy` starts with `credentials:refresh`, so it stops before deleting
+anything when the credentials are not on `aws.accountId`. If the hub really is in the other
+account, set `aws.accountId` (and `aws.profile`) to that account before the teardown.
+
+On an EC2 instance authenticated by an **instance role**,
 there is usually no `[default]` profile in `~/.aws/config`, so a bare
 `AWS_PROFILE=default` fails (`config profile (default) could not be found`) and the
 credential chain never falls through to IMDS.
