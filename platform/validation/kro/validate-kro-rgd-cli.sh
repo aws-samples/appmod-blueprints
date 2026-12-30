@@ -17,7 +17,7 @@ NC='\033[0m' # No Color
 # RGD_PATH: defaults to the cicd-pipeline RGD in this repository.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 KRO_PATH="${KRO_PATH:-}"
-RGD_PATH="${RGD_PATH:-$REPO_ROOT/gitops/addons/charts/kro/resource-groups/cicd-pipeline/cicd-pipeline.yaml}"
+RGD_PATH="${RGD_PATH:-$REPO_ROOT/gitops/addons/charts/kro/resource-groups/manifests/cicd-pipeline/cicd-pipeline.yaml}"
 
 # Function to print colored output
 print_status() {
