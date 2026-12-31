@@ -71,7 +71,7 @@ backstage_get_token() (
     -H "X-Requested-With: XMLHttpRequest" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s2.txt" -o /dev/null 2>/dev/null || true
 
-  local KC_URL FORM_ACTION CALLBACK
+  local KC_URL FORM_ACTION CALLBACK RC=0
   KC_URL=$(grep -i "^location:" "${BS_TMP}/_bs_s2.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
   [ -n "${KC_URL}" ] || _bs_fail "login step 2 (start OIDC)" "Backstage returned no redirect to Keycloak"
 
@@ -88,9 +88,9 @@ backstage_get_token() (
     -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     --data-urlencode "username=user1" \
     --data-urlencode "password@-" \
-    --max-redirs 0 -D "${BS_TMP}/_bs_s4.txt" -o /dev/null 2>/dev/null || true
+    --max-redirs 0 -D "${BS_TMP}/_bs_s4.txt" -o /dev/null 2>/dev/null || RC=$?
   CALLBACK=$(grep -i "^location:" "${BS_TMP}/_bs_s4.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
-  [ -n "${CALLBACK}" ] || _bs_fail "login step 4 (submit credentials)" "Keycloak returned no redirect to Backstage (check USER1_PASSWORD)"
+  [ -n "${CALLBACK}" ] || _bs_fail "login step 4 (submit credentials)" "Keycloak returned no redirect to Backstage (check USER1_PASSWORD; curl exit ${RC})"
 
   # Step 5: Hit the callback (handler/frame) with the preserved session cookie. Backstage
   # exchanges the code and embeds the identity token in the returned HTML frame, which the
