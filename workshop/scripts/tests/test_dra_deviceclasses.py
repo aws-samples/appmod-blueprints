@@ -42,7 +42,7 @@ def render(tmp_path, version, dra=None):
     assert out.returncode == 0, out.stderr
     docs = [d for d in yaml.safe_load_all(out.stdout) if d]
     assert any(d["kind"] == "NodePool" for d in docs), "the rest of the chart must still render"
-    return [d for d in docs if d["apiVersion"].startswith("resource.k8s.io/")]
+    return [d for d in docs if d["apiVersion"].split("/")[0] == "resource.k8s.io"]
 
 
 def enabled(*classes, extended=False):
