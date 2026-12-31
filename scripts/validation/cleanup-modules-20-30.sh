@@ -98,7 +98,7 @@ for entity in "component:default/rust-cicd-pipeline" "component:default/java-cic
   NAME=$(echo $NS_NAME | cut -d/ -f2)
   
   # Unregister entity
-  ENTITY_UID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
+  ENTITY_UID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
     -H @- | jq -r '.metadata.uid // empty')
   
   if [ -n "$ENTITY_UID" ]; then
