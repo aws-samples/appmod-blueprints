@@ -90,9 +90,9 @@ spec:
     status:
       ruleArn: ${rule.status.ackResourceMetadata.arn}
       eventPattern: ${rule.spec.eventPattern}
-      queueArn: ${queue.status.queueARN}
+      queueArn: ${queue.status.ackResourceMetadata.arn}
       queueUrl: ${queue.status.queueURL}
-      dlqArn: ${dlq.status.queueARN}
+      dlqArn: ${dlq.status.ackResourceMetadata.arn}
       # Deterministic names: the optional resources are not referenced from status.
       logGroupName: '${schema.spec.?logs.?enabled.orValue(false) ? "/aws/events/" + schema.spec.resourcePrefix + "-" + schema.metadata.name : ""}'
       alertTopicArn: '${schema.spec.?alerts.?enabled.orValue(false) ? "arn:aws:sns:" + schema.spec.region + ":" + schema.spec.accountId + ":" + schema.spec.resourcePrefix + "-" + schema.metadata.name + "-alerts" : ""}'
@@ -223,7 +223,7 @@ spec:
           receiveMessageWaitTimeSeconds: "20"
           sqsManagedSSEEnabled: "true"
           redrivePolicy: >-
-            {"deadLetterTargetArn":"${dlq.status.queueARN}","maxReceiveCount":${string(schema.spec.?queue.?maxReceiveCount.orValue(5))}}
+            {"deadLetterTargetArn":"${dlq.status.ackResourceMetadata.arn}","maxReceiveCount":${string(schema.spec.?queue.?maxReceiveCount.orValue(5))}}
           policy: >-
             {"Version":"2012-10-17","Statement":[{"Sid":"AllowEksClusterEventsRule","Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}"},"StringEquals":{"aws:SourceAccount":"${schema.spec.accountId}"}}}]}
           tags:
@@ -306,8 +306,8 @@ spec:
             schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",")).join(",") +
             ']}'}
           targets: >-
-            ${[{"id": "sqs", "arn": queue.status.queueARN, "deadLetterConfig": {"arn": dlq.status.queueARN}}] +
-            (schema.spec.?logs.?enabled.orValue(false) ? [{"id": "logs", "arn": "arn:aws:logs:" + schema.spec.region + ":" + schema.spec.accountId + ":log-group:/aws/events/" + schema.spec.resourcePrefix + "-" + schema.metadata.name, "deadLetterConfig": {"arn": dlq.status.queueARN}}] : [])}
+            ${[{"id": "sqs", "arn": queue.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}] +
+            (schema.spec.?logs.?enabled.orValue(false) ? [{"id": "logs", "arn": "arn:aws:logs:" + schema.spec.region + ":" + schema.spec.accountId + ":log-group:/aws/events/" + schema.spec.resourcePrefix + "-" + schema.metadata.name, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}] : [])}
           tags:
             - key: platform.gitops.io/prefix
               value: ${schema.spec.resourcePrefix}
@@ -372,7 +372,7 @@ spec:
             schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",")).join(",") +
             ']}'}
           targets: >-
-            ${[{"id": "sns", "arn": topic.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.queueARN}}]}
+            ${[{"id": "sns", "arn": topic.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}]}
           tags:
             - key: platform.gitops.io/prefix
               value: ${schema.spec.resourcePrefix}

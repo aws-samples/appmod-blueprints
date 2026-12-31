@@ -272,7 +272,10 @@ forwarder would plug in the same way:
 
    The chart refuses an account id that is not 12 digits, a name that makes the IAM role or a
    rule name longer than 64 characters, an invalid cluster name, both event groups off, a log
-   retention CloudWatch Logs does not accept, an unknown key and a duplicate name.
+   retention CloudWatch Logs does not accept, queue seconds that are not a whole number in the
+   SQS range, an unknown key, a duplicate name, and a name whose derived names belong to another
+   instance (`ev` and `ev-dlq` would share the queue `<prefix>-ev-dlq`, `ev` and `ev-alerts` the
+   rule `<prefix>-ev-alerts`; the `-alerts` name is reserved even with alerts off).
 
 3. Check: `kubectl -n eks-cluster-events get eksclusterevents` shows `ruleArn`, `queueUrl`,
    `dlqArn`, `eventPattern`, and `logGroupName` / `alertTopicArn` when enabled.

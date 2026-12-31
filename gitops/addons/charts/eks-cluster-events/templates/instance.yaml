@@ -16,6 +16,11 @@ failing the dry run.
 {{- $seen := dict -}}
 {{- $pairs := dict -}}
 {{- $regionRe := "^[a-z]{2}(-[a-z]+)+-[0-9]+$" -}}
+{{- /* Kubernetes names this chart's instances derive, per ACK kind in the namespace (the AWS
+names are the same strings): instance A and an instance named "A-dlq" or "A-alerts" would
+otherwise both own <prefix>-A-dlq (queue) or <prefix>-A-alerts (rule). The -alerts rule is
+reserved even with alerts off, so turning alerts on later cannot create a collision. */ -}}
+{{- $claimed := dict -}}
 {{- range .Values.instances }}
 {{- /* Field by field with hasKey: sprig mergeOverwrite does not let false or [] override a default. */ -}}
 {{- $in := . -}}
@@ -36,6 +41,10 @@ failing the dry run.
 {{- $fwd := default list (index $in "forwardFrom") -}}
 {{- if not (kindIs "slice" $fwd) }}{{ fail (printf "instance %q: forwardFrom must be a list of Regions" $name) }}{{ end -}}
 {{- $base := printf "%s-%s" $prefix $name -}}
+{{- range list (printf "Queue %s" $base) (printf "Queue %s-dlq" $base) (printf "Rule %s" $base) (printf "Rule %s-alerts" $base) }}
+{{- if hasKey $claimed . }}{{ fail (printf "instances %q and %q both derive the %s: rename one" (get $claimed .) $name .) }}{{ end -}}
+{{- $_ := set $claimed . $name -}}
+{{- end }}
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $base) }}{{ fail (printf "%q (resourcePrefix-name) must be lowercase letters, digits and hyphens" $base) }}{{ end -}}
 {{- $role := printf "%s-cluster-mgmt-evb-%s" $prefix $name -}}
 {{- if gt (len $role) 64 }}{{ fail (printf "IAM role name %q is longer than 64 characters: shorten the instance name" $role) }}{{ end -}}
@@ -68,6 +77,17 @@ detail-types; the rest is the resources filter, repeated for each Region. */ -}}
 {{- end }}
 {{- if gt (int $plen) 4096 }}{{ fail (printf "instance %q: the event pattern would exceed 4096 characters (%d Regions x %d cluster filters): use fewer names, or a shorter common prefix" $name (len (prepend $fwd $iregion)) (max 1 (len $filters))) }}{{ end -}}
 {{- if not (or $i.events.lifecycle $i.events.managedUpdates) }}{{ fail (printf "instance %q: events.lifecycle and events.managedUpdates are both false, the rule would match nothing" $name) }}{{ end -}}
+{{- /* SQS attributes are integer strings. An unquoted 1209600 in a values file is a float64 to
+Helm and `toString` would give "1.2096e+06", so convert through int64 and check the range. */ -}}
+{{- $sqs := dict -}}
+{{- range $k, $b := dict "messageRetentionPeriod" (list 60 1209600) "visibilityTimeout" (list 0 43200) }}
+{{- $raw := index $i.queue $k -}}
+{{- if or (kindIs "bool" $raw) (and (kindIs "string" $raw) (not (regexMatch "^[0-9]+$" $raw))) }}{{ fail (printf "instance %q: queue.%s %v is not a whole number of seconds" $name $k $raw) }}{{ end -}}
+{{- $v := int64 $raw -}}
+{{- if ne (float64 $raw) (float64 $v) }}{{ fail (printf "instance %q: queue.%s %v is not a whole number of seconds" $name $k $raw) }}{{ end -}}
+{{- if or (lt $v (int64 (index $b 0))) (gt $v (int64 (index $b 1))) }}{{ fail (printf "instance %q: queue.%s %d is outside the SQS range %v-%v seconds" $name $k $v (index $b 0) (index $b 1)) }}{{ end -}}
+{{- $_ := set $sqs $k ($v | toString) -}}
+{{- end }}
 {{- if not (has (int $i.logs.retentionDays) $retention) }}{{ fail (printf "instance %q: logs.retentionDays %v is not a CloudWatch Logs retention value (1, 3, 5, 7, 14, 30, ...)" $name $i.logs.retentionDays) }}{{ end }}
 ---
 apiVersion: kro.run/v1alpha1
@@ -91,8 +111,8 @@ spec:
     lifecycle: {{ $i.events.lifecycle }}
     managedUpdates: {{ $i.events.managedUpdates }}
   queue:
-    messageRetentionPeriod: {{ $i.queue.messageRetentionPeriod | toString | quote }}
-    visibilityTimeout: {{ $i.queue.visibilityTimeout | toString | quote }}
+    messageRetentionPeriod: {{ $sqs.messageRetentionPeriod | quote }}
+    visibilityTimeout: {{ $sqs.visibilityTimeout | quote }}
     maxReceiveCount: {{ int $i.queue.maxReceiveCount }}
   logs:
     enabled: {{ $i.logs.enabled }}

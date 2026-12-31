@@ -9,6 +9,7 @@ targets before the rule and never takes a rule it does not own.
 
 Run:  python -m pytest workshop/scripts/tests/test_eks_cluster_events.py -q
 """
+import glob
 import json
 import os
 import re
@@ -257,11 +258,24 @@ def test_optional_nodes_share_their_gate(nodes):
     assert "loggroup." not in rule and "topic." not in rule
 
 
+def test_rgds_read_queue_arns_from_ack_resource_metadata():
+    # Found by a live run: sqs-controller v1.11.0 declares status.queueARN in the Queue CRD but
+    # never sets it (the QueueArn attribute goes to status.ackResourceMetadata.arn), so a read of
+    # queueARN leaves kro waiting ("no such key: queueARN") and the rules are never created.
+    for path in sorted(glob.glob(os.path.join(os.path.dirname(RGD), "*-rgd.yaml"))):
+        text = open(path).read()
+        assert "queueARN" not in text and "queueArn}" not in text, path
+        for node in yaml.safe_load(text)["spec"]["resources"]:
+            if node["template"]["kind"] == "Queue":
+                ref = node["id"] + ".status.ackResourceMetadata.arn"
+                assert ref in text, (path, ref)
+
+
 def test_rule_on_default_bus_with_dlq_on_every_target(nodes):
     for i in ("rule", "alertrule"):
         spec = nodes[i]["template"]["spec"]
         assert spec["eventBusName"] == "default" and spec["state"] == "ENABLED"
-        assert spec["targets"].count('"deadLetterConfig": {"arn": dlq.status.queueARN}') == spec["targets"].count('"id":')
+        assert spec["targets"].count('"deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}') == spec["targets"].count('"id":')
         assert '{"source":["aws.eks"]' in spec["eventPattern"]
 
 
@@ -347,6 +361,64 @@ def test_chart_instances_override_key_by_key(tmp_path):
 def test_chart_refuses_bad_input(tmp_path, values, extra, msg):
     r = helm(*extra, values=values, tmp_path=tmp_path)
     assert r.returncode != 0 and msg in r.stderr, r.stderr
+
+
+def _render_file(tmp_path, text):
+    # Raw YAML (not yaml.safe_dump) so an unquoted 1209600 reaches Helm as a float64, as from a
+    # values file in the fleet overlay.
+    p = tmp_path / "raw.yaml"
+    p.write_text(text)
+    return subprocess.run([HELM, "template", "t", CHART, "--namespace", NS, *CHART_BASE, "-f", str(p)],
+                          capture_output=True, text=True)
+
+
+@needs_helm
+@pytest.mark.parametrize("text,retention,visibility", [
+    ("queue:\n  messageRetentionPeriod: 1209600\n  visibilityTimeout: 43200\n", "1209600", "43200"),
+    ("instances:\n  - name: ev\n    queue: {messageRetentionPeriod: 1209600, visibilityTimeout: 120}\n", "1209600", "120"),
+    ("queue:\n  messageRetentionPeriod: \"86400\"\n", "86400", "60"),
+])
+def test_chart_renders_sqs_seconds_as_integer_strings(tmp_path, text, retention, visibility):
+    r = _render_file(tmp_path, text)
+    assert r.returncode == 0, r.stderr
+    (d,) = [d for d in yaml.safe_load_all(r.stdout) if d]
+    assert d["spec"]["queue"]["messageRetentionPeriod"] == retention
+    assert d["spec"]["queue"]["visibilityTimeout"] == visibility
+    assert "e+" not in r.stdout
+
+
+@needs_helm
+@pytest.mark.parametrize("text,msg", [
+    ("queue:\n  messageRetentionPeriod: 1.5\n", "not a whole number"),
+    ("queue:\n  messageRetentionPeriod: \"4d\"\n", "not a whole number"),
+    ("queue:\n  messageRetentionPeriod: true\n", "not a whole number"),
+    ("queue:\n  messageRetentionPeriod: 30\n", "outside the SQS range"),
+    ("queue:\n  messageRetentionPeriod: 1209601\n", "outside the SQS range"),
+    ("queue:\n  visibilityTimeout: 43201\n", "outside the SQS range"),
+])
+def test_chart_refuses_bad_sqs_seconds(tmp_path, text, msg):
+    r = _render_file(tmp_path, text)
+    assert r.returncode != 0 and msg in r.stderr, r.stderr
+
+
+@needs_helm
+@pytest.mark.parametrize("names,claim", [
+    (["eks-events", "eks-events-dlq"], "Queue acme-eks-events-dlq"),
+    (["eks-events-dlq", "eks-events"], "Queue acme-eks-events-dlq"),
+    (["ev", "ev-alerts"], "Rule acme-ev-alerts"),
+    (["ev-alerts", "ev"], "Rule acme-ev-alerts"),
+])
+def test_chart_refuses_names_whose_derived_names_collide(tmp_path, names, claim):
+    # The -alerts rule is reserved whether or not alerts are on.
+    r = helm(values={"instances": [{"name": n} for n in names]}, tmp_path=tmp_path)
+    assert r.returncode != 0 and claim in r.stderr and "rename one" in r.stderr, r.stderr
+
+
+@needs_helm
+def test_chart_accepts_distinct_derived_names(tmp_path):
+    r = helm(values={"instances": [{"name": "ev"}, {"name": "ev-dev"}, {"name": "ev-prod", "alerts": {"enabled": True}}]},
+             tmp_path=tmp_path)
+    assert r.returncode == 0, r.stderr
 
 
 # ── sweep ──────────────────────────────────────────────────────────────────────
