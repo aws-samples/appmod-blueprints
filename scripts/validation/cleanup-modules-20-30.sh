@@ -108,7 +108,7 @@ for entity in "component:default/rust-cicd-pipeline" "component:default/java-cic
     
     if [ -n "$LOC_REF" ]; then
       # Delete by unregistering location
-      LOC_ID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/locations" \
+      LOC_ID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL "${BACKSTAGE_URL}/api/catalog/locations" \
         -H @- | jq -r ".[] | select(.data.target == \"${LOC_REF#url:}\") | .data.id // empty" 2>/dev/null)
       
       if [ -n "$LOC_ID" ]; then
