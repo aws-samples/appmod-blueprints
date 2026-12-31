@@ -50,16 +50,9 @@ spec:
                 labels:
                   role: pod-identity
               spec:
-                forProvider:
-                  assumeRolePolicy: |
-                    {
-                      "Version": "2012-10-17",
-                      "Statement": [{
-                        "Effect": "Allow",
-                        "Principal": {"Service": "pods.eks.amazonaws.com"},
-                        "Action": ["sts:AssumeRole", "sts:TagSession"]
-                      }]
-                    }
+                # No assumeRolePolicy here: the function ignores `Required` on a role that
+                # already exists, so a policy in the base would become its trust whenever
+                # the patch below cannot be applied.
                 providerConfigRef:
                   name: default
             patches:
