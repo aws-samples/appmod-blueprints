@@ -43,6 +43,8 @@ def task_bin():
 FAKE_CURL = r'''#!/usr/bin/env bash
 C=$(cat "$FAKE_T/clock"); echo "$C curl $*" >> "$FAKE_T/curl.calls"
 get() { cat "$FAKE_T/$1" 2>/dev/null || echo "$2"; }
+# Like the real curl, read what is piped in (a password, a header or a URL).
+case " $* " in *"@- "*|*" -K - "*) cat > /dev/null ;; esac
 out=""; hdr=""; wfmt=""; url=""
 while [ $# -gt 0 ]; do
   case "$1" in

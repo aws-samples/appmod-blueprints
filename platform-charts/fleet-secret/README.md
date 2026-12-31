@@ -78,6 +78,8 @@ and `overlay_repo_url`/`overlay_repo_revision` inherit `hub.fleetRepoURL`/
 `overlay.repoURL` (or `overlay.revision`) still wins, so a genuinely separate
 overlay repo is unaffected — only the fields you leave unset inherit.
 
+`useFleetRepo` is a fallback in `externalSecret` mode (the hub and KRO spokes): an `overlay_repo_url` in the `<cluster>/config` metadata (`<hub>/config` on the hub) wins over it, and then none of the three `overlay_repo_*` values come from the fleet repo.
+
 Without this, the two values had no mechanism keeping them in sync: a stale
 overlay URL/revision fails SILENTLY (bootstrap/clusters-kro.yaml's git generator
 resolves discovery as `or overlay_repo_url fleetRepoURL`, so a wrong-but-non-empty

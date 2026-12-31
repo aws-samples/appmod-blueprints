@@ -46,7 +46,10 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
     -D) hdr="$2"; shift ;;
-    -H) case "$2" in Authorization:*) auth="$2" ;; esac; shift ;;
+    -H) h="$2"; [ "$h" != @- ] || h=$(cat)
+      case "$h" in Authorization:*) auth="$h" ;; esac; shift ;;
+    -K) url=$(sed -n 's/^url = "\(.*\)"$/\1/p'); shift ;;
+    --data-urlencode) case "$2" in *@-) cat > /dev/null ;; esac; shift ;;
     https://*) url="$1" ;;
   esac
   shift
