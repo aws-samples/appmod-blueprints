@@ -264,13 +264,15 @@ Rules that follow:
   `*.aws.upbound.io`, `*.aws.crossplane.io`) applies only where that chart is
   installed, and its ACK check needs `useOpenLibs`, so it cannot be copied to
   the hub as is.
-- **Other CRDs on the hub get no health unless a check is declared.** A custom
-  resource with no health check is excluded from the Application's health, so it
-  does not hold a wave. If one is needed (Crossplane `*.aws.upbound.io`,
-  KubeVela/OAM), add it to an `argocd-cm` in the `argocd` namespace on the hub
-  (labelled `app.kubernetes.io/part-of: argocd`), one key per type in the
-  `resource.customizations.health.<group>_<kind>` form, without
-  `health.lua.useOpenLibs` (always disabled in the capability).
+- **Other CRDs need a check only if Argo CD has no built-in for them.** A custom
+  resource with no built-in or custom check is excluded from the Application's
+  health, so it does not hold a wave. Upstream Argo CD (v3.1.0 and later) ships
+  built-ins for `*.upbound.io` and `*.crossplane.io`, so Crossplane resources are
+  most likely already assessed on the hub (not tested); KubeVela/OAM
+  (`core.oam.dev`) has none. If a check is needed, add it to an `argocd-cm` in
+  the `argocd` namespace on the hub (labelled `app.kubernetes.io/part-of:
+  argocd`), one key per type in the `resource.customizations.health.<group>_<kind>`
+  form, without `health.lua.useOpenLibs` (always disabled in the capability).
 - By default Argo CD 3.x does not persist per-resource health in
   `Application.status.resources` (`controller.resource.health.persist`); read
   the Application's health, and confirm a managed resource with
