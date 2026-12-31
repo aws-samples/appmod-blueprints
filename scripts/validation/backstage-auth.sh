@@ -199,9 +199,9 @@ backstage_template_status() (
   local NAME="${1:-cicd-pipeline-gitops}" TOKEN CODE
   TOKEN=$(backstage_get_token || true)
   CODE=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
-    curl -sLk -o /dev/null -w '%{http_code}' --max-time 20 \
+    curl -sSL -o /dev/null -w '%{http_code}' --max-time 20 \
     -H @- \
-    "${BACKSTAGE_URL}/api/catalog/entities/by-name/template/default/${NAME}" 2>/dev/null || true)
+    "${BACKSTAGE_URL}/api/catalog/entities/by-name/template/default/${NAME}" || true)
   case "$CODE" in [0-9][0-9][0-9]) echo "$CODE" ;; *) echo 000 ;; esac
 )
 
