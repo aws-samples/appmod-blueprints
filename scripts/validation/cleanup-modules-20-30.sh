@@ -118,8 +118,8 @@ for entity in "component:default/rust-cicd-pipeline" "component:default/java-cic
     fi
     
     # Force delete entity
-    printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk -X DELETE "${BACKSTAGE_URL}/api/catalog/entities/by-uid/${ENTITY_UID}" \
-      -H @- 2>/dev/null || true
+    printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL -X DELETE "${BACKSTAGE_URL}/api/catalog/entities/by-uid/${ENTITY_UID}" \
+      -H @- || true
     echo "  Deleted Backstage entity: ${entity}"
   else
     echo "  Entity not found: ${entity}"
