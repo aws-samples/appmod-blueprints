@@ -136,8 +136,8 @@ for repo_name in rust-cicd java-cicd; do
     -H @- | jq -r ".[0].id // empty")
   
   if [ -n "$PROJECT_ID" ] && [ "$PROJECT_ID" != "null" ]; then
-    printf 'Authorization: Bearer %s\n' "${GL_TOKEN}" | curl -sLk -X DELETE "${GITLAB_URL}/api/v4/projects/${PROJECT_ID}" \
-      -H @- 2>/dev/null || true
+    printf 'Authorization: Bearer %s\n' "${GL_TOKEN}" | curl -sSL -X DELETE "${GITLAB_URL}/api/v4/projects/${PROJECT_ID}" \
+      -H @- || true
     echo "  Deleted GitLab project: ${repo_name} (ID: ${PROJECT_ID})"
   else
     echo "  GitLab project not found: ${repo_name}"
