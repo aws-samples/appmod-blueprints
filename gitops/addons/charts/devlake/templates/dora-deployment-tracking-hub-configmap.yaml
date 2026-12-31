@@ -1,0 +1,17 @@
+{{- if .Values.doraDeploymentTracking.enabled }}
+{{- if not .Values.awsAccountId }}
+{{- fail "devlake: awsAccountId is empty (set from the hub cluster secret by the devlake registry entry); the DORA spoke queues need the hub account" }}
+{{- end }}
+# The hub's account, for the DevlakeSpokeQueue instances next to this ConfigMap on the hub
+# (kro externalRef): their consumer role and pod identity association go in it. Each instance
+# is rendered from its spoke's cluster secret, which carries the spoke's account only.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dora-deployment-tracking-hub
+  namespace: {{ .Values.namespace | default "devlake" }}
+  labels:
+    app.kubernetes.io/part-of: devlake
+data:
+  hubAccountId: {{ .Values.awsAccountId | quote }}
+{{- end }}

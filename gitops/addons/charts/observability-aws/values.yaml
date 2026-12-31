@@ -19,6 +19,9 @@ amp:
     oomkill:
       for: "1m"              # how long the condition must hold before firing
       restartThreshold: 3    # restarts within 10m to trip PodFrequentRestarts
+    # DoraDeploymentNotRecorded: a DORA rollout event lost after the hub Sensor's retries.
+    doraDeployment:
+      enabled: true
 
 amg:
   enabled: true
