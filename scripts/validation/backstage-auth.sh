@@ -96,9 +96,10 @@ backstage_get_token() (
   # exchanges the code and embeds the identity token in the returned HTML frame, which the
   # browser flow would postMessage back to the opener. The URL holds the authorization code,
   # so it goes in as a curl config line on stdin (\ and " escaped), not as an argument.
+  RC=0
   printf '%s\n' "${CALLBACK}" | sed 's/[\\"]/\\&/g; s/^/url = "/; s/$/"/' |
-    curl -sL -K - -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || true
-  [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned"
+    curl -sL -K - -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || RC=$?
+  [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned (curl exit ${RC})"
 
   # Step 6: Extract the Backstage identity token from the frame's authResponse payload.
   # An empty token is a failure too: Backstage answers a refused sign-in with an error
