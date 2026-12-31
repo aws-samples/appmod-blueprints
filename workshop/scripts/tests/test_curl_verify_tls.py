@@ -100,6 +100,7 @@ def serve(certs):
     def start(cert):
         s = TLSServer(("127.0.0.1", 0), TLSHandler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certs / f"{cert}.pem", certs / "key.pem")
         s.socket = context.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False)
         s.url = f"https://127.0.0.1:{s.server_port}"
