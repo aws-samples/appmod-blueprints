@@ -7,9 +7,10 @@ echo "============================================"
 echo ""
 
 # --- GitLab token ---
+# curl verifies every certificate. For a private CA, export CURL_CA_BUNDLE=/path/to/ca.pem.
 # Secrets reach curl on stdin, never as an argument: other users can read arguments in ps.
 # The password is URL-encoded, so one with & + or % arrives intact.
-GL_TOKEN=$(printf '%s' "${USER1_PASSWORD}" | curl -sLk "${GITLAB_URL}/oauth/token" \
+GL_TOKEN=$(printf '%s' "${USER1_PASSWORD}" | curl -sSL "${GITLAB_URL}/oauth/token" \
   -d "grant_type=password" --data-urlencode "username=user1" --data-urlencode "password@-" | jq -r '.access_token')
 echo "GitLab token obtained"
 
