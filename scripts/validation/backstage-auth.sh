@@ -181,7 +181,7 @@ backstage_scaffolder() (
   echo "backstage_scaffolder: timed out waiting for task ${TASK_ID} (10-minute polling budget)" >&2
   local last_step
   last_step=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
-    curl -fsSLk --max-time 5 "$task_url/events" -H @- |
+    curl -fsSL --max-time 5 "$task_url/events" -H @- |
     jq -er 'last(.[] | .body.stepId? | strings | select(length > 0))') || last_step=""
   printf '  Last recorded scaffold step: %s\n' "${last_step:-unavailable}" >&2
   echo "${TASK_ID}"; return 1
