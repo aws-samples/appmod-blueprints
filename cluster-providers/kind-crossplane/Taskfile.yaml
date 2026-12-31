@@ -3421,10 +3421,14 @@ tasks:
           }
           # The load balancer controller still has AWS work: an Ingress or Service carries
           # one of its finalizers (ingress.k8s.aws/..., service.k8s.aws/...), or a
-          # TargetGroupBinding is left. An unreachable API reads as no work.
+          # TargetGroupBinding is left. A failed Ingress or Service read counts as busy:
+          # releasing the controller on an API blip would orphan the Ingresses. The final
+          # wait below is bounded, so a read that never succeeds does not hold forever. The
+          # TargetGroupBinding read stays tolerant: its CRD may be absent.
           lb_busy() {
-            F=$( { KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get ingress -A -o jsonpath='{range .items[*]}{.metadata.finalizers}{"\n"}{end}' 2>/dev/null || true
-                   KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get service -A -o jsonpath='{range .items[*]}{.metadata.finalizers}{"\n"}{end}' 2>/dev/null || true; } )
+            F=$(KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get ingress -A -o jsonpath='{range .items[*]}{.metadata.finalizers}{"\n"}{end}' 2>/dev/null) || return 0
+            S=$(KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get service -A -o jsonpath='{range .items[*]}{.metadata.finalizers}{"\n"}{end}' 2>/dev/null) || return 0
+            F="$F $S"
             # (case, not echo | grep -q: under pipefail an early grep exit can fail the pipe)
             case "$F" in *ingress.k8s.aws/*|*service.k8s.aws/*) return 0 ;; esac
             B=$(KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get targetgroupbindings.elbv2.k8s.aws -A -o name 2>/dev/null || true)

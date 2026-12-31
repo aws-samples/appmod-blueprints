@@ -48,9 +48,10 @@ LB_FAKE = base.FAKE_KUBECTL.replace(
     '       "targetgroupbindings.elbv2.k8s.aws": "tgb"}\n'
     'def lb_effect(owner):\n'
     '    lbc = any(x.get("owner") == "aws-load-balancer-controller" for x in st["apps"].values())\n'
-    '    for ing in [i for i in st["k8s"]["ingress"] if owner and i.get("owner") == owner]:\n'
+    '    for kind, ing in [(k, i) for k in ("ingress", "service") for i in st["k8s"][k]\n'
+    '                      if owner and i.get("owner") == owner]:\n'
     '        if lbc:\n'
-    '            st["k8s"]["ingress"].remove(ing)\n'
+    '            st["k8s"][kind].remove(ing)\n'
     '            st["k8s"]["tgb"] = [b for b in st["k8s"]["tgb"] if b.get("ingress") != ing["name"]]\n'
     '            log("alb-deleted", ing["name"], owner)\n'
     '        else:\n'
@@ -64,6 +65,14 @@ LB_FAKE = base.FAKE_KUBECTL.replace(
     'if RAW in K8S:\n'
     '    objs = st["k8s"][K8S[RAW]]\n'
     '    log("get-k8s", K8S[RAW])\n'
+    '    fails = st.get("fail_reads", {})\n'
+    '    if fails.get(K8S[RAW], 0):\n'
+    '        if fails[K8S[RAW]] > 0:\n'
+    '            fails[K8S[RAW]] -= 1\n'
+    '        json.dump(st, open(STATE, "w"))\n'
+    '        log("get-k8s-failed", K8S[RAW])\n'
+    '        sys.stderr.write("error: the server is currently unable to handle the request\\n")\n'
+    '        sys.exit(1)\n'
     '    out = opt("-o") or ""\n'
     '    if verb == "get" and out == "name":\n'
     '        print("\\n".join(RAW + "/" + o["name"] for o in objs))\n'
@@ -73,9 +82,10 @@ LB_FAKE = base.FAKE_KUBECTL.replace(
     '    sys.exit(0)\n'
     'rc = 0\nif verb == "get":', 1,
 )
-assert all(s in LB_FAKE for s in ("RAW = kind", "lb_effect(a.get", "if RAW in K8S:", "def lb_effect"))
+assert all(s in LB_FAKE for s in ("RAW = kind", "get-k8s-failed", "lb_effect(a.get", "if RAW in K8S:", "def lb_effect"))
 
 ING_FIN = ["ingress.k8s.aws/resources"]
+SVC_FIN = ["service.k8s.aws/resources"]
 
 
 def _ingress_owners():
@@ -93,15 +103,19 @@ def _ingress_owners():
 OWNERS = _ingress_owners()
 
 
-def _state(leftover=False):
+def _state(leftover=False, fail_reads=None, lb_kind="ingress"):
+    """lb_kind: what carries the controller's work, Ingresses (ALB) or Services (NLB)."""
     st = base._state()
+    # Reads that fail before they succeed, per kind (ingress, service, tgb); -1 = always.
+    st["fail_reads"] = dict(fail_reads or {})
     del st["apps"][f"{base.POOLS}-{base.HUB}"]  # step 4.7 removed it (see nodepools tests)
     for s in base.SPOKES:
         del st["apps"][f"{base.POOLS}-{s}"]
     del st["appsets"][base.POOLS]
     st["k8s"] = {"ingress": [], "service": [], "tgb": []}
     for owner in OWNERS:
-        st["k8s"]["ingress"].append({"name": owner, "owner": owner, "finalizers": list(ING_FIN)})
+        fin = ING_FIN if lb_kind == "ingress" else SVC_FIN
+        st["k8s"][lb_kind].append({"name": owner, "owner": owner, "finalizers": list(fin)})
         st["k8s"]["tgb"].append({"name": f"k8s-{owner}", "ingress": owner})
     if leftover:  # an Ingress no addon owns: the controller never finishes
         st["k8s"]["ingress"].append({"name": "stray", "owner": "", "finalizers": list(ING_FIN)})
@@ -206,6 +220,45 @@ def test_stray_ingress_bounded_wait_then_deleted(tmp_path):
     assert [e[1] for e in events if e[0] == "alb-orphaned"] == []
 
 
+# A failed Ingress or Service read is not "no work left": the controller stays until a read
+# succeeds. The reads of the first check fail once (an API blip) and nothing is orphaned.
+# The work is carried by Ingresses (ALB) or by Services (NLB), so each read is exercised
+# alone: the other read succeeds and the tolerant TargetGroupBinding read fails too.
+BLIPS = {
+    "all-reads": ("ingress", {"ingress": 1, "service": 1, "tgb": 1}),
+    "ingress-read": ("ingress", {"ingress": 1, "tgb": 1}),
+    "service-read": ("service", {"service": 1, "tgb": 1}),
+}
+
+
+def _blip_state(case):
+    lb_kind, fails = BLIPS[case]
+    return _state(fail_reads=fails, lb_kind=lb_kind)
+
+
+def _assert_nothing_orphaned(events, st):
+    assert any(e[0] == "get-k8s-failed" for e in events), "harness: no read failed"
+    assert [e[1] for e in events if e[0] == "alb-orphaned"] == []
+    assert {e[1] for e in events if e[0] == "alb-deleted"} == set(OWNERS)
+    assert LBC not in st["appsets"] and CLASS not in st["appsets"]
+
+
+@pytest.mark.parametrize("case", sorted(BLIPS))
+def test_failed_read_keeps_the_controller(tmp_path, case):
+    _res, events, st = _run(tmp_path, _blip_state(case))
+    _assert_nothing_orphaned(events, st)
+
+
+def test_read_failing_forever_is_bounded(tmp_path):
+    # An API that never answers holds the controller only for the bounded final wait.
+    res, events, st = _run(tmp_path, _state(fail_reads={"ingress": -1, "service": -1}),
+                           LBC_DRAIN_WAIT="60")
+    waits = [e[1] for e in events if e[0] == "sleep" and e[1] == 10]
+    assert 1 <= len(waits) <= 6, waits
+    assert "deleting it anyway" in res.stdout, res.stdout
+    assert LBC not in st["appsets"] and CLASS not in st["appsets"]
+
+
 def test_deadline_passed_still_deletes_the_lb_stack(tmp_path):
     res, events, st = _run(tmp_path, _state(leftover=True), DESTROY_DEADLINE="1")
     assert LBC not in st["appsets"] and CLASS not in st["appsets"], res.stdout
@@ -283,6 +336,21 @@ def test_crossplane_every_addon_deleted_once(xp_run):
 
 def test_crossplane_stray_ingress_bounded_wait_then_deleted(tmp_path):
     res, events, st = _xp_run(tmp_path, _state(leftover=True), LBC_DRAIN_WAIT="60")
+    waits = [e[1] for e in events if e[0] == "sleep" and e[1] == 10]
+    assert 1 <= len(waits) <= 6, waits
+    assert "deleting it anyway" in res.stdout, res.stdout
+    assert LBC not in st["appsets"] and CLASS not in st["appsets"]
+
+
+@pytest.mark.parametrize("case", sorted(BLIPS))
+def test_crossplane_failed_read_keeps_the_controller(tmp_path, case):
+    _res, events, st = _xp_run(tmp_path, _blip_state(case))
+    _assert_nothing_orphaned(events, st)
+
+
+def test_crossplane_read_failing_forever_is_bounded(tmp_path):
+    res, events, st = _xp_run(tmp_path, _state(fail_reads={"ingress": -1, "service": -1}),
+                              LBC_DRAIN_WAIT="60")
     waits = [e[1] for e in events if e[0] == "sleep" and e[1] == 10]
     assert 1 <= len(waits) <= 6, waits
     assert "deleting it anyway" in res.stdout, res.stdout
