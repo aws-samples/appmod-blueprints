@@ -112,8 +112,8 @@ for entity in "component:default/rust-cicd-pipeline" "component:default/java-cic
         -H @- | jq -r ".[] | select(.data.target == \"${LOC_REF#url:}\") | .data.id // empty" 2>/dev/null)
       
       if [ -n "$LOC_ID" ]; then
-        printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk -X DELETE "${BACKSTAGE_URL}/api/catalog/locations/${LOC_ID}" \
-          -H @- 2>/dev/null || true
+        printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL -X DELETE "${BACKSTAGE_URL}/api/catalog/locations/${LOC_ID}" \
+          -H @- || true
       fi
     fi
     
