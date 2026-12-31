@@ -1,14 +1,11 @@
 {{- if .Values.huggingfaceModels }}
-{{- $resourcePrefix := "peeks" }}
-{{- $accountId := "123456789012" }}
-{{- $region := "us-west-2" }}
-{{- $clusterName := "peeks-hub" }}
-{{- if .Values.global }}
-{{- $resourcePrefix = .Values.global.resourcePrefix | default "peeks" }}
-{{- $accountId = .Values.global.accountId | default "123456789012" }}
-{{- $region = .Values.global.region | default "us-west-2" }}
-{{- $clusterName = .Values.global.clusterName | default "peeks-hub" }}
-{{- end }}
+{{- /* No fallbacks: a guessed prefix, account or region would create roles and bucket names
+       for another stack. */}}
+{{- $global := .Values.global | default dict }}
+{{- $resourcePrefix := required "global.resourcePrefix is required when huggingfaceModels is set" $global.resourcePrefix }}
+{{- $accountId := required "global.accountId is required when huggingfaceModels is set" $global.accountId }}
+{{- $region := required "global.region is required when huggingfaceModels is set" $global.region }}
+{{- $clusterName := required "global.clusterName is required when huggingfaceModels is set" $global.clusterName }}
 {{- /* IAM names are account-wide. A stack with a non-default prefix names its model roles and
        policies <cluster>-<model>-..., so it never adopts (and rewrites) another stack's. The
        default prefix keeps the legacy unprefixed names, so existing stacks keep their roles. */}}
