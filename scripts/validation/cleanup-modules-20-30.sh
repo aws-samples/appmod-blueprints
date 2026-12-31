@@ -103,7 +103,7 @@ for entity in "component:default/rust-cicd-pipeline" "component:default/java-cic
   
   if [ -n "$ENTITY_UID" ]; then
     # Find the location
-    LOC_REF=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
+    LOC_REF=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
       -H @- | jq -r '.metadata.annotations["backstage.io/managed-by-origin-location"] // empty')
     
     if [ -n "$LOC_REF" ]; then
