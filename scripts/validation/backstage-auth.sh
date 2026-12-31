@@ -56,7 +56,7 @@ backstage_get_token() (
   fi
 
   # Step 1: Session cookie
-  curl -sLk -c "${COOKIE_JAR}" "${BACKSTAGE_URL}" -o /dev/null ||
+  curl -sL -c "${COOKIE_JAR}" "${BACKSTAGE_URL}" -o /dev/null ||
     _bs_fail "login step 1 (open Backstage)" "no answer from BACKSTAGE_URL (curl exit $?)"
 
   # Step 2: Start OIDC. MUST persist cookies (-c): /start rotates connect.sid and stores
