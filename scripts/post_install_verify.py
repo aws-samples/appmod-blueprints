@@ -48,7 +48,7 @@ Checks (optional ones SKIP when their feature is not enabled on the hub):
                             an enabled feature without an ingress FAILs
   endpoint.grafana/argocd   managed-service endpoints from the cluster secret serve their app
   keycloak.oidc-discovery   discovery document reachable, issuer matches, JWKS has keys
-  agentgateway.auth         gateway MCP/SSE endpoints answer 401 without a token
+  agentgateway.auth         gateway MCP/SSE endpoints answer 401 or 404 without a token
   external-dns.records      ingress hosts resolve to the ingress load balancer
   ray.operator              KubeRay operator ready, no failed RayCluster
   networkpolicy.enforcement kube-system/amazon-vpc-cni has enable-network-policy-controller
@@ -454,6 +454,7 @@ MANAGED_APPS: Dict[str, Tuple[str, AppSpec]] = {
     "argocd": ("aws_argocd_url", AppSpec((), body=r"<title>\s*Argo CD")),
 }
 AGENTGATEWAY_TOKEN = "agentgateway"
+AGENTGATEWAY_ANON_OK = (401, 404)
 
 
 @dataclass(frozen=True)
@@ -861,13 +862,17 @@ def agentgateway_check(hub_secret: Optional[ClusterSecret], paths: List[IngressP
         return Result("agentgateway.auth", "hub", SKIP, "agent gateway not enabled")
     if not targets:
         return Result("agentgateway.auth", "hub", FAIL, "enable_agent_gateway=true but no ingress routes to the gateway")
+    # 401: the gateway routes the path and its JWT policy rejects the anonymous call.
+    # 404: the gateway has no route for the path (the agent-gateway chart renders the static
+    # /mcp and /sse route only when mcpBackend.targets is set) and its JWT policy runs after
+    # route selection. Either way nothing is reachable without a token; any other code fails.
     fails, oks = [], []
     for t in targets:
         r = fetch("https://" + t, follow=False)
-        (oks if r.status == 401 else fails).append(f"{t}: HTTP {r.status} {r.error or ''}".strip())
+        (oks if r.status in AGENTGATEWAY_ANON_OK else fails).append(f"{t}: HTTP {r.status} {r.error or ''}".strip())
     if fails:
-        return Result("agentgateway.auth", "hub", FAIL, f"{len(fails)} of {len(targets)} not 401 without a token", fails + oks)
-    return Result("agentgateway.auth", "hub", PASS, f"{len(oks)} endpoint(s) answer 401 without a token", oks)
+        return Result("agentgateway.auth", "hub", FAIL, f"{len(fails)} of {len(targets)} not 401/404 without a token", fails + oks)
+    return Result("agentgateway.auth", "hub", PASS, f"{len(oks)} endpoint(s) answer 401 or 404 without a token", oks)
 
 
 Resolver = Callable[[str], List[str]]
