@@ -2380,7 +2380,8 @@ tasks:
 
         # Install required Grafana plugins (X-Ray for trace visualization)
         printf '{{.C_STEP}}▸ Installing AMG plugins (X-Ray)...{{.C_RESET}}\n'
-        curl -s -X POST -H "Authorization: Bearer $AMG_API_KEY" \
+        # Secrets reach curl on stdin, never as an argument: other users can read arguments in ps.
+        printf 'Authorization: Bearer %s\n' "$AMG_API_KEY" | curl -s -X POST -H @- \
           -H "Content-Type: application/json" \
           "https://$AMG_ENDPOINT/api/plugins/grafana-x-ray-datasource/install" 2>/dev/null || true
         echo "X-Ray plugin installed"
@@ -2633,20 +2634,24 @@ tasks:
         # the entire install. This is the last block in the task, so set +e is safe.
         set +e
         KC_PASS=$(aws secretsmanager get-secret-value --secret-id {{.HUB_CLUSTER_NAME}}/keycloak --region {{.AWS_REGION}} --query 'SecretString' --output text | jq -r '.keycloak_admin_password')
-        KC_TOKEN=$(curl -s -X POST "https://{{.KC_DOMAIN}}/keycloak/realms/master/protocol/openid-connect/token" \
+        # Secrets reach curl on stdin, never as an argument: other users can read arguments in ps.
+        # The password is URL-encoded, so one with & + or % arrives intact.
+        KC_TOKEN=$(printf '%s' "$KC_PASS" | curl -s -X POST "https://{{.KC_DOMAIN}}/keycloak/realms/master/protocol/openid-connect/token" \
           -H "Content-Type: application/x-www-form-urlencoded" \
-          -d "grant_type=password&client_id=admin-cli&username=admin&password=$KC_PASS" | jq -r '.access_token')
+          -d "grant_type=password" --data-urlencode "client_id=admin-cli" --data-urlencode "username=admin" \
+          --data-urlencode "password@-" | jq -r '.access_token')
         if [ -n "$KC_TOKEN" ] && [ "$KC_TOKEN" != "null" ]; then
-          KC_CLIENT_ID=$(curl -s "https://{{.KC_DOMAIN}}/keycloak/admin/realms/platform/clients" \
-            -H "Authorization: Bearer $KC_TOKEN" | jq -r '.[] | select(.name=="amazon-managed-grafana" and .protocol=="saml") | .id')
+          KC_CLIENT_ID=$(printf 'Authorization: Bearer %s\n' "$KC_TOKEN" | curl -s "https://{{.KC_DOMAIN}}/keycloak/admin/realms/platform/clients" \
+            -H @- | jq -r '.[] | select(.name=="amazon-managed-grafana" and .protocol=="saml") | .id')
           if [ -n "$KC_CLIENT_ID" ]; then
-            KC_CLIENT=$(curl -s "https://{{.KC_DOMAIN}}/keycloak/admin/realms/platform/clients/$KC_CLIENT_ID" \
-              -H "Authorization: Bearer $KC_TOKEN")
+            KC_CLIENT=$(printf 'Authorization: Bearer %s\n' "$KC_TOKEN" | curl -s "https://{{.KC_DOMAIN}}/keycloak/admin/realms/platform/clients/$KC_CLIENT_ID" \
+              -H @-)
             KC_UPDATED=$(echo "$KC_CLIENT" | jq \
               --arg url "$AMG_ENDPOINT" \
               '.clientId = "https://\($url)/saml/metadata" | .adminUrl = "https://\($url)/login/saml" | .redirectUris = ["https://\($url)/saml/acs"]')
-            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT "https://{{.KC_DOMAIN}}/keycloak/admin/realms/platform/clients/$KC_CLIENT_ID" \
-              -H "Authorization: Bearer $KC_TOKEN" \
+            # The token takes stdin; the client JSON, which holds no secret, stays in -d.
+            HTTP_CODE=$(printf 'Authorization: Bearer %s\n' "$KC_TOKEN" | curl -s -o /dev/null -w "%{http_code}" -X PUT "https://{{.KC_DOMAIN}}/keycloak/admin/realms/platform/clients/$KC_CLIENT_ID" \
+              -H @- \
               -H "Content-Type: application/json" \
               -d "$KC_UPDATED")
             if [ "$HTTP_CODE" = "204" ]; then
