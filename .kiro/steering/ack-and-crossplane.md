@@ -257,18 +257,23 @@ Rules that follow:
   from an `argocd-cm` ConfigMap in the `argocd` namespace, and a custom check for
   a type **overrides** the built-in for that type.
 - **`gitops/addons/configs/argo-cd/values.yaml` does not reach the hub.** It is
-  the values file of the self-managed `argo-cd` chart (`gitops/addons/registry/core.yaml`),
-  and the hub runs with `argocd: false`; nothing in this repo creates `argocd-cm`
-  on the hub. Its `resource.customizations` block (ACK, OAM, `awsblueprints.io`,
-  `*.upbound.io`, `*.crossplane.io`) applies only where that chart is installed.
+  the values file of the self-managed `argo-cd` chart
+  (`gitops/addons/registry/core.yaml`), and the hub runs with `argocd: false`;
+  nothing in this repo creates `argocd-cm` on the hub. Its
+  `resource.customizations` block (ACK, OAM, `awsblueprints.io`,
+  `*.aws.upbound.io`, `*.aws.crossplane.io`) applies only where that chart is
+  installed, and its ACK check needs `useOpenLibs`, so it cannot be copied to
+  the hub as is.
 - **Other CRDs on the hub get no health unless a check is declared.** A custom
   resource with no health check is excluded from the Application's health, so it
-  does not hold a wave. If one is needed (Crossplane `*.upbound.io`, KubeVela/OAM),
-  add it to an `argocd-cm` on the hub, one key per type in the
+  does not hold a wave. If one is needed (Crossplane `*.aws.upbound.io`,
+  KubeVela/OAM), add it to an `argocd-cm` in the `argocd` namespace on the hub
+  (labelled `app.kubernetes.io/part-of: argocd`), one key per type in the
   `resource.customizations.health.<group>_<kind>` form, without
   `health.lua.useOpenLibs` (always disabled in the capability).
-- Argo CD 3.x does not store per-resource health in `Application.status.resources`;
-  read the Application's health, and confirm a managed resource with
+- By default Argo CD 3.x does not persist per-resource health in
+  `Application.status.resources` (`controller.resource.health.persist`); read
+  the Application's health, and confirm a managed resource with
   `kubectl -n <ns> describe <kind>`.
 
 ## Consumer-side copy
