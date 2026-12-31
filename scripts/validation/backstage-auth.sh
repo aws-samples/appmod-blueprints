@@ -66,7 +66,7 @@ backstage_get_token() (
   # request details in session" -> "Missing session cookie".
   # Steps 2 and 4 read a redirect without following it. curl then exits non-zero on
   # success (-L with --max-redirs 0), so check the Location value, not curl's exit code.
-  curl -sLk -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
+  curl -sL -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     "${BACKSTAGE_URL}/api/auth/keycloak-oidc/start?scope=openid%20profile%20email&env=production" \
     -H "X-Requested-With: XMLHttpRequest" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s2.txt" -o /dev/null 2>/dev/null || true
