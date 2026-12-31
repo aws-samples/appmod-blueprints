@@ -84,7 +84,7 @@ backstage_get_token() (
   # Step 4: Submit credentials -> Keycloak issues a 302 back to the Backstage callback
   # Secrets reach curl on stdin, never as an argument: other users can read arguments in
   # ps. printf is a shell builtin, and unlike echo or <<< it adds no newline to the password.
-  printf '%s' "${USER1_PASSWORD}" | curl -sLk -X POST "${FORM_ACTION}" \
+  printf '%s' "${USER1_PASSWORD}" | curl -sL -X POST "${FORM_ACTION}" \
     -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     --data-urlencode "username=user1" \
     --data-urlencode "password@-" \
