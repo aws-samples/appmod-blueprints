@@ -264,7 +264,7 @@ def test_template_status_is_authenticated_and_follows_redirects(tmp_path):
     r = call_helper(tmp_path, env, "backstage_template_status cicd-pipeline-gitops")
     assert r.stdout.strip() == "200", (r.stdout, r.stderr)
     call = [c for c in lines(tmp_path, "curl.calls") if "/api/catalog/" in c][-1]
-    assert "-sLk" in call
+    assert "-sSL" in call
     assert "Authorization: Bearer tok" in call
     assert call.endswith("/backstage/api/catalog/entities/by-name/template/default/cicd-pipeline-gitops")
 
