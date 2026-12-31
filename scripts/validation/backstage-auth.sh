@@ -7,6 +7,9 @@
 #
 # Requires: BACKSTAGE_URL, USER1_PASSWORD
 #
+# curl verifies every certificate. For a private CA, export CURL_CA_BUNDLE=/path/to/ca.pem.
+# "curl exit 60" in a message below means that the certificate was not accepted.
+#
 # Safe to source from an interactive bash or zsh. This file is meant to be
 # sourced, so it must not change the caller's shell options: a top-level
 # `set -euo pipefail` here used to stay on in the caller's terminal, and the next
@@ -53,7 +56,7 @@ backstage_get_token() (
   fi
 
   # Step 1: Session cookie
-  curl -sLk -c "${COOKIE_JAR}" "${BACKSTAGE_URL}" -o /dev/null ||
+  curl -sL -c "${COOKIE_JAR}" "${BACKSTAGE_URL}" -o /dev/null ||
     _bs_fail "login step 1 (open Backstage)" "no answer from BACKSTAGE_URL (curl exit $?)"
 
   # Step 2: Start OIDC. MUST persist cookies (-c): /start rotates connect.sid and stores
@@ -63,17 +66,17 @@ backstage_get_token() (
   # request details in session" -> "Missing session cookie".
   # Steps 2 and 4 read a redirect without following it. curl then exits non-zero on
   # success (-L with --max-redirs 0), so check the Location value, not curl's exit code.
-  curl -sLk -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
+  curl -sL -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     "${BACKSTAGE_URL}/api/auth/keycloak-oidc/start?scope=openid%20profile%20email&env=production" \
     -H "X-Requested-With: XMLHttpRequest" \
     --max-redirs 0 -D "${BS_TMP}/_bs_s2.txt" -o /dev/null 2>/dev/null || true
 
-  local KC_URL FORM_ACTION CALLBACK
+  local KC_URL FORM_ACTION CALLBACK RC=0
   KC_URL=$(grep -i "^location:" "${BS_TMP}/_bs_s2.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
   [ -n "${KC_URL}" ] || _bs_fail "login step 2 (start OIDC)" "Backstage returned no redirect to Keycloak"
 
   # Step 3: Get Keycloak login form
-  curl -sLk "${KC_URL}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_s3.txt" ||
+  curl -sL "${KC_URL}" -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_s3.txt" ||
     _bs_fail "login step 3 (get the Keycloak login page)" "no answer from Keycloak (curl exit $?)"
   FORM_ACTION=$(grep -o 'action="[^"]*"' "${BS_TMP}/_bs_s3.txt" | head -1 | sed 's/action="//;s/"//' | sed 's/&amp;/\&/g') || true
   [ -n "${FORM_ACTION}" ] || _bs_fail "login step 3 (get the Keycloak login page)" "the page has no login form"
@@ -81,21 +84,22 @@ backstage_get_token() (
   # Step 4: Submit credentials -> Keycloak issues a 302 back to the Backstage callback
   # Secrets reach curl on stdin, never as an argument: other users can read arguments in
   # ps. printf is a shell builtin, and unlike echo or <<< it adds no newline to the password.
-  printf '%s' "${USER1_PASSWORD}" | curl -sLk -X POST "${FORM_ACTION}" \
+  printf '%s' "${USER1_PASSWORD}" | curl -sL -X POST "${FORM_ACTION}" \
     -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
     --data-urlencode "username=user1" \
     --data-urlencode "password@-" \
-    --max-redirs 0 -D "${BS_TMP}/_bs_s4.txt" -o /dev/null 2>/dev/null || true
+    --max-redirs 0 -D "${BS_TMP}/_bs_s4.txt" -o /dev/null 2>/dev/null || RC=$?
   CALLBACK=$(grep -i "^location:" "${BS_TMP}/_bs_s4.txt" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n') || true
-  [ -n "${CALLBACK}" ] || _bs_fail "login step 4 (submit credentials)" "Keycloak returned no redirect to Backstage (check USER1_PASSWORD)"
+  [ -n "${CALLBACK}" ] || _bs_fail "login step 4 (submit credentials)" "Keycloak returned no redirect to Backstage (check USER1_PASSWORD; curl exit ${RC})"
 
   # Step 5: Hit the callback (handler/frame) with the preserved session cookie. Backstage
   # exchanges the code and embeds the identity token in the returned HTML frame, which the
   # browser flow would postMessage back to the opener. The URL holds the authorization code,
   # so it goes in as a curl config line on stdin (\ and " escaped), not as an argument.
+  RC=0
   printf '%s\n' "${CALLBACK}" | sed 's/[\\"]/\\&/g; s/^/url = "/; s/$/"/' |
-    curl -sLk -K - -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || true
-  [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned"
+    curl -sL -K - -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" -o "${BS_TMP}/_bs_frame.txt" 2>/dev/null || RC=$?
+  [ -s "${BS_TMP}/_bs_frame.txt" ] || _bs_fail "login step 5 (Backstage callback)" "no page returned (curl exit ${RC})"
 
   # Step 6: Extract the Backstage identity token from the frame's authResponse payload.
   # An empty token is a failure too: Backstage answers a refused sign-in with an error
@@ -132,10 +136,10 @@ backstage_scaffolder() (
   # "backstage_scaffolder: POST ... returned HTTP <code>: <body>".
   local RESP CODE BODY TASK_ID
   RESP=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
-    curl -sLk --max-time 60 -w '\n%{http_code}' -X POST "${BACKSTAGE_URL}/api/scaffolder/v2/tasks" \
+    curl -sSL --max-time 60 -w '\n%{http_code}' -X POST "${BACKSTAGE_URL}/api/scaffolder/v2/tasks" \
     -H @- \
     -H "Content-Type: application/json" \
-    -d "{\"templateRef\": \"${TEMPLATE_REF}\", \"values\": ${VALUES}}" 2>/dev/null || true)
+    -d "{\"templateRef\": \"${TEMPLATE_REF}\", \"values\": ${VALUES}}" || true)
   CODE=$(printf '%s\n' "$RESP" | tail -n 1)
   BODY=$(printf '%s\n' "$RESP" | sed '$d')
   case "$CODE" in [0-9][0-9][0-9]) ;; *) CODE=000 ;; esac
@@ -160,7 +164,7 @@ backstage_scaffolder() (
     if [ "$remaining" -le 0 ]; then break; fi
     request_timeout=$(( remaining < 20 ? remaining : 20 ))
     STATUS=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
-      curl -fsSLk --max-time "$request_timeout" "$task_url" \
+      curl -fsSL --max-time "$request_timeout" "$task_url" \
       -H @- | jq -er '.status | strings') || STATUS=unavailable
     echo "  status: ${STATUS}" >&2
     case "${STATUS}" in
@@ -177,7 +181,7 @@ backstage_scaffolder() (
   echo "backstage_scaffolder: timed out waiting for task ${TASK_ID} (10-minute polling budget)" >&2
   local last_step
   last_step=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
-    curl -fsSLk --max-time 5 "$task_url/events" -H @- |
+    curl -fsSL --max-time 5 "$task_url/events" -H @- |
     jq -er 'last(.[] | .body.stepId? | strings | select(length > 0))') || last_step=""
   printf '  Last recorded scaffold step: %s\n' "${last_step:-unavailable}" >&2
   echo "${TASK_ID}"; return 1
@@ -195,9 +199,9 @@ backstage_template_status() (
   local NAME="${1:-cicd-pipeline-gitops}" TOKEN CODE
   TOKEN=$(backstage_get_token || true)
   CODE=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
-    curl -sLk -o /dev/null -w '%{http_code}' --max-time 20 \
+    curl -sSL -o /dev/null -w '%{http_code}' --max-time 20 \
     -H @- \
-    "${BACKSTAGE_URL}/api/catalog/entities/by-name/template/default/${NAME}" 2>/dev/null || true)
+    "${BACKSTAGE_URL}/api/catalog/entities/by-name/template/default/${NAME}" || true)
   case "$CODE" in [0-9][0-9][0-9]) echo "$CODE" ;; *) echo 000 ;; esac
 )
 
