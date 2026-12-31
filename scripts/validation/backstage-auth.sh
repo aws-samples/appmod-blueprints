@@ -7,6 +7,9 @@
 #
 # Requires: BACKSTAGE_URL, USER1_PASSWORD
 #
+# curl verifies every certificate. For a private CA, export CURL_CA_BUNDLE=/path/to/ca.pem.
+# "curl exit 60" in a message below means that the certificate was not accepted.
+#
 # Safe to source from an interactive bash or zsh. This file is meant to be
 # sourced, so it must not change the caller's shell options: a top-level
 # `set -euo pipefail` here used to stay on in the caller's terminal, and the next
