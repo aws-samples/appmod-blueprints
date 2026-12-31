@@ -164,7 +164,7 @@ backstage_scaffolder() (
     if [ "$remaining" -le 0 ]; then break; fi
     request_timeout=$(( remaining < 20 ? remaining : 20 ))
     STATUS=$(printf 'Authorization: Bearer %s\n' "${TOKEN}" |
-      curl -fsSLk --max-time "$request_timeout" "$task_url" \
+      curl -fsSL --max-time "$request_timeout" "$task_url" \
       -H @- | jq -er '.status | strings') || STATUS=unavailable
     echo "  status: ${STATUS}" >&2
     case "${STATUS}" in
