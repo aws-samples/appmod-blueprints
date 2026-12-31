@@ -161,7 +161,7 @@ def helper_env(tmp_path, post_code, post_body, task_status="completed", processi
         f'    if (( poll <= {processing_polls} )); then echo \'{{"status":"processing"}}\';\n'
         f'    else echo \'{{"status":"{task_status}"}}\'; fi;;\n'
         '  *"/api/catalog/entities/by-name/template/"*)\n'
-        '     case "$*" in *-sLk*) printf 200;; *) printf 302;; esac;;\n'
+        '     case "$*" in *-sL*|*-sSL*) printf 200;; *) printf 302;; esac;;\n'
         '  *) printf 000;;\n'
         'esac\n')
     (b / "sleep").write_text('#!/usr/bin/env bash\necho "sleep $*" >> "$FAKE_T/sleep.calls"\n'
