@@ -4,6 +4,10 @@
 {{- $global := .Values.global | default dict }}
 {{- $resourcePrefix := required "global.resourcePrefix is required when huggingfaceModels is set" $global.resourcePrefix }}
 {{- $accountId := required "global.accountId is required when huggingfaceModels is set" $global.accountId }}
+{{- /* Helm reads an unquoted account ID from a values file as a float (1.23e+11). */}}
+{{- if not (kindIs "string" $accountId) }}
+{{- $accountId = $accountId | int64 | toString }}
+{{- end }}
 {{- $region := required "global.region is required when huggingfaceModels is set" $global.region }}
 {{- $clusterName := required "global.clusterName is required when huggingfaceModels is set" $global.clusterName }}
 {{- /* IAM names are account-wide. A stack with a non-default prefix names its model roles and
