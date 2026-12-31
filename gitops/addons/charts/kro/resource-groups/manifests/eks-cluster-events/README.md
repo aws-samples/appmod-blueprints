@@ -163,10 +163,29 @@ same gated app). In that Region it creates:
   `region`, `resources`), so a consumer reads `region` to know where the cluster is.
 
 The chart refuses a `forwardFrom` Region equal to the entry's own Region, a Region listed twice,
-two entries that forward the same Region to the same hub Region (each event would reach the bus
-twice), a forwarder name that collides with another instance, a role name over 64 characters and
-an event pattern over 4096 characters (the `PutRule` limit; each Region repeats the cluster
-filter). `forwardedRegions` on a raw `EksClusterEvents` object forwards nothing by itself: it
+two entries that forward the same Region to the same hub Region with cluster filters that can
+match the same cluster (each such event would reach the bus twice), a forwarder whose derived
+names (`<prefix>-<name>-fwd-<region>` rule and delivery role, `...-dlq` queue, provisioning
+role) belong to another instance or forwarder, a role name over 64 characters, and an event
+pattern longer than `eventPatternMaxLength`.
+
+- **Event pattern size.** The chart builds the main rule's pattern the way the RGD does and
+  checks its exact length. The default limit is 2,048 characters, the default EventBridge
+  quota "Event pattern size", which is adjustable
+  ([EventBridge quotas](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-quota.html),
+  quota code L-664C5505); the `PutRule` API caps it at 4,096. Each Region repeats the cluster
+  filter: with the 12 detail-types, about 420 characters plus about 60 per cluster filter per Region
+  (more for long names); 8 names in 4 Regions give 2,521. After raising the quota
+  in the hub Region and the forwarded Regions, set `eventPatternMaxLength` (top level of the
+  values) to the new quota.
+- **Two entries forwarding one Region.** Allowed when their filters cannot overlap, for example
+  `namePrefixes: [peeks-spoke-dev]` and `names: [peeks-spoke-prod]`: each event is forwarded by
+  one forwarder only. The check is on the filter strings: two prefixes overlap when one starts
+  with the other, a prefix and a name when the name starts with the prefix, two names when equal.
+  An entry with both lists empty uses `<prefix>-`, which overlaps every filter of the same
+  prefix.
+
+`forwardedRegions` on a raw `EksClusterEvents` object forwards nothing by itself: it
 only widens the patterns, so it needs a forwarder in each listed Region.
 
 **Changing an entry later.**
@@ -200,7 +219,8 @@ Region.
   `time` per cluster.
 - **Duplicates.** Still possible (deduplicate on `detail.eventId`). A Region covered by option 1
   AND forwarded by option 2 sends each event to both queues: that is two consumers, not a
-  duplicate in one queue. The chart prevents two forwarders of the same Region to the same hub.
+  duplicate in one queue. The chart refuses two forwarders of the same Region to the same hub
+  whose cluster filters overlap.
 - **No loop.** A forward rule matches only the cluster ARNs of its own Region, so an event that
   arrived from another Region is never sent on, and EventBridge does not route an event to a
   third Region (`THIRD_REGION_HOP_DETECTED`).

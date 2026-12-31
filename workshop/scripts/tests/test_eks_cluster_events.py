@@ -679,7 +679,7 @@ def test_forwarder_rule_targets_the_hub_bus_with_role_and_dlq(fnodes):
     t = spec["targets"]
     assert '"arn": "arn:aws:events:" + schema.spec.hubRegion + ":" + schema.spec.accountId + ":event-bus/default"' in t
     assert '"roleARN": deliveryrole.status.ackResourceMetadata.arn' in t
-    assert '"deadLetterConfig": {"arn": dlq.status.queueARN}' in t
+    assert '"deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}' in t
     pat = spec["eventPattern"]
     # Only the clusters of its own Region: an event forwarded from elsewhere is never sent on.
     assert "hubRegion" not in pat and pat.count("arn:aws:eks:' + schema.spec.region + ':'") == 3
@@ -727,7 +727,7 @@ def test_chart_forward_from_renders_one_forwarder_per_region(tmp_path):
     ([{"name": "a", "forwardFrom": ["us-east-1"]}, {"name": "a-fwd-us-east-1"}], "used twice"),
     ([{"name": "x" * 23, "forwardFrom": ["ap-southeast-2"]}], "longer than 64"),
     ([{"name": "a", "forwardFrom": ["us-east-1", "us-east-2", "ap-southeast-2", "ap-northeast-1", "sa-east-1"],
-       "clusters": {"names": [f"acme-cluster-{i:02d}" for i in range(12)]}}], "exceed 4096"),
+       "clusters": {"names": [f"acme-cluster-{i:02d}" for i in range(12)]}}], "over eventPatternMaxLength 2048"),
     ([{"name": "a", "forwardfrom": ["us-east-1"]}], "not a known setting"),
 ])
 def test_chart_refuses_bad_region_input(tmp_path, instances, msg):
@@ -815,3 +815,114 @@ def test_reaper_survives_a_failing_region(monkeypatch):
 def test_sweep_context_has_a_regional_client():
     from sweep import context
     assert callable(getattr(context.SweepContext, "regional_client", None))
+
+
+# ── review fixes: pattern size against the 2048 quota, forwarder names, non-overlapping entries ──
+
+DETAIL_TYPES = [
+    "EKS Cluster Creation Started", "EKS Cluster Creation Succeeded", "EKS Cluster Creation Failed",
+    "EKS Cluster Deletion Started", "EKS Cluster Deletion Succeeded", "EKS Cluster Update Started",
+    "EKS Cluster Update Succeeded", "EKS Cluster Update Failed", "EKS Cluster Update Cancelled",
+    "EKS Managed Update Started", "EKS Managed Update Succeeded", "EKS Managed Update Failed"]
+
+
+def _main_pattern(regions, prefixes=(), names=()):
+    """The main rule's pattern as the RGD's CEL builds it (prefixes, then names, per Region)."""
+    res = []
+    for r in regions:
+        if not prefixes and not names:
+            res.append('{"prefix":"arn:aws:eks:%s:%s:cluster/%s-"}' % (r, ACCOUNT, PREFIX))
+        res += ['{"prefix":"arn:aws:eks:%s:%s:cluster/%s"}' % (r, ACCOUNT, p) for p in prefixes]
+        res += ['"arn:aws:eks:%s:%s:cluster/%s"' % (r, ACCOUNT, n) for n in names]
+    return ('{"source":["aws.eks"],"detail-type":[' + ",".join('"%s"' % d for d in DETAIL_TYPES)
+            + '],"resources":[' + ",".join(res) + "]}")
+
+
+# The reviewer's case: 8 cluster names and 3 forwarded Regions (2,273 characters with their names).
+EIGHT = [f"acme-spoke-{env}-{i:02d}" for env in ("dev", "prod") for i in range(1, 5)]
+FWD3 = ["us-east-1", "ap-southeast-2", "sa-east-1"]
+
+
+@needs_helm
+def test_chart_pattern_limit_defaults_to_the_2048_quota(tmp_path):
+    want = len(_main_pattern([REGION] + FWD3, names=EIGHT))
+    assert 2048 < want <= 4096
+    entry = {"name": "ev", "forwardFrom": FWD3, "clusters": {"names": EIGHT}}
+    r = helm(values={"instances": [entry]}, tmp_path=tmp_path)
+    assert r.returncode != 0 and f"would be {want} characters, over eventPatternMaxLength 2048" in r.stderr, r.stderr
+    # The exact length is what is compared: the limit set to it renders, one less refuses.
+    ok = helm(values={"instances": [entry], "eventPatternMaxLength": want}, tmp_path=tmp_path)
+    assert ok.returncode == 0, ok.stderr
+    ko = helm(values={"instances": [entry], "eventPatternMaxLength": want - 1}, tmp_path=tmp_path)
+    assert ko.returncode != 0 and "over eventPatternMaxLength" in ko.stderr
+    # The template falls back to 2048 too when an overlay removes the key (null).
+    nul = helm(values={"instances": [entry], "eventPatternMaxLength": None}, tmp_path=tmp_path)
+    assert nul.returncode != 0 and "over eventPatternMaxLength 2048" in nul.stderr, nul.stderr
+
+
+@needs_helm
+@pytest.mark.parametrize("entry,regions,prefixes,names", [
+    ({"name": "ev"}, [REGION], (), ()),
+    ({"name": "ev", "forwardFrom": ["us-east-1"], "clusters": {"namePrefixes": ["acme-spoke-"], "names": ["acme-hub"]}},
+     [REGION, "us-east-1"], ("acme-spoke-",), ("acme-hub",)),
+    ({"name": "ev", "region": "ap-southeast-2", "clusters": {"names": ["a", "b"]}}, ["ap-southeast-2"], (), ("a", "b")),
+])
+def test_chart_pattern_length_matches_the_rgd_pattern(tmp_path, entry, regions, prefixes, names):
+    want = len(_main_pattern(regions, prefixes, names))
+    r = helm(values={"instances": [entry], "eventPatternMaxLength": 1}, tmp_path=tmp_path)
+    assert f"would be {want} characters" in r.stderr, r.stderr
+
+
+def test_values_default_pattern_limit_is_2048():
+    assert yaml.safe_load(open(os.path.join(CHART, "values.yaml")))["eventPatternMaxLength"] == 2048
+
+
+@needs_helm
+@pytest.mark.parametrize("instances,claim", [
+    ([{"name": "a", "forwardFrom": ["us-east-1"]}, {"name": "a-fwd-us-east-1-dlq", "region": "us-east-1"}],
+     "Queue acme-a-fwd-us-east-1-dlq"),
+    ([{"name": "a-fwd-us-east-1-dlq", "region": "us-east-1"}, {"name": "a", "forwardFrom": ["us-east-1"]}],
+     "Queue acme-a-fwd-us-east-1-dlq"),
+    ([{"name": "cluster-mgmt-evb-x", "forwardFrom": ["us-east-1"]}, {"name": "x-fwd-us-east-1"}],
+     "Role acme-cluster-mgmt-evb-x-fwd-us-east-1"),
+])
+def test_chart_refuses_forwarder_derived_name_collisions(tmp_path, instances, claim):
+    r = helm(values={"instances": instances}, tmp_path=tmp_path)
+    assert r.returncode != 0 and claim in r.stderr and "rename one" in r.stderr, r.stderr
+
+
+@needs_helm
+def test_chart_allows_two_forwarders_of_one_region_with_disjoint_filters(tmp_path):
+    r = helm(values={"instances": [
+        {"name": "ev-dev", "clusters": {"namePrefixes": ["acme-spoke-dev"]}, "forwardFrom": ["us-east-1"]},
+        {"name": "ev-prod", "clusters": {"names": ["acme-spoke-prod"]}, "forwardFrom": ["us-east-1"]},
+    ]}, tmp_path=tmp_path)
+    assert r.returncode == 0, r.stderr
+    kinds = [(d["kind"], d["metadata"]["name"]) for d in yaml.safe_load_all(r.stdout) if d]
+    assert ("EksClusterEventsForwarder", "ev-dev-fwd-us-east-1") in kinds
+    assert ("EksClusterEventsForwarder", "ev-prod-fwd-us-east-1") in kinds
+
+
+@needs_helm
+@pytest.mark.parametrize("a,b", [
+    ({"namePrefixes": ["acme-spoke"]}, {"names": ["acme-spoke-prod"]}),      # prefix covers the name
+    ({"names": ["acme-spoke-prod"]}, {"namePrefixes": ["acme-spoke"]}),      # same, other order
+    ({"namePrefixes": ["acme-spoke"]}, {"namePrefixes": ["acme-spoke-dev"]}),  # nested prefixes
+    ({"names": ["acme-x"]}, {"names": ["acme-x"]}),                           # same name
+    ({}, {"names": ["acme-spoke-prod"]}),                                     # default acme- prefix
+])
+def test_chart_refuses_two_forwarders_of_one_region_with_overlapping_filters(tmp_path, a, b):
+    r = helm(values={"instances": [
+        {"name": "ev-a", "clusters": a, "forwardFrom": ["us-east-1"]},
+        {"name": "ev-b", "clusters": b, "forwardFrom": ["us-east-1"]},
+    ]}, tmp_path=tmp_path)
+    assert r.returncode != 0 and "overlapping cluster filters" in r.stderr, r.stderr
+
+
+@needs_helm
+def test_chart_allows_disjoint_names_that_share_no_prefix(tmp_path):
+    r = helm(values={"instances": [
+        {"name": "ev-a", "clusters": {"names": ["acme-x"]}, "forwardFrom": ["us-east-1"]},
+        {"name": "ev-b", "clusters": {"names": ["acme-xy"]}, "forwardFrom": ["us-east-1"]},
+    ]}, tmp_path=tmp_path)
+    assert r.returncode == 0, r.stderr  # exact names: acme-x does not match acme-xy

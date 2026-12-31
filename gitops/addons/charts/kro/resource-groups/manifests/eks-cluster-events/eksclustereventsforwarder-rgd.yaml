@@ -57,7 +57,7 @@ spec:
     status:
       ruleArn: ${rule.status.ackResourceMetadata.arn}
       eventPattern: ${rule.spec.eventPattern}
-      dlqArn: ${dlq.status.queueARN}
+      dlqArn: ${dlq.status.ackResourceMetadata.arn}
       deliveryRoleArn: ${deliveryrole.status.ackResourceMetadata.arn}
       targetBusArn: '${"arn:aws:events:" + schema.spec.hubRegion + ":" + schema.spec.accountId + ":event-bus/default"}'
   resources:
@@ -212,7 +212,7 @@ spec:
             schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",") +
             ']}'}
           targets: >-
-            ${[{"id": "hub-bus", "arn": "arn:aws:events:" + schema.spec.hubRegion + ":" + schema.spec.accountId + ":event-bus/default", "roleARN": deliveryrole.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.queueARN}}]}
+            ${[{"id": "hub-bus", "arn": "arn:aws:events:" + schema.spec.hubRegion + ":" + schema.spec.accountId + ":event-bus/default", "roleARN": deliveryrole.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}]}
           tags:
             - key: platform.gitops.io/prefix
               value: ${schema.spec.resourcePrefix}

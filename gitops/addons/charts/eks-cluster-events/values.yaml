@@ -72,3 +72,8 @@ alerts:
   # three Managed Update types only when events.managedUpdates is true.
   # No subscription is created.
   enabled: false
+
+# Longest event pattern (characters) the chart lets an instance render. 2048 is the default
+# EventBridge "Event pattern size" quota (adjustable, L-664C5505; PutRule caps it at 4096).
+# Raise the quota in every Region involved first, then set this to the new value.
+eventPatternMaxLength: 2048

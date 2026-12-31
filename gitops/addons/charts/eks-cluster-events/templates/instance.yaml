@@ -16,6 +16,10 @@ failing the dry run.
 {{- $seen := dict -}}
 {{- $pairs := dict -}}
 {{- $regionRe := "^[a-z]{2}(-[a-z]+)+-[0-9]+$" -}}
+{{- /* Default EventBridge quota "Event pattern size": 2,048 characters, adjustable through
+Service Quotas (L-664C5505). Raise eventPatternMaxLength once the quota is raised. */ -}}
+{{- $patternMax := int64 (default 2048 .Values.eventPatternMaxLength) -}}
+{{- if lt $patternMax 1 }}{{ fail "eventPatternMaxLength must be a positive number of characters" }}{{ end -}}
 {{- /* Kubernetes names this chart's instances derive, per ACK kind in the namespace (the AWS
 names are the same strings): instance A and an instance named "A-dlq" or "A-alerts" would
 otherwise both own <prefix>-A-dlq (queue) or <prefix>-A-alerts (rule). The -alerts rule is
@@ -41,7 +45,7 @@ reserved even with alerts off, so turning alerts on later cannot create a collis
 {{- $fwd := default list (index $in "forwardFrom") -}}
 {{- if not (kindIs "slice" $fwd) }}{{ fail (printf "instance %q: forwardFrom must be a list of Regions" $name) }}{{ end -}}
 {{- $base := printf "%s-%s" $prefix $name -}}
-{{- range list (printf "Queue %s" $base) (printf "Queue %s-dlq" $base) (printf "Rule %s" $base) (printf "Rule %s-alerts" $base) }}
+{{- range list (printf "Queue %s" $base) (printf "Queue %s-dlq" $base) (printf "Rule %s" $base) (printf "Rule %s-alerts" $base) (printf "Role %s-cluster-mgmt-evb-%s" $prefix $name) }}
 {{- if hasKey $claimed . }}{{ fail (printf "instances %q and %q both derive the %s: rename one" (get $claimed .) $name .) }}{{ end -}}
 {{- $_ := set $claimed . $name -}}
 {{- end }}
@@ -52,6 +56,12 @@ reserved even with alerts off, so turning alerts on later cannot create a collis
 {{- range concat (default list $i.clusters.namePrefixes) (default list $i.clusters.names) }}
 {{- if not (regexMatch "^[0-9A-Za-z][A-Za-z0-9_-]*$" (toString .)) }}{{ fail (printf "cluster name or prefix %q is not a valid EKS cluster name" (toString .)) }}{{ end -}}
 {{- end }}
+{{- /* Cluster filters of this entry as {v, p}: p = prefix match. Both lists empty = the
+default <prefix>- prefix, as in the RGD. */ -}}
+{{- $flist := list -}}
+{{- range default list $i.clusters.namePrefixes }}{{ $flist = append $flist (dict "v" (toString .) "p" true) }}{{ end -}}
+{{- range default list $i.clusters.names }}{{ $flist = append $flist (dict "v" (toString .) "p" false) }}{{ end -}}
+{{- if not $flist }}{{ $flist = list (dict "v" (printf "%s-" $prefix) "p" true) }}{{ end -}}
 {{- $fwdSeen := dict -}}
 {{- range $fwd }}
 {{- $r := toString . -}}
@@ -60,22 +70,38 @@ reserved even with alerts off, so turning alerts on later cannot create a collis
 {{- if hasKey $fwdSeen $r }}{{ fail (printf "instance %q: forwardFrom %q is listed twice" $name $r) }}{{ end -}}
 {{- $_ := set $fwdSeen $r true -}}
 {{- $pair := printf "%s>%s" $r $iregion -}}
-{{- if hasKey $pairs $pair }}{{ fail (printf "instances %q and %q both forward %s to %s: each event would reach the bus twice" (index $pairs $pair) $name $r $iregion) }}{{ end -}}
-{{- $_ := set $pairs $pair $name -}}
+{{- /* Two entries may forward the same Region to the same hub Region only when their cluster
+filters cannot match the same cluster; otherwise each such event reaches the hub bus twice. */ -}}
+{{- range $prev := (default list (get $pairs $pair)) }}
+{{- range $a := $prev.filters }}{{ range $b := $flist }}
+{{- if or (and $a.p $b.p (or (hasPrefix $a.v $b.v) (hasPrefix $b.v $a.v))) (and $a.p (not $b.p) (hasPrefix $a.v $b.v)) (and $b.p (not $a.p) (hasPrefix $b.v $a.v)) (and (not $a.p) (not $b.p) (eq $a.v $b.v)) }}{{ fail (printf "instances %q and %q both forward %s to %s with overlapping cluster filters (%q and %q): each matching event would reach the bus twice" $prev.owner $name $r $iregion $a.v $b.v) }}{{ end -}}
+{{- end }}{{ end -}}
+{{- end }}
+{{- $_ := set $pairs $pair (append (default list (get $pairs $pair)) (dict "owner" $name "filters" $flist)) -}}
 {{- $fname := printf "%s-fwd-%s" $name $r -}}
+{{- range list (printf "Queue %s-%s-dlq" $prefix $fname) (printf "Rule %s-%s" $prefix $fname) (printf "Role %s-%s" $prefix $fname) (printf "Role %s-cluster-mgmt-evbf-%s" $prefix $fname) }}
+{{- if hasKey $claimed . }}{{ fail (printf "instances %q and %q both derive the %s: rename one" (get $claimed .) (printf "%s (forwarder %s)" $name $fname) .) }}{{ end -}}
+{{- $_ := set $claimed . (printf "%s (forwarder %s)" $name $fname) -}}
+{{- end }}
 {{- if hasKey $seen $fname }}{{ fail (printf "instances: name %q is used twice" $fname) }}{{ end -}}
 {{- $_ := set $seen $fname true -}}
 {{- if gt (len (printf "%s-cluster-mgmt-evbf-%s" $prefix $fname)) 64 }}{{ fail (printf "IAM role name %q is longer than 64 characters: shorten the instance name" (printf "%s-cluster-mgmt-evbf-%s" $prefix $fname)) }}{{ end -}}
 {{- end }}
-{{- /* EventPattern is at most 4096 characters (PutRule). 600 covers the source and the 12
-detail-types; the rest is the resources filter, repeated for each Region. */ -}}
-{{- $filters := concat (default list $i.clusters.namePrefixes) (default list $i.clusters.names) -}}
-{{- $plen := 600 -}}
+{{- /* The main rule's event pattern, built the way the RGD's CEL builds it (the alert rule and
+the forwarders match a subset of it), so its exact length is checked against the quota. */ -}}
+{{- $dts := list -}}
+{{- if $i.events.lifecycle }}{{ $dts = concat $dts (list "EKS Cluster Creation Started" "EKS Cluster Creation Succeeded" "EKS Cluster Creation Failed" "EKS Cluster Deletion Started" "EKS Cluster Deletion Succeeded" "EKS Cluster Update Started" "EKS Cluster Update Succeeded" "EKS Cluster Update Failed" "EKS Cluster Update Cancelled") }}{{ end -}}
+{{- if $i.events.managedUpdates }}{{ $dts = concat $dts (list "EKS Managed Update Started" "EKS Managed Update Succeeded" "EKS Managed Update Failed") }}{{ end -}}
+{{- $qdts := list -}}
+{{- range $dts }}{{ $qdts = append $qdts (printf "%q" .) }}{{ end -}}
+{{- $res := list -}}
 {{- range (prepend $fwd $iregion) }}
 {{- $r := toString . -}}
-{{- if $filters }}{{ range $filters }}{{ $plen = add $plen (len (printf "{\"prefix\":\"arn:aws:eks:%s:%s:cluster/%s\"}," $r $account (toString .))) }}{{ end }}{{ else }}{{ $plen = add $plen (len (printf "{\"prefix\":\"arn:aws:eks:%s:%s:cluster/%s-\"}," $r $account $prefix)) }}{{ end -}}
+{{- range $flist }}{{ if .p }}{{ $res = append $res (printf "{\"prefix\":\"arn:aws:eks:%s:%s:cluster/%s\"}" $r $account .v) }}{{ end }}{{ end -}}
+{{- range $flist }}{{ if not .p }}{{ $res = append $res (printf "\"arn:aws:eks:%s:%s:cluster/%s\"" $r $account .v) }}{{ end }}{{ end -}}
 {{- end }}
-{{- if gt (int $plen) 4096 }}{{ fail (printf "instance %q: the event pattern would exceed 4096 characters (%d Regions x %d cluster filters): use fewer names, or a shorter common prefix" $name (len (prepend $fwd $iregion)) (max 1 (len $filters))) }}{{ end -}}
+{{- $pattern := printf "{\"source\":[\"aws.eks\"],\"detail-type\":[%s],\"resources\":[%s]}" (join "," $qdts) (join "," $res) -}}
+{{- if gt (int64 (len $pattern)) $patternMax }}{{ fail (printf "instance %q: the event pattern would be %d characters, over eventPatternMaxLength %d (EventBridge default quota 2048, adjustable): use fewer names or Regions, a shorter common prefix, or raise the quota and eventPatternMaxLength" $name (len $pattern) $patternMax) }}{{ end -}}
 {{- if not (or $i.events.lifecycle $i.events.managedUpdates) }}{{ fail (printf "instance %q: events.lifecycle and events.managedUpdates are both false, the rule would match nothing" $name) }}{{ end -}}
 {{- /* SQS attributes are integer strings. An unquoted 1209600 in a values file is a float64 to
 Helm and `toString` would give "1.2096e+06", so convert through int64 and check the range. */ -}}
