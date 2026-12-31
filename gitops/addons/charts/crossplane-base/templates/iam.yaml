@@ -1,5 +1,5 @@
 {{- range $name, $provider := .Values.providers }}
-{{- if and $provider.version $provider.serviceAccount $provider.roleName (not (eq (toString $provider.createIdentity) "false")) }}
+{{- if and (include "crossplane-base.on" (dict "root" $ "item" $provider)) $provider.serviceAccount $provider.roleName (not (eq (toString $provider.createIdentity) "false")) }}
 ---
 apiVersion: iam.aws.upbound.io/v1beta1
 kind: Role
@@ -30,7 +30,7 @@ spec:
 {{- end }}
 {{- end }}
 {{- range $name, $provider := .Values.providers }}
-{{- if and $provider.version $provider.serviceAccount $provider.roleName (not (eq (toString $provider.createIdentity) "false")) }}
+{{- if and (include "crossplane-base.on" (dict "root" $ "item" $provider)) $provider.serviceAccount $provider.roleName (not (eq (toString $provider.createIdentity) "false")) }}
 {{- if not $provider.policyArns }}
 {{- fail (printf "crossplane-base: providers.%s has createIdentity but no policyArns (the role would get no permissions)" $name) }}
 {{- end }}
@@ -77,7 +77,7 @@ spec:
 {{- end }}
 {{- end }}
 {{- range $name, $provider := .Values.providers }}
-{{- if and $provider.version $provider.serviceAccount $provider.roleName (not (eq (toString $provider.createIdentity) "false")) }}
+{{- if and (include "crossplane-base.on" (dict "root" $ "item" $provider)) $provider.serviceAccount $provider.roleName (not (eq (toString $provider.createIdentity) "false")) }}
 ---
 apiVersion: eks.aws.upbound.io/v1beta1
 kind: PodIdentityAssociation
