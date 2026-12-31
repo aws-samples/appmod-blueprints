@@ -85,6 +85,11 @@ class SweepContext:
         self._vpc_tag_cache = {}
         self.spokes = self.discover_spokes()
 
+    def regional_client(self, service, region):
+        """A client for another Region (reapers/events.py sweeps EksClusterEvents leftovers in
+        every enabled Region of the account)."""
+        return boto3.client(service, region_name=region)
+
     # ── logging ────────────────────────────────────────────────────────────────
     def log(self, msg):
         _log(msg)

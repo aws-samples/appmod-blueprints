@@ -20,12 +20,18 @@
 #                                         redrive target of the main queue
 #   sqs Queue <base>                      main queue, for a consumer (agent, Argo Events)
 #   events Rule <base>                    default bus, source aws.eks, scoped by cluster ARN
+#                                         (of `region`, plus each of spec.forwardedRegions)
 #   logs LogGroup /aws/events/<base>      only when logs.enabled
 #   logs ResourcePolicy <base>            only when logs.enabled (account-level policy,
 #                                         10 per account and region)
 #   sns Topic <base>-alerts               only when alerts.enabled
 #   events Rule <base>-alerts             only when alerts.enabled: Failed + Managed Update,
 #                                         limited to the enabled events.* groups
+#
+# Other Regions of the account: one instance per Region (spec.region, every name below is
+# per Region except the IAM role, which carries the instance name), or forward mode: an
+# EksClusterEventsForwarder in each spoke Region sends to this Region's default bus and
+# spec.forwardedRegions adds those Regions' cluster ARNs to the patterns. README.md has both.
 #
 # Every queue/topic policy allows only events.amazonaws.com, with aws:SourceArn = the
 # rule ARN and aws:SourceAccount = accountId. Rule ARNs on the default bus are
@@ -76,6 +82,11 @@ spec:
         # SNS topic fed by a second rule: Creation Failed, Update Failed and the three
         # Managed Update events. No subscription is created (see README).
         enabled: boolean | default=false
+      # Other Regions of this account whose cluster events reach this Region's default bus
+      # through an EksClusterEventsForwarder (one per Region, eksclustereventsforwarder.kro.run).
+      # Each Region adds the same cluster filter for that Region to both rules. Empty: only the
+      # clusters of `region`. Listing a Region here forwards nothing by itself.
+      forwardedRegions: "[]string | default=[]"
     status:
       ruleArn: ${rule.status.ackResourceMetadata.arn}
       eventPattern: ${rule.spec.eventPattern}
@@ -288,10 +299,11 @@ spec:
             ((schema.spec.?events.?lifecycle.orValue(true) ? ["EKS Cluster Creation Started", "EKS Cluster Creation Succeeded", "EKS Cluster Creation Failed", "EKS Cluster Deletion Started", "EKS Cluster Deletion Succeeded", "EKS Cluster Update Started", "EKS Cluster Update Succeeded", "EKS Cluster Update Failed", "EKS Cluster Update Cancelled"] : []) +
             (schema.spec.?events.?managedUpdates.orValue(true) ? ["EKS Managed Update Started", "EKS Managed Update Succeeded", "EKS Managed Update Failed"] : [])).map(d, '"' + d + '"').join(",") +
             '],"resources":[' +
+            ([schema.spec.region] + schema.spec.?forwardedRegions.orValue([])).map(r,
             ((size(schema.spec.?clusters.?namePrefixes.orValue([])) + size(schema.spec.?clusters.?names.orValue([])) == 0) ?
-            ['{"prefix":"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + schema.spec.resourcePrefix + '-"}'] :
-            (schema.spec.?clusters.?namePrefixes.orValue([]).map(p, '{"prefix":"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + p + '"}') +
-            schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",") +
+            ['{"prefix":"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + schema.spec.resourcePrefix + '-"}'] :
+            (schema.spec.?clusters.?namePrefixes.orValue([]).map(p, '{"prefix":"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + p + '"}') +
+            schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",")).join(",") +
             ']}'}
           targets: >-
             ${[{"id": "sqs", "arn": queue.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}] +
@@ -353,10 +365,11 @@ spec:
             ((schema.spec.?events.?lifecycle.orValue(true) ? ["EKS Cluster Creation Failed", "EKS Cluster Update Failed"] : []) +
             (schema.spec.?events.?managedUpdates.orValue(true) ? ["EKS Managed Update Started", "EKS Managed Update Succeeded", "EKS Managed Update Failed"] : [])).map(d, '"' + d + '"').join(",") +
             '],"resources":[' +
+            ([schema.spec.region] + schema.spec.?forwardedRegions.orValue([])).map(r,
             ((size(schema.spec.?clusters.?namePrefixes.orValue([])) + size(schema.spec.?clusters.?names.orValue([])) == 0) ?
-            ['{"prefix":"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + schema.spec.resourcePrefix + '-"}'] :
-            (schema.spec.?clusters.?namePrefixes.orValue([]).map(p, '{"prefix":"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + p + '"}') +
-            schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + schema.spec.region + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",") +
+            ['{"prefix":"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + schema.spec.resourcePrefix + '-"}'] :
+            (schema.spec.?clusters.?namePrefixes.orValue([]).map(p, '{"prefix":"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + p + '"}') +
+            schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",")).join(",") +
             ']}'}
           targets: >-
             ${[{"id": "sns", "arn": topic.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}]}

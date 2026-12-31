@@ -1,6 +1,7 @@
 """EventBridge reaper (§9a): rules and CloudWatch Logs resource policies left by the
-eksclusterevents.kro.run RGD (gitops/addons/charts/kro/resource-groups/manifests/
-eks-cluster-events) when its instance was not deleted before the hub went away.
+eksclusterevents.kro.run and eksclustereventsforwarder.kro.run RGDs (gitops/addons/charts/kro/
+resource-groups/manifests/eks-cluster-events) when their instances were not deleted before the
+hub went away.
 
 Everything it creates carries platform.gitops.io/prefix=<prefix> and
 platform.gitops.io/component=eks-cluster-events, except the log resource policy. This
@@ -17,7 +18,18 @@ reaper deletes, in order:
 The /aws/events/<prefix>-* log groups go with the §9 log-group reaper. The §16b final net
 (handlers at the end) deletes any tagged rule, queue or topic still left, and the §17 gate
 reports what remains.
+
+Other Regions: an instance may live in another Region of the account (spec.region), and an
+EksClusterEventsForwarder puts its rule and DLQ in a spoke Region. Both are swept here too:
+after the home Region, the same steps run in every other enabled Region (ec2
+DescribeRegions), plus the /aws/events/<prefix>-* log groups there, which must also carry the
+prefix tag. SWEEP_EVENTS_REGIONS restricts it: "home" (home Region only) or a comma list.
+The forwarder IAM roles are global and named <prefix>-*: the §7 IAM reaper takes them. The
+§16b final net and the §17 gate stay in the home Region, so the per-Region lines logged here
+are the record for the other Regions.
 """
+
+import os
 
 from ..context import name_is_ours
 from ..resilience import retry_aws, run_delete
@@ -126,7 +138,73 @@ def list_owned_log_policies(ctx):
             return owned
 
 
+def other_regions(ctx):
+    """Regions to sweep besides ctx.region. Default: every Region enabled for the account.
+    A context without ec2 or regional_client (unit-test fakes) has none."""
+    env = os.environ.get("SWEEP_EVENTS_REGIONS", "").strip()
+    if env.lower() == "home" or not hasattr(ctx, "regional_client"):
+        return []
+    home = getattr(ctx, "region", None)
+    if env and env.lower() != "all":
+        regions = [r.strip() for r in env.split(",") if r.strip()]
+    else:
+        try:
+            # Without AllRegions, DescribeRegions lists only the Regions enabled for the
+            # account, so an opt-in Region that is off is never called.
+            regions = [r["RegionName"] for r in ctx.ec2.describe_regions().get("Regions", [])]
+        except Exception as e:
+            ctx.log(f"EventBridge: other Regions not listed ({e.__class__.__name__}), home Region only")
+            return []
+    return sorted(set(regions) - {home})
+
+
+class RegionalContext:
+    """The fields the steps below use, with clients of one other Region."""
+
+    def __init__(self, ctx, region):
+        self.region, self.prefix, self.OWNER_PREFIX_TAG = region, ctx.prefix, ctx.OWNER_PREFIX_TAG
+        self.events = ctx.regional_client("events", region)
+        self.sqs = ctx.regional_client("sqs", region)
+        self.sns = ctx.regional_client("sns", region)
+        self.logs = ctx.regional_client("logs", region)
+        self.log = lambda msg: ctx.log(f"[{region}] {msg}")
+
+
+def reap_journals(ctx):
+    """/aws/events/<prefix>-* log groups of another Region: name AND prefix tag (stricter
+    than the home-Region §9 reaper, which goes by name)."""
+    root = f"{EVENTS_LOG_ROOT}{ctx.prefix}-"
+    for page in ctx.logs.get_paginator("describe_log_groups").paginate(logGroupNamePrefix=root):
+        for lg in page.get("logGroups", []):
+            name = lg["logGroupName"]
+            if not name_is_ours(name[len(EVENTS_LOG_ROOT):], ctx.prefix):
+                continue
+            arn = lg.get("logGroupArn") or lg.get("arn", "")
+            if arn.endswith(":*"):  # describe_log_groups "arn" ends with :*, the tag API wants none
+                arn = arn[:-2]
+            try:
+                tags = ctx.logs.list_tags_for_resource(resourceArn=arn).get("tags") or {}
+            except Exception as e:
+                ctx.log(f"  log group {name}: tags unreadable ({e.__class__.__name__}), left")
+                continue
+            if tags.get(ctx.OWNER_PREFIX_TAG) != ctx.prefix:
+                continue
+            kind, code, _msg = run_delete(lambda n=name: ctx.logs.delete_log_group(logGroupName=n))
+            ctx.log(f"  log group {name}: {kind}{(' ' + code) if code else ''}")
+
+
 def reap(ctx):
+    reap_region(ctx)
+    for region in other_regions(ctx):
+        try:
+            rctx = RegionalContext(ctx, region)
+            reap_region(rctx)
+            reap_journals(rctx)
+        except Exception as e:
+            ctx.log(f"[{region}] EventBridge sweep: {e.__class__.__name__}: {e}")
+
+
+def reap_region(ctx):
     log = ctx.log
     try:
         rules, _ = list_owned_rules(ctx)
