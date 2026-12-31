@@ -100,16 +100,13 @@ widens a role every cluster shares. Note also that the role is itself a kro/ACK
 managed IAM Role, so an imperative `aws iam put-role-policy` is reconciled away;
 the change belongs in the RGD.
 
-How a denied create looks in Argo CD depends on which health check reaches the
-hub (see section 7). The upstream Argo CD built-in for ACK
-(`resource_customizations/_.services.k8s.aws/_/health.lua`, shipped only since
-Argo CD v3.6.0) marks **only `ACK.Terminal`** Degraded. `Ready=False` and every
-other condition stay **Progressing**, and ACK classifies an AWS `AccessDenied` as
-recoverable, so under the built-in a denied create shows as **Progressing**, not
-Degraded. This repo's `gitops/addons/configs/argo-cd/values.yaml` would mark
-`ACK.Recoverable` Degraded too, but that config may not reach the hub. Either
-way, confirm with `kubectl -n <ns> describe <kind>` and read the
-`ACK.Recoverable` condition message.
+How a denied create looks in Argo CD on the hub comes from the managed Argo CD
+capability's **built-in** health check for ACK (see section 7), not from this
+repo's `gitops/addons/configs/argo-cd/values.yaml`. ACK classifies an AWS
+`AccessDenied` as recoverable, and whether the built-in turns `ACK.Recoverable`
+Degraded or keeps it Progressing has not been verified here. Confirm with
+`kubectl -n <ns> describe <kind>` and read the `ACK.Recoverable` condition
+message rather than the Application's color.
 
 This model is specific to the kro/ACK provider. `kind-crossplane` builds its own
 `<cluster>-ACKCapabilityRole` as a Crossplane resource
@@ -239,25 +236,40 @@ without changing the policy.
 A negative `argocd.argoproj.io/sync-wave` only guarantees the manifest is applied
 earlier, not that the resource is Ready.
 
-It does not follow that an unready managed resource goes unnoticed.
-`gitops/addons/configs/argo-cd/values.yaml` defines `resource.customizations`
-health checks for both `*.services.k8s.aws/*` and `*.aws.upbound.io/*`, which hold
-a resource at Progressing until it is Ready. The ACK one marks `ACK.Recoverable`,
-`ACK.Terminal` and any `Unknown` condition Degraded (the upbound one marks
-`Synced=False` and `LastAsyncOperation=False` Degraded). So a resource that never
-provisions normally holds its wave rather than letting the Application go green.
+It does not follow that an unready managed resource goes unnoticed. On the hub,
+health comes from the **managed Argo CD capability**, which ships built-in health
+checks for ACK and kro resources that apply with no configuration
+([Configure Argo CD settings](https://docs.aws.amazon.com/eks/latest/userguide/argocd-configure-settings.html),
+"Built-in health checks for ACK and kro"). A resource that never provisions holds
+its wave instead of letting the Application go green.
 
-One caveat worth checking on the hub: it runs with `argocd: false` and the managed
-Argo CD capability, so this repo's own config may not reach it. What applies then
-is upstream Argo CD's built-in health checks, which are not equivalent to this
-repo's. The built-in for ACK (`resource_customizations/_.services.k8s.aws`) exists
-only since Argo CD v3.6.0 and marks only `ACK.Terminal` Degraded; a recoverable
-error such as `AccessDenied` stays Progressing. The hub's Argo CD version is not
-visible from this repo. Under the built-in a stuck resource still does not go
-green (Progressing holds the wave), but it may never turn Degraded. On an Argo CD
-older than v3.6.0 with no custom check, ACK resources get no health assessment at
-all and do not hold the wave. When a managed resource is involved, confirm with
-`kubectl -n <ns> describe <kind>` rather than reading the Application's color.
+Observed on a PEEKS hub (Argo CD capability `3.5.4-eks-6`, kro capability
+`0.10.0-eks-2`, no `argocd-cm` in the `argocd` namespace): an RGD that fails
+validation (`GraphAccepted=False`, `InvalidResourceGraph`) and a kro instance in
+`ERROR` (a child rejected by the API server) each turned their Application
+**Degraded**; the valid RGD and instance were Healthy. A failing ACK child was not
+tested.
+
+Rules that follow:
+
+- **Do not declare custom health checks for `kro.run` or `*.services.k8s.aws` for
+  the hub.** The capability reads `resource.customizations.health.<group>_<kind>`
+  from an `argocd-cm` ConfigMap in the `argocd` namespace, and a custom check for
+  a type **overrides** the built-in for that type.
+- **`gitops/addons/configs/argo-cd/values.yaml` does not reach the hub.** It is
+  the values file of the self-managed `argo-cd` chart (`gitops/addons/registry/core.yaml`),
+  and the hub runs with `argocd: false`; nothing in this repo creates `argocd-cm`
+  on the hub. Its `resource.customizations` block (ACK, OAM, `awsblueprints.io`,
+  `*.upbound.io`, `*.crossplane.io`) applies only where that chart is installed.
+- **Other CRDs on the hub get no health unless a check is declared.** A custom
+  resource with no health check is excluded from the Application's health, so it
+  does not hold a wave. If one is needed (Crossplane `*.upbound.io`, KubeVela/OAM),
+  add it to an `argocd-cm` on the hub, one key per type in the
+  `resource.customizations.health.<group>_<kind>` form, without
+  `health.lua.useOpenLibs` (always disabled in the capability).
+- Argo CD 3.x does not store per-resource health in `Application.status.resources`;
+  read the Application's health, and confirm a managed resource with
+  `kubectl -n <ns> describe <kind>`.
 
 ## Consumer-side copy
 
