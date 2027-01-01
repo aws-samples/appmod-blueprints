@@ -126,6 +126,7 @@ spec:
           pause: "5s"
           image: "<image>"
         metrics:
+          pause: "90s" # Time for the first 60s scrape of the canary to reach AMP.
           evaluationCriteria: [
             {
               interval: "1s", # user needs to add s, m, or h next to the number (second, minute, hour).
