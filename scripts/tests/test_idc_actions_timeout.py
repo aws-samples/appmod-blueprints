@@ -19,7 +19,7 @@ import test_idc_resume as resume  # noqa: E402  (also stubs Playwright when it i
 from idc import browser  # noqa: E402
 from idc.errors import ConsoleChangedError  # noqa: E402
 from idc.provisioning import DIRECTORY, EXTERNAL  # noqa: E402
-from idc.selectors import selectors_for  # noqa: E402
+from idc.selectors import provider_link_selectors, selectors_for  # noqa: E402
 
 NEVER = float("inf")
 SCIM_ENABLED = "Provisioning method\nSCIM"
@@ -115,6 +115,9 @@ CASES = {
     ),
     "actions-manage-provisioning": (
         EXTERNAL, selectors_for("actions_button"), SCIM_ENABLED, "Actions button",
+    ),
+    "provider-link": (  # the table heading is there, its row is late
+        EXTERNAL, provider_link_selectors(), "Identity providers (1)", "identity provider",
     ),
 }
 EACH_CLICK = pytest.mark.parametrize("case", CASES)
