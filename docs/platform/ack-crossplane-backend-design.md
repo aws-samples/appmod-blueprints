@@ -270,13 +270,14 @@ therefore:
   section 4 expression from the **L5 flag** (`oam_ack`). appmod computes it in the
   KubeVela registry entry; OAP computes the same value from the same cluster-secret label
   for its component Policies (companion design).
-- The L2 flag never changes the backend of an object of the contract. The L7 flag does
-  not either, but on a cluster that runs AgentCore it must equal the L5 flag: each
-  `agentcore-*` definition holds both its AgentCore resource (L7) and its workload Policy
-  (L5), and with one definition set per backend (section 8) it can follow only one value.
-  The companion design's rules (its section 3.6) make the other pairs render errors: L7
-  set requires L5 set (rule 1), and on a cluster with `enable_agent_core`, L5 set requires
-  L7 set (rule 2).
+- The L2 flag never changes the backend of an object of the contract. The L7 value
+  chooses the `agentcore-*` definition set, and each of those definitions holds both its
+  AgentCore resource (L7) and its workload Policy (L5); with one definition set per
+  backend (section 8) it can follow only one value. The companion design's rules (its
+  section 3.6) keep the two values equal wherever that matters: L7 set requires L5 set
+  (rule 1), and on a cluster with `enable_agent_core`, L5 set requires L7 set (rule 2).
+  The other pairs are render errors, so the `agentcore-*` Policies still end up on
+  `oamIamBackend`.
 - L9 needs L5 (#1348), so after L9 every object of the contract is on ACK.
 - The object name rule stays one rule for both engines, checked by OAP's
   `scripts/check-iam-names.sh` and by an appmod render test.
