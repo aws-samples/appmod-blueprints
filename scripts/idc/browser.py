@@ -158,12 +158,21 @@ async def wait_for_stable(page, timeout=10000):
         except Exception:
             pass
     await page.wait_for_timeout(2000)
-    # Wait for spinners to disappear
+    # Wait for spinners to disappear. One that stays is reported, not fatal: the next step
+    # may still find what it needs, and if it does not, the log says the page was loading.
+    still_loading = []
     for spinner_sel in selectors_for("loading_spinner"):
         try:
             await page.wait_for_selector(spinner_sel, state="hidden", timeout=5000)
+        except PlaywrightTimeoutError:
+            still_loading.append(spinner_sel)
         except Exception:
             pass
+    if still_loading:
+        print(
+            f"The page still shows a loading spinner ({', '.join(still_loading)}): going on.",
+            file=sys.stderr,
+        )
 
 
 async def screenshot(page, path, debug):
