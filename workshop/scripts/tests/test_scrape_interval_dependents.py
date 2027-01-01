@@ -1,7 +1,7 @@
 """Everything that reads AMP metrics fits the scrape interval (#1321).
 
-rate(), irate() and increase() need two samples in their window, so a window shorter than
-twice scraper.scrapeInterval returns nothing. These tests render the observability-aws and
+rate(), irate() and increase() need two samples in their window. Four scrape intervals keep two
+even when a scrape is missed, so that is the shortest window allowed here. These tests render the observability-aws and
 grafana-dashboards charts with their default interval and check each query window and the
 interval Grafana is told.
 
@@ -92,8 +92,8 @@ def _expressions(node):
 def _assert_windows_fit(expressions, interval):
     windows = [(int(n) * SECONDS[u], e) for e in expressions for n, u in WINDOW.findall(e)]
     assert windows, "no query window found: the test no longer reads the queries"
-    short = [e for seconds, e in windows if seconds < 2 * interval]
-    assert not short, f"window under {2 * interval}s: {short}"
+    short = [e for seconds, e in windows if seconds < 4 * interval]
+    assert not short, f"window under {4 * interval}s: {short}"
 
 
 def test_hub_and_spoke_scrapers_collect_every_60s(observability):
@@ -107,7 +107,7 @@ def test_hub_and_spoke_scrapers_collect_every_60s(observability):
 
 
 @pytest.mark.parametrize("name", ["acme-recording-rules", "acme-alerting-rules"])
-def test_rule_windows_hold_two_samples(observability, interval, name):
+def test_rule_windows_survive_a_missed_scrape(observability, interval, name):
     _assert_windows_fit(_expressions(_rules(observability, name)), interval)
 
 
@@ -117,7 +117,7 @@ def test_node_cpu_rule_keeps_its_published_name(observability):
         'avg by (node) (rate(node_cpu_seconds_total{mode!="idle"}[5m]))'
 
 
-def test_dashboard_windows_hold_two_samples(grafana, interval):
+def test_dashboard_windows_survive_a_missed_scrape(grafana, interval):
     boards = [json.loads(d["spec"]["json"]) for d in grafana
               if d["kind"] == "GrafanaDashboard" and "json" in d["spec"]]
     assert len(boards) >= 2
