@@ -38,9 +38,13 @@ spec:
       {{- range $index, $image := .Values.images }}
       - name: prepull-{{ $index }}
         image: {{ $image }}
-        command: ["sh", "-c", "echo 'Image {{ $image }} pulled successfully'"]
+        command: ["/prepull/busybox", "echo", "Image {{ $image }} pulled successfully"]
         resources:
           {{- toYaml $.Values.resources | nindent 10 }}
+        volumeMounts:
+        - name: prepull
+          mountPath: /prepull
+          readOnly: true
       {{- end }}
       containers:
       - name: pause
