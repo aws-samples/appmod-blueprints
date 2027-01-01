@@ -42,7 +42,9 @@ spec:
           sortKey: string | default="sort_key"
           sortKeyType: string | default="S"
       ingress:
-        host: string | default="*.us-west-2.elb.amazonaws.com"
+        # Not used: the Ingresses match on path only. Kept so that an instance that sets it
+        # stays valid.
+        host: string | default=""
         enabled: boolean | default=false
         path: string | default="/"
         rewrite: boolean | default=true
