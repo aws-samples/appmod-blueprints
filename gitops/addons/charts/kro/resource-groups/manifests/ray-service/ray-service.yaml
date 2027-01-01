@@ -37,7 +37,7 @@ spec:
             - region ${schema.spec.awsRegion}
           csi:
             driver: s3.csi.aws.com
-            volumeHandle: ${schema.spec.?s3ModelBucket.orValue('peeks-ray-models')}
+            volumeHandle: ${schema.spec.s3ModelBucket}
             volumeAttributes:
               bucketName: ${schema.spec.?s3ModelBucket.orValue('peeks-ray-models')}
 
