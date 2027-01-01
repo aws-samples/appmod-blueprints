@@ -98,6 +98,10 @@ CASES = {
     "actions-change-source": (
         DIRECTORY, selectors_for("actions_button"), SCIM_ENABLED, "Actions button",
     ),
+    "wizard-external-provider": (
+        DIRECTORY, selectors_for("external_idp_option"), SCIM_ENABLED,
+        "External identity provider option",
+    ),
     "actions-manage-provisioning": (
         EXTERNAL, selectors_for("actions_button"), SCIM_ENABLED, "Actions button",
     ),
