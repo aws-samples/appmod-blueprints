@@ -47,10 +47,9 @@
 #                   create-only renders that value as the adoption-policy
 #                   annotation (ACK rejects an unknown one) with forced retain.
 #
-# NOT VERIFIED ON A CLUSTER. Rendered with helm/yq; readyWhen and the
-# annotations ternary were evaluated offline with cel-go v0.26.0 (optional types,
-# strings ext), not with kro v0.9.2's own CEL environment. No kro/ACK cluster
-# was available.
+# NOT VERIFIED WITH ACK. kro v0.9.4 accepts this RGD on a local cluster and
+# creates the selector and the Bucket object. No ACK controller ran there, so no
+# AWS bucket was created, in any partition.
 # Before relying on it, apply one instance and check
 # `kubectl -n <ns> get bucket.s3.services.k8s.aws -o yaml`.
 apiVersion: kro.run/v1alpha1
