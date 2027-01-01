@@ -51,7 +51,7 @@ spec:
           aws s3 sync /tmp/{{ $modelName }}/ s3://{{ required "modelPrestage.s3Bucket is required when modelPrestage.enabled is true" $.Values.modelPrestage.s3Bucket }}/models/{{ $modelName }}/ --no-progress
           
           echo "Upload complete!"
-          aws s3 ls s3://{{ $.Values.modelPrestage.s3Bucket | default "peeks-ray-models" }}/models/{{ $modelName }}/
+          aws s3 ls s3://{{ required "modelPrestage.s3Bucket is required when modelPrestage.enabled is true" $.Values.modelPrestage.s3Bucket }}/models/{{ $modelName }}/
         resources:
           requests:
             cpu: "4"
