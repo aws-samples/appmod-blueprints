@@ -414,6 +414,16 @@ gpu:
     - p3
     - p4d
     - p5
+  # instanceSizes -- limits the gpu NodePool to these instance sizes. Empty by default:
+  # every size of the families above is allowed. The notes on instanceFamilies apply here
+  # too. Each size must exist in at least one of the families, and a size list without a
+  # multi-GPU size leaves multi-GPU pods Pending.
+  #
+  # Example (values supplied by the consumer's overlay, never shipped here):
+  #   gpu:
+  #     instanceFamilies: ["g5", "g6", "g6e"]
+  #     instanceSizes: ["xlarge", "12xlarge"]
+  instanceSizes: []
 
 trainium:
   disruption:
