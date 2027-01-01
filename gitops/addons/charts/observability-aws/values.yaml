@@ -52,7 +52,7 @@ saml:
 
 scraper:
   enabled: true
-  # rate()/increase() windows in rules and dashboards must be at least twice this.
+  # rate()/increase() windows in rules and dashboards must be at least four times this.
   # Keep timeInterval in grafana-dashboards/templates/datasources.yaml equal to it.
   scrapeInterval: "60s"
   scrapeTimeout: "10s"
