@@ -33,12 +33,14 @@ podDisruptionBudget:
 # Cert Controller HA
 certController:
   replicaCount: 2
+  # Observed ~54Mi per pod at rest (84% of the former 64Mi limit), and a usage-based
+  # recommendation of 90Mi: 64Mi left no headroom for a certificate rotation or more CRDs.
   resources:
     requests:
       cpu: 50m
-      memory: 64Mi
+      memory: 96Mi
     limits:
-      memory: 64Mi
+      memory: 128Mi
   nodeSelector:
     karpenter.sh/nodepool: system
   tolerations:

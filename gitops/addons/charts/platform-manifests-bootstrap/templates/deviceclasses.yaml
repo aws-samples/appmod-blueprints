@@ -1,0 +1,29 @@
+{{- /*
+DRA DeviceClasses. Off by default; the keys are documented under `dra` in values.yaml.
+
+Two guards, both needed. Helm lists resource.k8s.io/v1 among its built-in APIs, so on its
+own the API check also passes for a cluster that is too old. The version check covers that;
+the API check covers a cluster that is new enough but does not serve the API. Keep the
+`-0`: without it, a version that still has its suffix (v1.36.1-eks-abc123) never matches.
+
+extendedResourceName has its own guard: before 1.36 its feature gate (DRAExtendedResource)
+is off by default, and the API server then drops the field.
+*/ -}}
+{{- $version := .Capabilities.KubeVersion.Version }}
+{{- if and .Values.dra.enabled (semverCompare ">=1.34-0" $version) (.Capabilities.APIVersions.Has "resource.k8s.io/v1") }}
+{{- $extended := and .Values.dra.extendedResourceName.enabled (semverCompare ">=1.36-0" $version) }}
+{{- range .Values.dra.deviceClasses }}
+---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: {{ required "dra.deviceClasses: every class needs a name" .name }}
+spec:
+  {{- if and $extended (eq .name "gpu.nvidia.com") }}
+  extendedResourceName: nvidia.com/gpu
+  {{- end }}
+  selectors:
+    - cel:
+        expression: {{ required (printf "dra.deviceClasses: class %s needs a selector; without one it would match every device" .name) .selector | quote }}
+{{- end }}
+{{- end }}
