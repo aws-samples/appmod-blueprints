@@ -111,7 +111,10 @@ async def open_identity_source(page, settings_url, keep_polling=()):
     await wait_for_stable(page)
     await dismiss_overlays(page)
     await click_first_visible(
-        page, selectors_for("identity_source_tab"), description="Identity source tab"
+        page,
+        selectors_for("identity_source_tab"),
+        timeout=PAGE_TIMEOUT_MS,
+        description="Identity source tab",
     )
     await wait_for_stable(page)
     return await read_identity_source(page, keep_polling=keep_polling)
