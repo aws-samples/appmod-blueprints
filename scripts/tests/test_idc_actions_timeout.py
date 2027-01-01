@@ -85,8 +85,16 @@ class SlowPage(resume.FakePage):
             self.first_look = self.now
         return self if self.waited >= self.shows_at else None
 
+    async def query_selector_all(self, sel):
+        el = await self.query_selector(sel)
+        return [el] if el is self else []
+
     async def is_visible(self):
         return True
+
+    def expect_download(self, **kw):  # the step before the click on a download control
+        self.clicked = True
+        raise resume.Step9Reached("late element clicked")
 
     async def click(self):
         self.clicked = True
@@ -101,6 +109,9 @@ CASES = {
     "wizard-external-provider": (
         DIRECTORY, selectors_for("external_idp_option"), SCIM_ENABLED,
         "External identity provider option",
+    ),
+    "wizard-metadata-download": (
+        DIRECTORY, selectors_for("metadata_download"), SCIM_ENABLED, "wizard metadata download",
     ),
     "actions-manage-provisioning": (
         EXTERNAL, selectors_for("actions_button"), SCIM_ENABLED, "Actions button",
