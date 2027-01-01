@@ -186,7 +186,8 @@ async def download_retry_metadata(page, path, timeout=10000, download_timeout=10
         await provider_link.click()
         await wait_for_stable(page)
         await dismiss_overlays(page)
-        if not await download_metadata(page, path, timeout, download_timeout):
+        # A new page: it may render late, unlike the tab above, which is already open.
+        if not await download_metadata(page, path, PAGE_TIMEOUT_MS, download_timeout):
             raise ConsoleChangedError(
                 "retry metadata download",
                 f"identity source already switched, but no usable {path} from an earlier "
