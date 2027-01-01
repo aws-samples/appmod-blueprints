@@ -1,5 +1,5 @@
 {{- if .Values.global }}
-{{- $accountId := .Values.global.accountId | default "123456789012" }}
+{{- $accountId := required "global.accountId is required" .Values.global.accountId }}
 ---
 apiVersion: services.k8s.aws/v1alpha1
 kind: IAMRoleSelector
