@@ -166,12 +166,12 @@ spec:
                 "type": "prometheus",
                 "uid": "$datasource"
               },
-              "expr": "sum(increase(rocket_http_requests_total{endpoint!=\"/metrics\"}[2m])) by (endpoint)",
+              "expr": "sum(increase(rocket_http_requests_total{endpoint!=\"/metrics\"}[5m])) by (endpoint)",
               "legendFormat": "{{ `{{endpoint}}` }}",
               "refId": "A"
             }
           ],
-          "title": "Requests number for the last minute",
+          "title": "Requests number for the last 5 minutes",
           "type": "gauge"
         },
         {
