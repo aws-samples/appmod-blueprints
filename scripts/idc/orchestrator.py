@@ -557,7 +557,10 @@ async def configure_identity_center(
                 step = "change identity source"
                 print("Opening 'Change identity source'...", file=sys.stderr)
                 await click_first_visible(
-                    page, selectors_for("actions_button"), description="Actions button"
+                    page,
+                    selectors_for("actions_button"),
+                    timeout=PAGE_TIMEOUT_MS,
+                    description="Actions button",
                 )
                 await page.wait_for_timeout(1000)
                 await click_first_visible(
