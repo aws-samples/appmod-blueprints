@@ -14,8 +14,8 @@ spec:
   tenant: {{ .Values.tenant | default "workshop" }}
   environment: {{ .Values.environment | default "dev" }}
   provider: kro-ack
-  region: {{ .Values.region | default $.Values.global.region | default "us-west-2" }}
-  managementRegion: {{ .Values.region | default $.Values.global.region | default "us-west-2" }}
+  region: {{ .Values.region | default ($.Values.global).region | required "platform-cluster-kro: no AWS region. Set region or global.region." }}
+  managementRegion: {{ .Values.region | default ($.Values.global).region | required "platform-cluster-kro: no AWS region. Set region or global.region." }}
   k8sVersion: {{ .Values.kubernetesVersion | default "1.37" | quote }}
   accountId: {{ .Values.accountId | default $.Values.global.accountId | quote }}
   managementAccountId: {{ .Values.managementAccountId | default $.Values.global.accountId | quote }}
