@@ -144,6 +144,7 @@ spec:
               controller: false
           annotations:
             services.k8s.aws/region: ${schema.spec.region}
+            services.k8s.aws/deletion-policy: ${schema.spec.deletionPolicy}
             services.k8s.aws/adoption-policy: adopt-or-create
         spec:
           dbInstanceIdentifier: ${schema.spec.resourcePrefix}-${schema.metadata.name}-instance
