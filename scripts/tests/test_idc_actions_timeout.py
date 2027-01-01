@@ -1,7 +1,7 @@
 """The first click after a page change waits as long as the page may take (#1354).
 
-The console run gives a page action 60 s, but these clicks used a 10 s limit of their own
-(the default of ``click_first_visible``), so one slow console page failed the run.
+The console run gives a page action 60 s, but these clicks used a 10 s or 15 s limit of their
+own (10 s is the default of ``click_first_visible``), so one slow console page failed the run.
 ``wait_for_stable`` also hid a loading spinner that never went away, so the log did not say
 the page was still loading.
 
@@ -18,7 +18,7 @@ pytest.importorskip("tenacity")
 import test_idc_resume as resume  # noqa: E402  (also stubs Playwright when it is missing)
 from idc import browser  # noqa: E402
 from idc.errors import ConsoleChangedError  # noqa: E402
-from idc.provisioning import DIRECTORY, EXTERNAL  # noqa: E402
+from idc.provisioning import DIRECTORY, EXTERNAL, GENERATE_TOKEN_SELECTORS  # noqa: E402
 from idc.selectors import provider_link_selectors, selectors_for  # noqa: E402
 
 NEVER = float("inf")
@@ -115,6 +115,9 @@ CASES = {
     ),
     "actions-manage-provisioning": (
         EXTERNAL, selectors_for("actions_button"), SCIM_ENABLED, "Actions button",
+    ),
+    "generate-token-after-manage-provisioning": (
+        EXTERNAL, GENERATE_TOKEN_SELECTORS, SCIM_ENABLED, "Generate token button",
     ),
     "provider-link": (  # the table heading is there, its row is late
         EXTERNAL, provider_link_selectors(), "Identity providers (1)", "identity provider",
