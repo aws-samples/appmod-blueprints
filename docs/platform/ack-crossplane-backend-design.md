@@ -240,13 +240,15 @@ therefore:
     of `workshop/aiops-agent/access-chart/templates/access-entry.yaml`, which the same
     `incident-bridge-eks` selector routes (their ApplicationSet,
     `workshop/aiops-agent/chart/templates/spoke-access.yaml`, is rendered by the same
-    `aiops-agent` chart and passes `oamIamBackend` to the access chart, which sets the
-    label only on `ack`);
+    `aiops-agent` chart; appmod-1 adds `oamIamBackend` to its `valuesObject`, which has
+    no such key on `main`, and the access chart sets the label only on `ack`);
   - sets no such label on the objects of the trait and of the `eks-read-access` Policy,
     whose selectors match their own labels only.
-  The selectors and the labelled objects are rendered in the same sync, and the selector
-  component is still applied first, so no object reaches its first reconcile before its
-  selector matches it (the managed capability does not re-evaluate a selector added
+  The selectors and the labelled hub objects are rendered in the same sync, and the
+  selector component is still applied first; the spoke `AccessEntry` objects keep their
+  PreSync wait on `incident-bridge-eks`
+  (`workshop/aiops-agent/access-chart/templates/selector-wait-hook.yaml`). So no object
+  reaches its first reconcile before its selector matches it (the managed capability does not re-evaluate a selector added
   later, `aiops-agent-app.yaml:636-638`). On `crossplane` both selectors and all objects
   render as on `main`, byte for byte: the trait emits no ACK object there, so there is no
   overlap. Test (appmod-1, section 11.2): render the Application with `oamIamBackend`
@@ -700,7 +702,13 @@ is a second layer.
        prefix. The `cicd-pipeline` `PodIdentityAssociation`
        (`cicd-pipeline.yaml:370-400`) passes the pipeline principal `Role`, whose name is
        under the pipeline prefix, which the apps role cannot pass; it is routed to the
-       `eks` pipeline role of the next entry, not to the apps role;
+       `eks` pipeline role of the next entry, not to the apps role. So in a pipeline
+       namespace admission accepts either the apps role or
+       `<prefix>-cluster-mgmt-eks-pipeline` for `PodIdentityAssociation`: it cannot tell
+       which association a selector is for. The `resourceLabelSelector` decides which
+       objects each selector routes, and the `iam:PassRole` scope of each role
+       (requirement 6 and the next entry) limits which role it can pass (section 15,
+       point 9);
      - `eks` `AccessEntry`, and in a pipeline namespace the `cicd-pipeline`
        `PodIdentityAssociation`, matched by kind as a refinement inside the `eks` group:
        a separate, dedicated platform role, `<prefix>-cluster-mgmt-eks-pipeline` (name
@@ -828,7 +836,9 @@ is a second layer.
    - **Policy writes** (`CreatePolicy`, `CreatePolicyVersion`, `DeletePolicy`,
      `DeletePolicyVersion`, `SetDefaultPolicyVersion`, `TagPolicy`, `UntagPolicy`), with
      no boundary condition, scoped by resource to the reserved policy ARNs:
-     `arn:aws:iam::<account>:policy/<reserved path>*`, where the reserved path is a
+     `arn:<partition>:iam::<account>:policy<reserved path>*` (the same form as the
+     adoption ARN of requirement 5; a policy path starts and ends with `/`), where the
+     reserved path is a
      policy path kept for application policies (proposed `/<prefix>-oam-apps/`). Every
      ACK `Policy` that a trait or component emits (`component-iam-policy`, the OAP
      components, the workshop `aiops-agent` chart) sets `spec.path` to it; its name
@@ -852,10 +862,12 @@ is a second layer.
      `pods.eks.amazonaws.com` (the service value to verify in the IAM and EKS
      references before the code is written). It has no `iam:PassRole` on the pipeline
      prefix nor on any other role; the `cicd-pipeline` association goes through
-     `<prefix>-cluster-mgmt-eks-pipeline` (requirement 5).
+     `<prefix>-cluster-mgmt-eks-pipeline` (requirement 5). The implementation PR adds a
+     render test that the role of each rendered `PodIdentityAssociation` is the `Role`
+     rendered by the same Application.
    A policy under the reserved path can hold any statement. Of the roles that
-   application namespaces can reach (the apps role and the pipeline role of requirement
-   5), none can attach it to a role without the platform boundary, so through them its
+   application namespaces can reach (the apps role and the two pipeline roles of
+   requirement 5), none can attach it to a role without the platform boundary, so through them its
    effective permissions are bounded by the boundary. Platform roles that application
    namespaces cannot reach (the hub `<prefix>-cluster-mgmt-iam` role, the capability
    role) are not bound by this rule. Every ACK `Role` that a trait or component emits sets
@@ -873,14 +885,17 @@ is a second layer.
      no statement on a policy action (`CreatePolicy`, `CreatePolicyVersion`,
      `DeletePolicy`, `DeletePolicyVersion`, `SetDefaultPolicyVersion`, `TagPolicy`,
      `UntagPolicy`) carries an `iam:PermissionsBoundary` condition, every statement on
-     them has the reserved policy ARNs as its only resource, and every allow on a role
+     them has the reserved policy ARNs as its only resource, built from the same
+     reserved-path value as the `cicd-pipeline` adoption ARN (requirement 5), and every
+     allow on a role
      action that supports the key carries it; the `iam:PolicyARN` values of the
      `AttachRolePolicy` statement are the reserved policy ARNs plus the named AWS managed
-     list for the apps role, and the reserved policy ARNs alone for the pipeline role, with
+     list for the apps role, and the reserved policy ARNs alone for
+     `<prefix>-cluster-mgmt-iam-pipeline`, with
      no `arn:<partition>:iam::aws:policy/*` wildcard; mutation: adding the boundary
      condition to `CreatePolicy` fails, and so does widening its resource to `policy/*`,
      replacing the list with the wildcard, or adding `AmazonDynamoDBFullAccess` (or any
-     AWS managed ARN) to the pipeline role;
+     AWS managed ARN) to `<prefix>-cluster-mgmt-iam-pipeline`;
    - policy-document test of the apps role and of `<prefix>-cluster-mgmt-eks-pipeline`
      for Pod Identity associations: both carry the association actions of requirement 6;
      the apps role's `iam:PassRole` statement has the reserved application role prefix
@@ -905,7 +920,8 @@ is a second layer.
      without listing it fails the second, and adding one under `manifests/eks/` (for
      example in `rg-eks.yaml`) does not fail it;
    - RBAC render test: the subjects with write verbs on `iamroleselectors`, on ACK `iam`
-     kinds and on `eks.services.k8s.aws` `AccessEntry` in application namespaces
+     kinds and on `eks.services.k8s.aws` `AccessEntry` and `PodIdentityAssociation` in
+     application namespaces
      (including those that hold a `cicd-pipeline` instance), and on the labels of
      those namespaces (`patch` on `namespaces`), are exactly the platform identities;
    - project render test: the Argo CD project rendered by each Backstage template lists
@@ -932,7 +948,8 @@ is a second layer.
        the apps role, and an ACK `Role` under the pipeline prefix with the boundary; an
        ACK `Role` under the reserved prefix with the boundary.
      - Rejected: a selector naming a role other than the one requirement 5 maps for the
-       groups and kinds it lists, including the `eks` `AccessEntry` selector naming the
+       groups and kinds it lists (for `PodIdentityAssociation` in a pipeline namespace,
+       both roles above are accepted), including the `eks` `AccessEntry` selector naming the
        apps role; a selector listing a group with no mapped role; either pipeline role named
        outside a pipeline namespace; a selector naming a pipeline role whose
        `resourceTypeSelector` is a whole group (`kind: ""`) instead of exact kinds (`eks`
@@ -1165,7 +1182,7 @@ are opt-in on spokes too, so the removal gate of section 10 applies to them ther
 
 ## 13. PR split
 
-Order:
+Order: the table order is the merge order, except where "Depends on" says otherwise.
 
 | # | Repo | #1348 batch and flag | Content | Depends on |
 |---|---|---|---|---|
@@ -1173,8 +1190,8 @@ Order:
 | OAP-1 | OAP | L1 plumbing and L2 `oap_ack_identities` | the three registry values `global.awsBackend` (L2), `global.agentcoreBackend` (L7) and `global.oamIamBackend` (L5) = allowlist **and** the batch flag, and the ACK identities of the OAP charts on `awsBackend`; fresh-install switching only (companion design, section 11) | appmod-0 for the six-value tests |
 | appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK branch of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5), on `oamIamBackend` (allowlist and L5 flag, section 4.1); the workshop `aiops-agent` chart's `eks-read-access` producer on the same value, computed in its registry entry (section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the role of requirement 5 for their API groups, roles with `permissionsBoundary`, tenant RBAC, Backstage project kinds and the Application and IAM admission rules (section 8.1); unknown-provider guard in the charts (section 4.2); `identityBackend` rewritten in the shared form (section 4.3) | appmod-0, OAP-1 (stage 1 of section 4.1 pins OAP at OAP-1 or later, for the cross-repo key test), #1348 L1, #1330 (boundary policy) |
 | appmod-1b | appmod | L5 `oam_ack` | ACK branch of `s3-bucket`, `dynamodb-table` (`ddbtable-component`), `rds-cluster` (#1348 L5) and `rds-cluster-mysql`, each with its local selector; the `rds`, `ec2`, `s3` and `dynamodb` roles and their requirement 5 mapping, and the move of the `AppmodService` and `cicd-pipeline` selectors to those roles (with the `<prefix>-cluster-mgmt-eks-pipeline` role for the pipeline access entries and the `<prefix>-cluster-mgmt-iam-pipeline` role for the pipeline principal `Role` under the pipeline prefix) and of their ACK `Role` objects to the platform boundary and reserved prefix (the `AppmodService` `Role` keeps its `AmazonDynamoDBFullAccess` attachment, on the named AWS managed list of section 8.1, requirement 6), and the application-namespace label on their instance namespaces (section 8.1); RDS wiring (section 7); Backstage `rds-cluster` skeleton through the OAM `rds-cluster` component; `s3-bucket` template renamed `s3-bucket-oam-template`, with a backend-neutral title and description (section 9); the Argo CD projects of the `s3-bucket` and `rds-cluster` templates list only the kinds they render (section 8.1, requirement 3) | appmod-1 |
-| OAP-2, OAP-3 | OAP | L2 `oap_ack_identities` (OAP-2), L7 `oap_ack_agentcore` (OAP-3); their contract Policies follow L5 (section 4.1) | OAP-2: the `eks-read-access` producer and the observability identity trait; OAP-3: AgentCore on ACK (companion design, section 11); OAP-3 starts after OAP-2 | OAP-1; appmod-1 and appmod-1b (the apps role of section 8.1, and stage 2 of section 4.1 pins appmod at a commit with appmod-1); #1330 |
 | appmod-2 | appmod | the AgentCore part of #1348 L1b; the rest of L1b (the conditional `prometheusservice` role, `mgmt-roles-verify.sh`, the multi-account trust) stays in #1348 | `<prefix>-cluster-mgmt-bedrockagentcore` role (name proposed in #1348 L1b; Taskfile path proposed there, choice in review) and its selectors in the hub namespace (`multi-acct`) and, if needed, the spoke namespace (`kro-clusters`). No namespace-label selectors for application namespaces: traits and components emit local selectors (appmod-1, appmod-1b) | #1348 L0 (D5 go) |
+| OAP-2, OAP-3 | OAP | L2 `oap_ack_identities` (OAP-2), L7 `oap_ack_agentcore` (OAP-3); their contract Policies follow L5 (section 4.1) | OAP-2: the `eks-read-access` producer and the observability identity trait; OAP-3: AgentCore on ACK (companion design, section 11); OAP-3 starts after OAP-2 | OAP-1; appmod-1 and appmod-1b (the apps role of section 8.1, and stage 2 of section 4.1 pins appmod at a commit with appmod-1); #1330. OAP-3 also: appmod-2 (the AgentCore management role, #1348 L1b, which requirement 5 of section 8.1 maps to the `bedrockagentcorecontrol` selectors) and the #1348 L0 D5 go |
 | appmod-2b | appmod | L4 `observability_ack` (no #1348 batch names this exclusion; proposed under L4) | `grafana/**` excluded from `kro-manifests` on kro-ack spokes with the flag | live check |
 | (in #1348) | appmod | L3 `karpenter_ack`, L4 `observability_ack` | ACK branches of `karpenter` and `observability-aws` (section 6), designed in #1348 | #1348 L1 |
 | appmod-3 | appmod | L9 (workshop overlay, section 10), then the bridge removal | #1393: `crossplane: false` on kro-ack spokes of workshop installs and `enable_crossplane: "false"` in both writers of the spoke entry (`spokes:enable-kro` and the Backstage `eks-cluster-template`), then `enable_crossplane_aws: "false"` in both writers to remove the bridge (section 10); the hub's `control-plane` overlay is not changed, as #1348 L9. Adds to #1348 L9 the zero-upbound render test and the explicit bridge step (section 11.2) | L2, L3, L5, L6 (and L7 for OAP installs), as #1348 L9; workshop gate |
