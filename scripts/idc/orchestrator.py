@@ -580,6 +580,7 @@ async def configure_identity_center(
                 await click_first_visible(
                     page,
                     selectors_for("external_idp_option"),
+                    timeout=PAGE_TIMEOUT_MS,
                     description="External identity provider option",
                 )
                 await page.wait_for_timeout(500)
