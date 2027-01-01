@@ -165,6 +165,36 @@ def test_the_identity_source_tab_gets_the_page_timeout(monkeypatch, shows_at):
     assert page.waited == min(shows_at, 60)
 
 
+class RetryPage(SlowPage):
+    """The tab offers no metadata; the provider page it links to shows the download late."""
+
+    opened = False
+
+    async def query_selector(self, sel):
+        if sel in self.late and not self.opened:
+            return None
+        if sel in provider_link_selectors():
+            return types.SimpleNamespace(is_visible=self.is_visible, click=self._open)
+        return await super().query_selector(sel)
+
+    async def _open(self):
+        self.opened = True
+
+
+@pytest.mark.parametrize("shows_at", [0, 9, 11, 30, 59, NEVER])
+def test_a_retry_waits_the_page_timeout_for_the_provider_page(monkeypatch, tmp_path, shows_at):
+    page = RetryPage(selectors_for("metadata_download"), shows_at)
+    monkeypatch.setattr(browser, "asyncio", types.SimpleNamespace(get_running_loop=lambda: page))
+    for name in ("wait_for_stable", "dismiss_overlays"):
+        monkeypatch.setattr(resume.orchestrator, name, page._noop)
+    expected = ConsoleChangedError if shows_at == NEVER else resume.Step9Reached
+    with pytest.raises(expected):
+        asyncio.run(
+            resume.orchestrator.download_retry_metadata(page, str(tmp_path / "aws-id.xml"))
+        )
+    assert page.opened and page.waited == min(shows_at, 60)
+
+
 class SpinnerPage:
     """``error`` is what waiting for the spinners in ``stuck`` raises; others are gone."""
 
