@@ -2,7 +2,9 @@
 
 Follow-up to test_curl_secrets_stdin.py, which covers scripts/validation and
 workshop/Taskfile.yaml. kind-kro-ack and kind-crossplane send the Keycloak admin password,
-the Keycloak and Grafana bearer tokens, and the IMDSv2 session token to curl on stdin. Each test takes the commands from the Taskfile, runs them in go-task with a `curl`
+the Keycloak bearer token, and the IMDSv2 session token to curl on stdin. The Grafana token
+of the X-Ray plugin install is covered by test_amg_xray_plugin.py. Each test takes the
+commands from the Taskfile, runs them in go-task with a `curl`
 that records its arguments and then runs the real curl against an HTTP server on 127.0.0.1,
 so it sees both what `ps` would show and what the server receives. All secrets are invented;
 aws is a fake.
@@ -32,7 +34,7 @@ PROVIDERS = [KRO_ACK, CROSSPLANE]
 IDS = ["kind-kro-ack", "kind-crossplane"]
 
 PASSWORDS = ["a&b+c%d e", "plain-Passw0rd", "q\"u\\o'te$x`y`", " =@lead;#é "]
-KC_TOKEN, AMG_KEY, IMDS_TOKEN = "kc.tok-SECRET", "glsa_amg-SECRET", "imds-SECRET"
+KC_TOKEN, IMDS_TOKEN = "kc.tok-SECRET", "imds-SECRET"
 KC_TOKEN_PATH = "/keycloak/realms/master/protocol/openid-connect/token"
 CLIENTS = "/keycloak/admin/realms/platform/clients"
 
@@ -163,15 +165,6 @@ def test_keycloak_saml_client_update(tmp_path, server, taskfile, password):
     assert ("Content-Type", "application/json") in put[2]
     assert json.loads(put[3])["clientId"] == "https://amg.example/saml/metadata"
     check_arguments(tmp_path, password, KC_TOKEN)
-
-
-# ── Grafana X-Ray plugin install (secrets-manager:seed-observability) ──────────────────
-@pytest.mark.parametrize("taskfile,end", [(KRO_ACK, "esac"), (CROSSPLANE, "X-Ray plugin installed")], ids=IDS)
-def test_grafana_plugin_install(tmp_path, server, taskfile, end):
-    cmd = part(taskfile, "secrets-manager:seed-observability", r"Installing AMG plugins \(X-Ray\)", end)
-    go_task(tmp_path, server, taskfile, f"AMG_ENDPOINT=amg.example; AMG_API_KEY='{AMG_KEY}'\n{cmd}")
-    assert sent(server) == [("POST", "/api/plugins/grafana-x-ray-datasource/install", f"Bearer {AMG_KEY}")]
-    check_arguments(tmp_path, AMG_KEY)
 
 
 # ── IMDS (credentials:refresh) ─────────────────────────────────────────────────────────
