@@ -1,7 +1,9 @@
 global:
   ingress_domain_name: ""
 aws:
-  region: "us-west-2"
+  # Required: the registry sets it from the hub's aws_region annotation. Left empty so a
+  # render without it fails (client-provisioner-identity.yaml) instead of guessing.
+  region: ""
   cluster_name: ""
   grafana_url: ""
 

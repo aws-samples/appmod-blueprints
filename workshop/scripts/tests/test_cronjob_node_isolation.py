@@ -68,7 +68,7 @@ def test_podidentity_workshop_overlay_pins_system_peeks():
 @pytest.mark.parametrize("extra,pool", [([], "system"), (["-f", KEYCLOAK_OVERLAY], "system-peeks")])
 def test_keycloak_detector_follows_keycloak_pool(extra, pool):
     spec = cronjob_pod_spec(KEYCLOAK, "keycloak-split-brain-detector",
-                            "--set", "aws.cluster_name=c", *extra)
+                            "--set", "aws.cluster_name=c", "--set", "aws.region=us-west-2", *extra)
     assert spec["nodeSelector"] == {"karpenter.sh/nodepool": pool}
     assert TOLERATION in spec["tolerations"]
 
