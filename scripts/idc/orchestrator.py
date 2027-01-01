@@ -595,7 +595,7 @@ async def configure_identity_center(
                 step = "wizard metadata download"
                 print("Downloading AWS SAML metadata...", file=sys.stderr)
                 unbind_metadata(AWS_METADATA_FILE)
-                if not await download_metadata(page, AWS_METADATA_FILE, timeout=10000):
+                if not await download_metadata(page, AWS_METADATA_FILE, timeout=PAGE_TIMEOUT_MS):
                     raise ConsoleChangedError(
                         step, "no metadata download control on the wizard page downloaded the SAML metadata"
                     )
