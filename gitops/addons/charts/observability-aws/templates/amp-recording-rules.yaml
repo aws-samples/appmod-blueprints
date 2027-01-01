@@ -16,8 +16,9 @@ spec:
       groups:
         - name: accelerator-v2-recording-rules
           rules:
+            {{- /* avg1m is the published name; the window is 5m because rate() needs two samples. */}}
             - record: node:node_cpu_utilisation:avg1m
-              expr: avg by (node) (rate(node_cpu_seconds_total{mode!="idle"}[1m]))
+              expr: avg by (node) (rate(node_cpu_seconds_total{mode!="idle"}[5m]))
             - record: node:node_memory_utilisation:ratio
               expr: 1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
             - record: namespace:container_cpu_usage_seconds_total:sum_rate
