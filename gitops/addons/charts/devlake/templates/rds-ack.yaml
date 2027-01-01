@@ -14,6 +14,14 @@ spec:
   privateSubnetIds: {{ splitList "," .Values.rds.privateSubnetIds | toJson }}
   vpcId: {{ .Values.rds.vpcId }}
   createService: true
+  {{- /* Not set = not rendered: the RGD default ("delete") applies. */}}
+  {{- $deletionPolicy := .Values.rds.deletionPolicy }}
+  {{- if not (has $deletionPolicy (list nil "")) }}
+  {{-   if not (has $deletionPolicy (list "delete" "retain")) }}
+  {{-     fail (printf "rds.deletionPolicy must be \"delete\" or \"retain\", got %q" (toString $deletionPolicy)) }}
+  {{-   end }}
+  deletionPolicy: {{ $deletionPolicy }}
+  {{- end }}
   # Platform-wide AWS tags (SpringClean auto-delete=no, cost, compliance) forwarded
   # to the RelationalDatabase RGD so the DB cluster/instance/subnet group/SG carry
   # them. `platformTags` is the compact-JSON string from the cluster-secret
