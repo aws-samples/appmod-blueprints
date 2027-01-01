@@ -50,22 +50,44 @@ spec:
                 labels:
                   role: pod-identity
               spec:
-                forProvider:
-                  assumeRolePolicy: |
-                    {
-                      "Version": "2012-10-17",
-                      "Statement": [{
-                        "Effect": "Allow",
-                        "Principal": {"Service": "pods.eks.amazonaws.com"},
-                        "Action": ["sts:AssumeRole", "sts:TagSession"]
-                      }]
-                    }
+                # No assumeRolePolicy here: the function ignores `Required` on a role that
+                # already exists, so a policy in the base would become its trust whenever
+                # the patch below cannot be applied.
                 providerConfigRef:
                   name: default
             patches:
               - type: FromCompositeFieldPath
                 fromFieldPath: spec.roleName
                 toFieldPath: metadata.annotations[crossplane.io/external-name]
+              # Trust only the pods of the claim's namespace and ServiceAccount, by the
+              # session tags EKS Pod Identity sends. Order matters: namespace first. The
+              # association below reads the same two fields. %q (not "%s") escapes quotes,
+              # so a name cannot add to the policy.
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: spec.namespace
+                    - fromFieldPath: spec.serviceAccount
+                  strategy: string
+                  string:
+                    fmt: |
+                      {
+                        "Version": "2012-10-17",
+                        "Statement": [{
+                          "Effect": "Allow",
+                          "Principal": {"Service": "pods.eks.amazonaws.com"},
+                          "Action": ["sts:AssumeRole", "sts:TagSession"],
+                          "Condition": {
+                            "StringEquals": {
+                              "aws:RequestTag/kubernetes-namespace": %q,
+                              "aws:RequestTag/kubernetes-service-account": %q
+                            }
+                          }
+                        }]
+                      }
+                toFieldPath: spec.forProvider.assumeRolePolicy
+                policy:
+                  fromFieldPath: Required
               - type: ToCompositeFieldPath
                 fromFieldPath: status.atProvider.arn
                 toFieldPath: status.roleArn
