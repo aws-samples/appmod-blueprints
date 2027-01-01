@@ -295,7 +295,7 @@ spec:
                 "type": "prometheus",
                 "uid": "$datasource"
               },
-              "expr": "sum(rate(container_cpu_usage_seconds_total{container=\"rust-microservice\", namespace=\"team-rust\"}[1m])) by (pod)",
+              "expr": "sum(rate(container_cpu_usage_seconds_total{container=\"rust-microservice\", namespace=\"team-rust\"}[5m])) by (pod)",
               "legendFormat": "{{ `{{pod}}` }}",
               "refId": "A"
             }

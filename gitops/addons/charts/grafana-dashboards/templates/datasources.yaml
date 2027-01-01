@@ -21,7 +21,8 @@ spec:
       sigV4Auth: true
       sigV4AuthType: default
       sigV4Region: ${AWS_REGION}
-      timeInterval: "30s"
+      # Keep equal to scraper.scrapeInterval in the observability-aws chart.
+      timeInterval: "60s"
   valuesFrom:
     - targetPath: "url"
       valueFrom:
