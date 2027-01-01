@@ -390,6 +390,40 @@ gpu:
         reasons: ["Drifted"]
         schedule: "0 3 * * *"
         duration: 23h
+  # instanceFamilies -- the EC2 instance families the gpu NodePool may launch. It must be a
+  # list with at least one family. Keep several: with one family, a capacity shortage in
+  # that family leaves GPU pods Pending.
+  #
+  #  - AN OVERRIDE REPLACES THE WHOLE LIST. Helm does not merge lists, so repeat every
+  #    family you want to keep.
+  #  - MULTI-GPU PODS. A pod that requests 2 or 4 GPUs needs an instance type that has
+  #    that many. The number depends on both family and size, and many sizes have one GPU.
+  #  - DRA. A CEL device selector in a DeviceClass or a claim narrows the usable types
+  #    further, for example to one GPU model. Keep the families it matches in this list;
+  #    if none is left, the pod stays Pending.
+  #  - RUNNING NODES. When a change no longer allows the type of a running GPU node, the
+  #    node is drifted and REPLACED within the budgets above, which evicts its pods.
+  #    Adding a family does not do that.
+  #  - Names are not checked against EC2. A misspelled family matches nothing.
+  instanceFamilies:
+    - g4dn
+    - g4ad
+    - g5
+    - g6
+    - g6e
+    - p3
+    - p4d
+    - p5
+  # instanceSizes -- limits the gpu NodePool to these instance sizes. Empty by default:
+  # every size of the families above is allowed. The notes on instanceFamilies apply here
+  # too. Each size must exist in at least one of the families, and a size list without a
+  # multi-GPU size leaves multi-GPU pods Pending.
+  #
+  # Example (values supplied by the consumer's overlay, never shipped here):
+  #   gpu:
+  #     instanceFamilies: ["g5", "g6", "g6e"]
+  #     instanceSizes: ["xlarge", "12xlarge"]
+  instanceSizes: []
 
 trainium:
   disruption:
