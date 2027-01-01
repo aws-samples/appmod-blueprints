@@ -43,7 +43,7 @@ data:
         access: proxy
         jsonData:
           authType: default
-          defaultRegion: {{ .Values.aws.region | default "us-west-2" }}
+          defaultRegion: {{ required "aws.region is required" .Values.aws.region }}
           assumeRoleArn: ''
         editable: true
         secureJsonData: {}
