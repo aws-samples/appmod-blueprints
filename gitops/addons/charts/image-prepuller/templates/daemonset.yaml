@@ -26,12 +26,25 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
+      {{- /* Distroless images have no shell, so every image below runs this static busybox instead. */}}
+      - name: copy-busybox
+        image: {{ .Values.busyboxImage }}
+        command: ["cp", "/bin/busybox", "/prepull/busybox"]
+        resources:
+          {{- toYaml .Values.resources | nindent 10 }}
+        volumeMounts:
+        - name: prepull
+          mountPath: /prepull
       {{- range $index, $image := .Values.images }}
       - name: prepull-{{ $index }}
         image: {{ $image }}
-        command: ["sh", "-c", "echo 'Image {{ $image }} pulled successfully'"]
+        command: ["/prepull/busybox", "echo", "Image {{ $image }} pulled successfully"]
         resources:
           {{- toYaml $.Values.resources | nindent 10 }}
+        volumeMounts:
+        - name: prepull
+          mountPath: /prepull
+          readOnly: true
       {{- end }}
       containers:
       - name: pause
@@ -43,3 +56,6 @@ spec:
           requests:
             cpu: 10m
             memory: 16Mi
+      volumes:
+      - name: prepull
+        emptyDir: {}
