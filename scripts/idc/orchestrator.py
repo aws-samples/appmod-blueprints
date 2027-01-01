@@ -760,7 +760,7 @@ async def configure_identity_center(
                 await click_first_visible(
                     page,
                     provider_link_selectors(PROVIDER_NAME),
-                    timeout=10000,
+                    timeout=PAGE_TIMEOUT_MS,
                     description=f"identity provider '{PROVIDER_NAME}' link",
                 )
                 await wait_for_stable(page)
