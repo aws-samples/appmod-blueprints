@@ -1,8 +1,9 @@
-"""The "Actions" button may render as late as any other part of the page (#1354).
+"""The first click after a page change waits as long as the page may take (#1354).
 
-The console run gives a page action 60 s, but both "Actions" clicks used the 10 s default of
-``click_first_visible``, so a slow Settings page failed the run. ``wait_for_stable`` also hid
-a loading spinner that never went away, so the log did not say the page was still loading.
+The console run gives a page action 60 s, but these clicks used a 10 s limit of their own
+(the default of ``click_first_visible``), so one slow console page failed the run.
+``wait_for_stable`` also hid a loading spinner that never went away, so the log did not say
+the page was still loading.
 
 The orchestrator runs on the fake browser of test_idc_resume, on a simulated clock.
 """
@@ -21,6 +22,17 @@ from idc.provisioning import DIRECTORY, EXTERNAL  # noqa: E402
 from idc.selectors import selectors_for  # noqa: E402
 
 NEVER = float("inf")
+SCIM_ENABLED = "Provisioning method\nSCIM"
+
+
+class Ready:
+    """An element that is already on the page."""
+
+    async def is_visible(self):
+        return True
+
+    async def click(self):
+        pass
 
 
 class NotOnThisPage:
@@ -33,16 +45,20 @@ class NotOnThisPage:
 
 
 class SlowPage(resume.FakePage):
-    """A Settings page with SCIM enabled. Its Actions button shows ``shows_at`` seconds after
-    the first look for it."""
+    """A console page where the element matching ``late`` shows ``shows_at`` seconds after
+    the first look for it. Everything else is there. A click on the late element ends the run."""
 
-    def __init__(self, shows_at):
-        self.shows_at, self.now, self.page_timeout = shows_at, 0.0, None
-        self.first_look = self.waited = None
+    def __init__(self, late, shows_at, text=SCIM_ENABLED):
+        self.late, self.shows_at, self.text = late, shows_at, text
+        self.now, self.page_timeout, self.first_look, self.clicked = 0.0, None, None, False
         self.keyboard = types.SimpleNamespace(press=self._noop)
 
     async def _noop(self, *a, **kw):
         return None
+
+    @property
+    def waited(self):
+        return self.now - self.first_look
 
     def set_default_timeout(self, ms):
         self.page_timeout = ms
@@ -54,7 +70,7 @@ class SlowPage(resume.FakePage):
         self.now += ms / 1000
 
     async def evaluate(self, js):
-        return "Provisioning method\nSCIM"
+        return self.text
 
     async def wait_for_selector(self, sel, **kw):
         raise browser.PlaywrightTimeoutError(sel)
@@ -63,46 +79,58 @@ class SlowPage(resume.FakePage):
         return NotOnThisPage()
 
     async def query_selector(self, sel):
-        if sel not in selectors_for("actions_button"):
-            return None
+        if sel not in self.late:
+            return Ready()
         if self.first_look is None:
             self.first_look = self.now
-        return self if self.now - self.first_look >= self.shows_at else None
+        return self if self.waited >= self.shows_at else None
 
     async def is_visible(self):
         return True
 
     async def click(self):
-        self.waited = self.now - self.first_look
-        raise resume.Step9Reached("Actions clicked")
+        self.clicked = True
+        raise resume.Step9Reached("late element clicked")
 
 
-def _run_until_actions(monkeypatch, tmp_path, source, shows_at):
-    page = SlowPage(shows_at)
+# id: (identity source, late element, page text, name of the failing step)
+CASES = {
+    "actions-change-source": (
+        DIRECTORY, selectors_for("actions_button"), SCIM_ENABLED, "Actions button",
+    ),
+    "actions-manage-provisioning": (
+        EXTERNAL, selectors_for("actions_button"), SCIM_ENABLED, "Actions button",
+    ),
+}
+EACH_CLICK = pytest.mark.parametrize("case", CASES)
+
+
+def _run_until_late_click(monkeypatch, tmp_path, case, shows_at):
+    source, late, text, _ = CASES[case]
+    page = SlowPage(late, shows_at, text)
     monkeypatch.setattr(resume, "FakePage", lambda: page)
     monkeypatch.setattr(browser, "asyncio", types.SimpleNamespace(get_running_loop=lambda: page))
-    resume._run(monkeypatch, tmp_path, None, source=source)
-    return page
+    try:
+        resume._run(monkeypatch, tmp_path, None, source=source)
+    except ConsoleChangedError as e:
+        return page, e
+    return page, None
 
 
-# DIRECTORY: Actions > Change identity source. EXTERNAL: Actions > Manage provisioning.
-BOTH_CLICKS = pytest.mark.parametrize("source", [DIRECTORY, EXTERNAL])
-
-
-@BOTH_CLICKS
+@EACH_CLICK
 @pytest.mark.parametrize("shows_at", [0, 9, 11, 30, 59])
-def test_actions_is_clicked_when_it_shows_within_the_page_timeout(
-    monkeypatch, tmp_path, source, shows_at
-):
-    page = _run_until_actions(monkeypatch, tmp_path, source, shows_at)
-    assert page.page_timeout == 60000
+def test_a_late_element_is_clicked_within_the_page_timeout(monkeypatch, tmp_path, case, shows_at):
+    page, error = _run_until_late_click(monkeypatch, tmp_path, case, shows_at)
+    assert error is None and page.clicked
     assert page.waited == shows_at
+    assert page.page_timeout == 60000
 
 
-@BOTH_CLICKS
-def test_actions_that_never_shows_still_fails_as_a_console_change(monkeypatch, tmp_path, source):
-    with pytest.raises(ConsoleChangedError, match="Actions button.*within 60s"):
-        _run_until_actions(monkeypatch, tmp_path, source, NEVER)
+@EACH_CLICK
+def test_an_element_that_never_shows_still_fails_as_a_console_change(monkeypatch, tmp_path, case):
+    page, error = _run_until_late_click(monkeypatch, tmp_path, case, NEVER)
+    assert CASES[case][3] in str(error) and not page.clicked
+    assert page.waited == 60
 
 
 class SpinnerPage:
