@@ -40,6 +40,21 @@ spec:
           {{- end }}
           {{- end }}
           {{- toYaml $families | nindent 10 }}
+        {{- /* `gpu.instanceSizes` in values.yaml. Empty by default: no size requirement. */}}
+        {{- with .Values.gpu.instanceSizes }}
+        {{- if not (kindIs "slice" .) }}
+        {{- fail "gpu.instanceSizes must be a list of instance sizes" }}
+        {{- end }}
+        {{- range . }}
+        {{- if not (and (kindIs "string" .) (trim (toString .))) }}
+        {{- fail "gpu.instanceSizes must contain only non-empty strings" }}
+        {{- end }}
+        {{- end }}
+        - key: "eks.amazonaws.com/instance-size"
+          operator: In
+          values:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
       taints:
         - key: nvidia.com/gpu
           effect: NoSchedule
