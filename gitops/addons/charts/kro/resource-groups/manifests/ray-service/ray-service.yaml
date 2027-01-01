@@ -39,7 +39,7 @@ spec:
             driver: s3.csi.aws.com
             volumeHandle: ${schema.spec.s3ModelBucket}
             volumeAttributes:
-              bucketName: ${schema.spec.?s3ModelBucket.orValue('peeks-ray-models')}
+              bucketName: ${schema.spec.s3ModelBucket}
 
     # S3 PersistentVolumeClaim
     - id: s3pvc
