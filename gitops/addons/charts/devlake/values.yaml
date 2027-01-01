@@ -11,3 +11,12 @@ pushSecrets:
     # PushSecret devlake-mysql-endpoint-push (built-in 30s). Not affected by
     # externalSecrets.refreshInterval: it publishes the RDS endpoint during bootstrap.
     refreshInterval: ""
+
+rds:
+  # What happens to the Aurora database in AWS when its RelationalDatabase object is deleted
+  # or pruned: "delete" or "retain". Empty = the RGD default, "delete". Set it in an overlay:
+  # overlays/{environments/<env>,clusters/<cluster>}/devlake/values.yaml.
+  # Set it back to "delete" and let it sync before `task destroy`: a full kind-kro-ack destroy
+  # deletes a retained database by name, other teardowns leave it, and its security group can
+  # block the VPC delete.
+  deletionPolicy: ""

@@ -7,13 +7,21 @@ metadata:
     argocd.argoproj.io/sync-wave: "-3"
 spec:
   databaseName: devlake
-  resourcePrefix: {{ .Values.resourcePrefix | default "peeks" }}
+  resourcePrefix: {{ required "resourcePrefix is required (set by the registry entry)" .Values.resourcePrefix }}
   engineVersion: {{ .Values.rds.engineVersion | default "8.0.mysql_aurora.3.10.0" }}
   instanceClass: {{ .Values.rds.instanceClass | default "db.r5.large" }}
   region: {{ .Values.clusterRegion }}
   privateSubnetIds: {{ splitList "," .Values.rds.privateSubnetIds | toJson }}
   vpcId: {{ .Values.rds.vpcId }}
   createService: true
+  {{- /* Not set = not rendered: the RGD default ("delete") applies. */}}
+  {{- $deletionPolicy := .Values.rds.deletionPolicy }}
+  {{- if not (has $deletionPolicy (list nil "")) }}
+  {{-   if not (has $deletionPolicy (list "delete" "retain")) }}
+  {{-     fail (printf "rds.deletionPolicy must be \"delete\" or \"retain\", got %q" (toString $deletionPolicy)) }}
+  {{-   end }}
+  deletionPolicy: {{ $deletionPolicy }}
+  {{- end }}
   # Platform-wide AWS tags (SpringClean auto-delete=no, cost, compliance) forwarded
   # to the RelationalDatabase RGD so the DB cluster/instance/subnet group/SG carry
   # them. `platformTags` is the compact-JSON string from the cluster-secret
