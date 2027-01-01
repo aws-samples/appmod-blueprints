@@ -21,7 +21,8 @@ spec:
       sigV4Auth: true
       sigV4AuthType: default
       sigV4Region: ${AWS_REGION}
-      # Keep equal to scraper.scrapeInterval in the observability-aws chart.
+      # Keep equal to scraper.scrapeInterval in the observability-aws chart. The grafana
+      # chart's data source stays at 30s: it reads an in-cluster Prometheus, not AMP.
       timeInterval: "60s"
   valuesFrom:
     - targetPath: "url"
