@@ -187,7 +187,9 @@ def test_no_secret_in_a_curl_command(path):
     code = re.sub(r"\\\n|(?<=\|)\n", " ", code)   # one line per command
     secret = re.compile(r"(PRIVATE-TOKEN|Authorization|metadata-token): |\$\{?\w*(TOKEN|PASSWORD|PASS|_PAT|API_KEY)\b"
                         r"|\{\{\s*\.\w*(TOKEN|PASSWORD)")
-    # A pipe ends a command, so `printf ... "$TOKEN" | curl -H @-` is two parts.
-    parts = [p[p.index("curl "):] for line in code.split("\n") for p in line.split("|") if re.search(r"\bcurl ", p)]
+    # A pipe ends a command, so `printf ... "$TOKEN" | curl -H @-` is two parts. The X-Ray
+    # install script calls curl itself, so its own arguments are checked the same way.
+    sink = re.compile(r"\bcurl |install-amg-xray-plugin\.sh")
+    parts = [p[m.start():] for line in code.split("\n") for p in line.split("|") if (m := sink.search(p))]
     assert parts
     assert [p for p in parts if secret.search(p)] == []
