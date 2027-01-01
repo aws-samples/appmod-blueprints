@@ -133,6 +133,20 @@ def test_an_element_that_never_shows_still_fails_as_a_console_change(monkeypatch
     assert page.waited == 60
 
 
+@pytest.mark.parametrize("shows_at", [0, 9, 11, 30, 59, NEVER])
+def test_the_identity_source_tab_gets_the_page_timeout(monkeypatch, shows_at):
+    # The first click of the run, and again when the switch is confirmed: _run replaces
+    # open_identity_source, so call it here.
+    page = SlowPage(selectors_for("identity_source_tab"), shows_at)
+    monkeypatch.setattr(browser, "asyncio", types.SimpleNamespace(get_running_loop=lambda: page))
+    for name in ("goto_with_retry", "wait_for_stable", "dismiss_overlays"):
+        monkeypatch.setattr(resume.orchestrator, name, page._noop)
+    expected = ConsoleChangedError if shows_at == NEVER else resume.Step9Reached
+    with pytest.raises(expected):
+        asyncio.run(resume.orchestrator.open_identity_source(page, "https://console.invalid/"))
+    assert page.waited == min(shows_at, 60)
+
+
 class SpinnerPage:
     """``error`` is what waiting for the spinners in ``stuck`` raises; others are gone."""
 
