@@ -78,6 +78,10 @@ from .scim import (
 )
 from .selectors import OVERLAY_REMOVE_JS, selectors_for
 
+# How long one page action may take. The "Actions" clicks pass it explicitly:
+# click_first_visible has its own 10 s default, which overrides the page default.
+PAGE_TIMEOUT_MS = 60000
+
 
 async def read_identity_source(page, attempts=10, keep_polling=()):
     """Poll the open Identity source tab; return (source, tab_text).
@@ -466,7 +470,7 @@ async def configure_identity_center(
         )
         context = await browser.new_context(ignore_https_errors=True, storage_state=storage_state)
         page = await context.new_page()
-        page.set_default_timeout(60000)
+        page.set_default_timeout(PAGE_TIMEOUT_MS)
         token_exposed = False
         step = "sign-in"
 
