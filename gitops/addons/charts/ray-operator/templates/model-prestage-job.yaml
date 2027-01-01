@@ -48,7 +48,7 @@ spec:
           "
           
           echo "Uploading to S3..."
-          aws s3 sync /tmp/{{ $modelName }}/ s3://{{ $.Values.modelPrestage.s3Bucket | default "peeks-ray-models" }}/models/{{ $modelName }}/ --no-progress
+          aws s3 sync /tmp/{{ $modelName }}/ s3://{{ required "modelPrestage.s3Bucket is required when modelPrestage.enabled is true" $.Values.modelPrestage.s3Bucket }}/models/{{ $modelName }}/ --no-progress
           
           echo "Upload complete!"
           aws s3 ls s3://{{ $.Values.modelPrestage.s3Bucket | default "peeks-ray-models" }}/models/{{ $modelName }}/
