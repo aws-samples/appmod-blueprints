@@ -78,8 +78,9 @@ from .scim import (
 )
 from .selectors import OVERLAY_REMOVE_JS, selectors_for
 
-# How long one page action may take. The "Actions" clicks pass it explicitly:
-# click_first_visible has its own 10 s default, which overrides the page default.
+# How long one page action may take. The "Actions" clicks and the first click after a page
+# change pass it explicitly: click_first_visible has its own 10 s default, which overrides
+# the page default.
 PAGE_TIMEOUT_MS = 60000
 
 
