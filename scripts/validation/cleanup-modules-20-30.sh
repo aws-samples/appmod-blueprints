@@ -7,9 +7,10 @@ echo "============================================"
 echo ""
 
 # --- GitLab token ---
+# curl verifies every certificate. For a private CA, export CURL_CA_BUNDLE=/path/to/ca.pem.
 # Secrets reach curl on stdin, never as an argument: other users can read arguments in ps.
 # The password is URL-encoded, so one with & + or % arrives intact.
-GL_TOKEN=$(printf '%s' "${USER1_PASSWORD}" | curl -sLk "${GITLAB_URL}/oauth/token" \
+GL_TOKEN=$(printf '%s' "${USER1_PASSWORD}" | curl -sSL "${GITLAB_URL}/oauth/token" \
   -d "grant_type=password" --data-urlencode "username=user1" --data-urlencode "password@-" | jq -r '.access_token')
 echo "GitLab token obtained"
 
@@ -97,28 +98,28 @@ for entity in "component:default/rust-cicd-pipeline" "component:default/java-cic
   NAME=$(echo $NS_NAME | cut -d/ -f2)
   
   # Unregister entity
-  ENTITY_UID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
+  ENTITY_UID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
     -H @- | jq -r '.metadata.uid // empty')
   
   if [ -n "$ENTITY_UID" ]; then
     # Find the location
-    LOC_REF=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
+    LOC_REF=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL "${BACKSTAGE_URL}/api/catalog/entities/by-name/${KIND}/${NS}/${NAME}" \
       -H @- | jq -r '.metadata.annotations["backstage.io/managed-by-origin-location"] // empty')
     
     if [ -n "$LOC_REF" ]; then
       # Delete by unregistering location
-      LOC_ID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk "${BACKSTAGE_URL}/api/catalog/locations" \
+      LOC_ID=$(printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL "${BACKSTAGE_URL}/api/catalog/locations" \
         -H @- | jq -r ".[] | select(.data.target == \"${LOC_REF#url:}\") | .data.id // empty" 2>/dev/null)
       
       if [ -n "$LOC_ID" ]; then
-        printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk -X DELETE "${BACKSTAGE_URL}/api/catalog/locations/${LOC_ID}" \
-          -H @- 2>/dev/null || true
+        printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL -X DELETE "${BACKSTAGE_URL}/api/catalog/locations/${LOC_ID}" \
+          -H @- || true
       fi
     fi
     
     # Force delete entity
-    printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sLk -X DELETE "${BACKSTAGE_URL}/api/catalog/entities/by-uid/${ENTITY_UID}" \
-      -H @- 2>/dev/null || true
+    printf 'Authorization: Bearer %s\n' "${BS_TOKEN}" | curl -sSL -X DELETE "${BACKSTAGE_URL}/api/catalog/entities/by-uid/${ENTITY_UID}" \
+      -H @- || true
     echo "  Deleted Backstage entity: ${entity}"
   else
     echo "  Entity not found: ${entity}"
@@ -131,12 +132,12 @@ done
 echo ""
 echo ">>> Deleting GitLab CI/CD repositories..."
 for repo_name in rust-cicd java-cicd; do
-  PROJECT_ID=$(printf 'Authorization: Bearer %s\n' "${GL_TOKEN}" | curl -sLk "${GITLAB_URL}/api/v4/projects?search=${repo_name}" \
+  PROJECT_ID=$(printf 'Authorization: Bearer %s\n' "${GL_TOKEN}" | curl -sSL "${GITLAB_URL}/api/v4/projects?search=${repo_name}" \
     -H @- | jq -r ".[0].id // empty")
   
   if [ -n "$PROJECT_ID" ] && [ "$PROJECT_ID" != "null" ]; then
-    printf 'Authorization: Bearer %s\n' "${GL_TOKEN}" | curl -sLk -X DELETE "${GITLAB_URL}/api/v4/projects/${PROJECT_ID}" \
-      -H @- 2>/dev/null || true
+    printf 'Authorization: Bearer %s\n' "${GL_TOKEN}" | curl -sSL -X DELETE "${GITLAB_URL}/api/v4/projects/${PROJECT_ID}" \
+      -H @- || true
     echo "  Deleted GitLab project: ${repo_name} (ID: ${PROJECT_ID})"
   else
     echo "  GitLab project not found: ${repo_name}"
