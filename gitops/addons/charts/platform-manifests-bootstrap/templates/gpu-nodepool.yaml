@@ -28,14 +28,18 @@ spec:
         - key: "eks.amazonaws.com/instance-family"
           operator: In
           values:
-          - g4dn
-          - g4ad
-          - g5
-          - g6
-          - g6e
-          - p3
-          - p4d
-          - p5
+          {{- /* `gpu.instanceFamilies` in values.yaml. A null, a plain string or an empty
+               entry would render a pool that is rejected or launches nothing: stop here. */}}
+          {{- $families := .Values.gpu.instanceFamilies }}
+          {{- if not (and $families (kindIs "slice" $families)) }}
+          {{- fail "gpu.instanceFamilies must be a list with at least one instance family" }}
+          {{- end }}
+          {{- range $families }}
+          {{- if not (and (kindIs "string" .) (trim (toString .))) }}
+          {{- fail "gpu.instanceFamilies must contain only non-empty strings" }}
+          {{- end }}
+          {{- end }}
+          {{- toYaml $families | nindent 10 }}
       taints:
         - key: nvidia.com/gpu
           effect: NoSchedule
