@@ -198,7 +198,7 @@ The main focus here is on configuring the `service-rollout` component, which lev
   - `targetPort`: `8080` - The application's target port.
   - `replicas`: `5` - The number of replicas for the rollout.
   - **metrics** (Optional): 
-    - `pause`: `"90s"` - Wait before the metrics are checked. AMP collects every 60 seconds, so a shorter wait can find no data. With `rateInterval`, use at least `"150s"` and `rateInterval: "5m"`, because a rate needs two samples.
+    - `pause`: `"90s"` - Wait before the metrics are checked. AMP collects every 60 seconds, so a shorter wait can find no data. With `rateInterval`, use at least `"150s"` and `rateInterval: "5m"`, because a rate needs two samples. A rate only counts requests that arrive after the first scrape of the canary, so a short load test before that scrape is not seen: the canary needs traffic during the whole wait.
     - **evaluationCriteria**: Define an array of metrics to be tested. Each metric in the array specify the following values:
       - `interval`: `"1s"` - Specify interval with suffix `s`, `m`, or `h`.
       - `count`: `1`
