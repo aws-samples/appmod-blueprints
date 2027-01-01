@@ -62,7 +62,7 @@ spec:
   instanceSelector:
     matchLabels:
       dashboards: "external-grafana"
-  url: "https://raw.githubusercontent.com/aws-observability/aws-observability-accelerator/main/artifacts/grafana-dashboards/eks/infrastructure/workloads.json"
+  url: "https://raw.githubusercontent.com/aws-observability/aws-observability-accelerator/v0.3.2/artifacts/grafana-dashboards/eks/infrastructure/workloads.json"
 ---
 # Kubelet Dashboard
 # NOTE: Removed — the upstream dashboard uses job="kubernetes-kubelet" which
