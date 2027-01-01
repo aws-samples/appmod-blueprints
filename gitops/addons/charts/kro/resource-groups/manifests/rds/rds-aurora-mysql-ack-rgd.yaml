@@ -22,6 +22,14 @@ spec:
       # (e.g. devlake), mirroring the EksCluster/VPC awsTags path. Absent -> {} ->
       # the resources keep only their built-in Name tag.
       awsTags: "map[string]string"
+      # ACK deletion-policy of the four AWS resources (DB cluster, DB instance, subnet
+      # group, security group). "delete" (default) = removed with this object. "retain" =
+      # kept in AWS when this object is deleted or pruned. A full kind-kro-ack destroy
+      # still deletes a retained DevLake database by name (scripts/sweep-rds.py).
+      # The default is not "retain": Phase 2.5 of `task destroy` does not set "delete"
+      # first, so a retained database and its security group can block the VPC delete.
+      # enum: ACK keeps the AWS resource for any value other than exactly "delete".
+      deletionPolicy: string | default="delete" enum="delete,retain"
   resources:
     - id: subnetgroup
       readyWhen:
