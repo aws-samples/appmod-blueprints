@@ -76,6 +76,7 @@ spec:
               controller: false
           annotations:
             services.k8s.aws/region: ${schema.spec.region}
+            services.k8s.aws/deletion-policy: ${schema.spec.deletionPolicy}
         spec:
           name: ${schema.spec.resourcePrefix}-${schema.metadata.name}-sg-${schema.metadata.uid}
           description: rds-mysql-sg
