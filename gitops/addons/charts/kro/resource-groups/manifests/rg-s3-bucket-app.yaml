@@ -64,6 +64,8 @@ spec:
       region: string
       accountId: string
       resourcePrefix: string | default="peeks"
+      # AWS partition of the role ARN, for example aws-cn or aws-us-gov.
+      partition: string | default="aws"
       # retain | delete. Forced to retain when adoptionPolicy is not create-only.
       deletionPolicy: string | default="retain"
       # create-only (no annotation) | adopt | adopt-or-create.
