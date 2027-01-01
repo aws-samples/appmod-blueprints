@@ -843,7 +843,7 @@ async def configure_identity_center(
                     await click_first_visible(
                         page,
                         GENERATE_TOKEN_SELECTORS,
-                        timeout=15000,
+                        timeout=PAGE_TIMEOUT_MS,
                         description="Generate token button (IDC allows at most 2 SCIM tokens)",
                     )
                 else:
