@@ -104,7 +104,6 @@ a test cluster) and against the latest upstream controller releases (measured).
 |---|---|---|
 | Bedrock `Guardrail`, `GuardrailVersion` | `bedrock.services.k8s.aws` has only `InferenceProfile` (capability and `bedrock-controller` v1.8.0) | OAP side: an idempotent Job that calls the Bedrock API (companion design). If that is not accepted, `provider-aws-bedrock` stays installed for this use only |
 | AgentCore `OAuth2CredentialProvider`, `TokenVaultCMK` | absent from the 15 `bedrockagentcorecontrol` kinds (capability and `bedrockagentcorecontrol-controller` v1.22.0) | not rendered by OAP today, so nothing to install; documented as Crossplane-only |
-| AgentCore `Browser` `networkMode: SANDBOX` (field-level gap) | not in ACK `BrowserNetworkMode` (`PUBLIC`, `VPC`) | refused at schema on ACK (#1348 L7, companion design); `PUBLIC` and `VPC` are covered |
 | Amazon Managed Grafana workspace | no ACK `grafana` API group | `gitops/addons/charts/kro/resource-groups/manifests/grafana/amg-workspace-rgd.yaml` and the AMG part of `observability-aws` stay Crossplane where enabled; the RGD is excluded from kro-ack spokes (appmod-2b) |
 
 Not gaps (ACK covers them, measured): RDS (section 7), DynamoDB (`dynamodb-ack` component),
@@ -112,6 +111,9 @@ S3 (`s3-bucket-ack` component, `s3-bucket-ack-kro` and `s3-bucket-ack-kubevela` 
 AMP rule groups (`prometheusservice.services.k8s.aws`), AgentCore memory strategies (the
 `spec.memoryStrategies[]` field of `Memory`), IAM roles and policies, Pod Identity
 associations.
+
+Browser `SANDBOX`: not an AgentCore Browser mode; the Crossplane XRD no longer offers it
+(companion design, section 4.2).
 
 ## 4. The `awsBackend` expression
 
@@ -277,7 +279,8 @@ therefore:
   section 3.6) keep the two values equal wherever that matters: L7 set requires L5 set
   (rule 1), and on a cluster with `enable_agent_core`, L5 set requires L7 set (rule 2).
   The other pairs are render errors, so the `agentcore-*` Policies still end up on
-  `oamIamBackend`.
+  `oamIamBackend`. On a cluster without `enable_agent_core` and with `oamIamBackend: ack`,
+  the `agentcore-*` definitions are not installed (rule 3).
 - L9 needs L5 (#1348), so after L9 every object of the contract is on ACK.
 - The object name rule stays one rule for both engines, checked by OAP's
   `scripts/check-iam-names.sh` and by an appmod render test.
@@ -311,6 +314,9 @@ the render with the rule 1 message instead.
 | true | unset | true | ack | crossplane | crossplane |
 | unset | true | true | crossplane | ack | ack |
 | true | true | true | ack | ack | ack |
+
+On the rows with L5 set, an Application that uses an `agentcore-*` component, such as the
+workshop `aiops-agent`, is refused (rule 3); the test asserts the refusal.
 
 For every valid row, the test asserts that each `accessFor` name resolves to a Policy
 object of the attachment side's engine with the same object name; for every error row, it
@@ -475,13 +481,15 @@ the table below lists what each batch adds.
    - every registry selector term that reads the flag is removed in the same change, so
      the entry that renders the ACK objects stays selected on a fresh install without
      the label (the OAP `ack-agentcore` entry for L7, companion design, section 4.2); a
-     fresh-install render test without the label pins it.
+     fresh-install render test without the label pins it. For L7 that test has the L5
+     label set (or L5 already at stage 3), since rule 1 refuses `agentcoreBackend: ack`
+     without `oamIamBackend: ack`.
 
 | Batch | Stage 2 adds | Flag removal adds |
 |---|---|---|
 | L3 `karpenter_ack` | Karpenter scales a node pool up and down on ACK identities | none |
 | L4 `observability_ack` | AMP rules evaluate and the AMG role works; the Crossplane-only parts (section 3) stay where enabled | none |
-| L5 `oam_ack` | stage 4 of the section 4.1 matrices passed on the pinned appmod/OAP pair of the release; the two flag-pair cases of section 11.3, step 2 (L5 and L7 together on an AgentCore install, L5 alone on an install without `agent_core`) pass live, and the two render-error rows of section 4.1 fail the render; the Rust KubeVela application works on ACK (step 6); stage 2 ships in the same release in appmod and OAP. On installs whose fleet-config enables `agent_core`, L5 reaches stage 2 only with L7 (the seed writes `enable_oam_ack` there only together with `enable_oap_ack_agentcore`). The shipped overlays enable `agent_core`, so on OAP and workshop installs L5 effectively waits for L7 | stage 3 ships in the same release in appmod and OAP: if one repo drops the flag and the other still reads it, attachments and Policies split again (section 4.1); the cross-repo key test (section 11.2) fails when one repo reads the L5 flag and the other does not; L5 stage 3 requires L7 at stage 2 or later |
+| L5 `oam_ack` | stage 4 of the section 4.1 matrices passed on the pinned appmod/OAP pair of the release; the two flag-pair cases of section 11.3, step 2 (L5 and L7 together on an AgentCore install, L5 alone on an install without `agent_core`) pass live, and the two render-error rows of section 4.1 fail the render; the Rust KubeVela application works on ACK (step 6); stage 2 ships in the same release in appmod and OAP. On installs whose fleet-config enables `agent_core`, L5 reaches stage 2 only with L7 (the seed writes `enable_oam_ack` there together with `enable_oap_ack_agentcore`, and L7 reaches stage 2 only with L5). The shipped overlays enable `agent_core`, so on OAP and workshop installs L5 effectively waits for L7 | stage 3 ships in the same release in appmod and OAP: if one repo drops the flag and the other still reads it, attachments and Policies split again (section 4.1); the cross-repo key test (section 11.2) fails when one repo reads the L5 flag and the other does not; L5 stage 3 requires L7 at stage 2 or later, and L7 stage 3 requires L5 at stage 3 in the same release or earlier (rule 1) |
 | L9 (workshop overlay) | L2, L3, L5 and L6 at stage 2 (and L7 for OAP installs); `crossplane-system` empty on a kro-ack spoke (step 8) | the flags it needs are removed |
 | Keycloak `identityBackend` | already at stage 3 on `main` | none |
 
@@ -1203,7 +1211,8 @@ their prerequisites exist, then one install of each.
      `eks-read-mcp` lists the fleet clusters and the agent reads and writes its memory,
      with no AccessDenied. (b) L5 alone on an install without `agent_core` (a
      non-default overlay, since the shipped overlays enable it): the same Application
-     without `agentcore-memory` starts and calls the EKS API with no AccessDenied. The two
+     without `agentcore-memory` starts and calls the EKS API with no AccessDenied, and an
+     Application with `agentcore-memory` is refused. The two
      render-error rows of section 4.1 are checked by render only. Both cases run on the
      stage 4 pair of section 4.1, which exists only after appmod-1, OAP-2 and OAP-3
      merge: they gate L5 stage 2 (section 4.4), not the merge of appmod-1.
