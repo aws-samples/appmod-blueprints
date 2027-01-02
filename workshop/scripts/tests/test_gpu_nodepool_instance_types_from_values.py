@@ -164,6 +164,12 @@ def test_family_with_a_space_fails_and_shows_the_value(tmp_path, bad):
 
 
 @needs_helm
+@pytest.mark.parametrize("bad", SPACED.values(), ids=SPACED.keys())
+def test_size_with_a_space_fails_and_shows_the_value(tmp_path, bad):
+    assert_space_is_refused(tmp_path, "instanceSizes", "xlarge", bad.replace("g", "x"))
+
+
+@needs_helm
 def test_disabled_pool_does_not_check_the_lists(tmp_path):
     assert "gpu" not in render(tmp_path, {"enabled": False, "instanceFamilies": []})
 
