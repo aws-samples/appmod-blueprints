@@ -184,3 +184,9 @@ config.local.yaml
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Transient staging dir used by scripts/sync-apex-skills.sh; the script removes
+# it, but a skill directory with an undeletable child can leave one behind.
+.kiro/.apex-staging-*
+# Refresh lock of the same script; a run killed with SIGKILL leaves it behind.
+.kiro/.apex-sync.lock
