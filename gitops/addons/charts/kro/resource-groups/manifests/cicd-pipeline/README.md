@@ -106,7 +106,7 @@ shared secret.
 - **Service**: `{name}-webhook-service` - Exposes webhook endpoint
 - **PodDisruptionBudget**: `eventbus-pdb` - Limits voluntary EventBus pod disruptions
 
-### Argo Workflows & Events (12)
+### Argo Workflows & Events (13)
 
 #### WorkflowTemplates (7)
 - **Provisioning Workflow**: `{name}-provisioning-workflow` - Sets up infrastructure
