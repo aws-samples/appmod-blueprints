@@ -31,6 +31,16 @@ Usage: include "aiops-agent.forge" $
 {{- end -}}
 
 {{- /*
+The hub's AWS region, checked. No default: the IAM role and policy names hash the region and
+the incident path's ARNs carry it, so a guessed one would silently target another region.
+Every template reads the region here, so the render stops whichever one runs first.
+Usage: include "aiops-agent.region" $
+*/ -}}
+{{- define "aiops-agent.region" -}}
+{{- required "aiops-agent: region is required (the aws_region annotation of the hub cluster secret)" .Values.region -}}
+{{- end -}}
+
+{{- /*
 IAM role name the platform's aws-service-identity trait gives a ServiceAccount of this
 chart (platform/oam/definitions/traits/aws-service-identity.cue), so AccessEntries can
 name the role the trait creates:
