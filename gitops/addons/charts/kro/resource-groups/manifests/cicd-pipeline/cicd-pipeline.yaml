@@ -2972,6 +2972,7 @@ spec:
              app.kubernetes.io/component: cicd-pipeline
              app.kubernetes.io/managed-by: kro
        spec:
+          eventBusName: ${eventbus.metadata.name}
           template:
              serviceAccountName: ${serviceaccount.metadata.name}
              # Requests only for the Sensor pod (Argo Events sets none, so it is
