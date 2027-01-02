@@ -174,11 +174,16 @@ spec:
       # instance went ACTIVE/Ready as soon as the Workflow object existed, so a Workflow
       # that failed (e.g. bucket never created) still showed a Ready model. A Failed
       # Workflow now leaves the instance not Ready. This is a leaf node: nothing in the
-      # graph waits on it, so sync is unchanged. Health depends on the Argo CD version:
-      # without a built-in kro.run health check (before 3.6) the instance does not affect
-      # the app's health; from 3.6 on (argoproj/argo-cd#28743) a download that is still
-      # running or has failed keeps platform-manifests-post Progressing (Degraded if kro
-      # reports the instance FAILED/ERROR) until the model is staged.
+      # graph waits on it, so sync is unchanged. Health depends on which Argo CD runs:
+      # the managed EKS Argo CD capability (the hub) ships built-in kro health checks
+      # (EKS user guide, "Configure Argo CD settings"; a kro instance in ERROR turned its
+      # app Degraded on 3.5.4-eks-6), and so does upstream Argo CD from 3.6 on
+      # (argoproj/argo-cd#28743).
+      # There, a download that is still running or has failed keeps
+      # platform-manifests-post Progressing (Degraded if kro reports the instance
+      # FAILED/ERROR) until the model is staged. Self-managed Argo CD before 3.6 has no
+      # kro.run check, so the instance does not affect the app's health. On the capability
+      # only the ERROR case was observed; the Progressing case is not tested.
       readyWhen:
         - ${downloadWorkflow.status.?phase.orValue("") == "Succeeded"}
       template:
