@@ -35,6 +35,9 @@ spec:
           {{- fail "gpu.instanceFamilies must be a list with at least one instance family" }}
           {{- end }}
           {{- range $families }}
+          {{- if and (kindIs "string" .) (regexMatch "[[:space:]\\p{Z}]" (toString .)) }}
+          {{- fail (printf "gpu.instanceFamilies must not contain spaces, got %q" .) }}
+          {{- end }}
           {{- if not (and (kindIs "string" .) (trim (toString .))) }}
           {{- fail "gpu.instanceFamilies must contain only non-empty strings" }}
           {{- end }}
