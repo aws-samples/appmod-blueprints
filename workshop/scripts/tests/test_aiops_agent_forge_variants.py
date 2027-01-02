@@ -36,10 +36,10 @@ HELM = shutil.which("helm")
 needs_helm = pytest.mark.skipif(HELM is None, reason="helm not on PATH")
 
 GL = "gitlab.example.invalid"
-WORKSHOP = {"accountId": "111111111111", "clusterPrefix": "peeks", "gitlabDomain": GL,
-            "fleetRepoUrl": f"https://{GL}/user1/fleet-config.git"}
-NO_FORGE = {"accountId": "111111111111", "clusterPrefix": "example-b", "gitlabDomain": "",
-            "fleetRepoUrl": "https://github.com/example-org/fleet-config.git"}
+WORKSHOP = {"accountId": "111111111111", "clusterPrefix": "peeks", "region": "us-west-2",
+            "gitlabDomain": GL, "fleetRepoUrl": f"https://{GL}/user1/fleet-config.git"}
+NO_FORGE = {"accountId": "111111111111", "clusterPrefix": "example-b", "region": "us-west-2",
+            "gitlabDomain": "", "fleetRepoUrl": "https://github.com/example-org/fleet-config.git"}
 
 LINE_SLOTS = ["AGENT_DEPENDS", "MCP_SERVERS", "WRITE_COMPONENT", "BRIDGE_ENV"]
 PROMPT_SLOTS = ["PROMPT_INCIDENT_FIX", "PROMPT_WRITE_RULE", "PROMPT_TOOL_NOTES",
