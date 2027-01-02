@@ -3381,6 +3381,14 @@ tasks:
 
   hub:destroy-addons:
     desc: Remove all addons from the hub cluster (no git changes needed)
+    vars:
+      # Step 5 holds these addons back (#1335, same as kind-kro-ack step 7): the AWS Load
+      # Balancer Controller deletes the ALB/NLB of an Ingress or Service only while it
+      # runs. They are deleted before the first addon at which the controller has no work
+      # left (no Ingress or Service carrying one of its finalizers, no
+      # TargetGroupBinding), otherwise at the end of step 5 after up to LBC_DRAIN_WAIT s.
+      LB_STACK: "aws-load-balancer-controller ingress-class-alb"
+      LBC_DRAIN_WAIT: '{{.LBC_DRAIN_WAIT | default "300"}}'
     cmds:
       - task: hub:kubeconfig
       - printf '{{.C_ERR}}▸ Stopping all regeneration...{{.C_RESET}}\n'
@@ -3412,7 +3420,9 @@ tasks:
             KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl patch application "$app" -n argocd --type merge -p '{"metadata":{"finalizers":[]}}' 2>&1 || true
             KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl delete application "$app" -n argocd --wait=false 2>&1 || true
           done
-      # 5. Delete non-Crossplane addon ApplicationSets in reverse sync-wave order
+      # 5. Delete non-Crossplane addon ApplicationSets in reverse sync-wave order.
+      #    The load balancer stack (LB_STACK) is held back until its controller has no
+      #    load balancer left to delete (#1335): see LB_STACK.
       - cmd: |
           SKIP="argocd crossplane crossplane-base crossplane-aws pod-identities bootstrap cluster-addons agent-platform fleet-secrets hub-fleet-secret clusters abstractions"
           ADDONS=$(KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get applicationsets -n argocd \
@@ -3421,12 +3431,17 @@ tasks:
             [ -z "$name" ] && continue
             wave="${wave:-0}"
             skip=false
-            for s in $SKIP; do if [ "$name" = "$s" ]; then skip=true; break; fi; done
+            for s in $SKIP {{.LB_STACK}}; do if [ "$name" = "$s" ]; then skip=true; break; fi; done
             if [ "$skip" = "true" ]; then continue; fi
             echo "$wave $name"
           done | sort -rn | awk '{print $2}' || true)
+          HELD=""
+          for A in {{.LB_STACK}}; do
+            if KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get applicationset "$A" -n argocd >/dev/null 2>&1; then HELD="$HELD $A"; fi
+          done
 
-          for ADDON in $ADDONS; do
+          delete_addon() {
+            ADDON="$1"
             if KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get applicationset "$ADDON" -n argocd >/dev/null 2>&1; then
               echo "Deleting $ADDON..."
               KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl patch applicationset "$ADDON" -n argocd --type merge -p '{"spec":{"syncPolicy":{"preserveResourcesOnDeletion":false}}}' 2>&1 || true
@@ -3452,7 +3467,44 @@ tasks:
                 done
               fi
             fi
+          }
+          # The load balancer controller still has AWS work: an Ingress or Service carries
+          # one of its finalizers (ingress.k8s.aws/..., service.k8s.aws/...), or a
+          # TargetGroupBinding is left. A failed Ingress or Service read counts as busy:
+          # releasing the controller on an API blip would orphan the Ingresses. The final
+          # wait below is bounded, so a read that never succeeds does not hold forever. The
+          # TargetGroupBinding read stays tolerant: its CRD may be absent.
+          lb_busy() {
+            F=$(KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get ingress -A -o jsonpath='{range .items[*]}{.metadata.finalizers}{"\n"}{end}' 2>/dev/null) || return 0
+            S=$(KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get service -A -o jsonpath='{range .items[*]}{.metadata.finalizers}{"\n"}{end}' 2>/dev/null) || return 0
+            F="$F $S"
+            # (case, not echo | grep -q: under pipefail an early grep exit can fail the pipe)
+            case "$F" in *ingress.k8s.aws/*|*service.k8s.aws/*) return 0 ;; esac
+            B=$(KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl get targetgroupbindings.elbv2.k8s.aws -A -o name 2>/dev/null || true)
+            [ -n "$B" ]
+          }
+          release_lb() {
+            [ -n "$HELD" ] || return 0
+            echo "Deleting the load balancer stack:$HELD"
+            for A in $HELD; do delete_addon "$A"; done
+            HELD=""
+          }
+
+          # (NEXT, not ADDON: delete_addon sets ADDON, and release_lb calls it.)
+          for NEXT in $ADDONS; do
+            if [ -n "$HELD" ] && ! lb_busy; then release_lb; fi
+            delete_addon "$NEXT"
           done
+          # Still held: wait (bounded) for the controller to finish, then delete it anyway.
+          # What it did not delete is left to the tag sweep.
+          if [ -n "$HELD" ]; then
+            W=0; while [ $W -lt {{.LBC_DRAIN_WAIT}} ] && lb_busy; do
+              echo "  waiting for the load balancer controller to delete its load balancers (${W}s)"
+              sleep 10; W=$((W + 10))
+            done
+            if lb_busy; then echo "  load balancer controller still busy; deleting it anyway"; fi
+            release_lb
+          fi
       # 6. Delete clusters (spoke + hub claims cleaned up before Crossplane providers are removed)
       - printf '{{.C_ERR}}▸ Deleting clusters...{{.C_RESET}}\n'
       - KUBECONFIG={{.ROOT_DIR}}/private/hub-kubeconfig kubectl patch applicationset clusters -n argocd --type merge -p '{"spec":{"syncPolicy":{"preserveResourcesOnDeletion":false}}}' 2>&1 || true

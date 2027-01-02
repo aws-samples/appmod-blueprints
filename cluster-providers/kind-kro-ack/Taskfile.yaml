@@ -2632,6 +2632,14 @@ tasks:
       # Step 7: how many addons of the same sync wave are deleted at the same time. 16
       # covers the widest wave of an agentic hub (12 addons) in one batch.
       ADDON_DELETE_PARALLEL: '{{.ADDON_DELETE_PARALLEL | default "16"}}'
+      # Step 7 holds these addons back (#1335): the AWS Load Balancer Controller deletes
+      # the ALB/NLB of an Ingress or Service only while it runs, and in wave order it went
+      # before (or with) the addons that own those Ingresses. Held addons are deleted at
+      # the first wave boundary where the controller has no work left (no Ingress or
+      # Service carrying one of its finalizers, no TargetGroupBinding), whatever addon
+      # owned that work. Otherwise at the end of step 7, after up to LBC_DRAIN_WAIT s.
+      LB_STACK: "aws-load-balancer-controller ingress-class-alb"
+      LBC_DRAIN_WAIT: '{{.LBC_DRAIN_WAIT | default "300"}}'
       # DESTROY_DEADLINE: epoch seconds by which the caller needs destroy to be over (0,
       # the default: none, every wait keeps its own cap). Waits stop DESTROY_TAIL_RESERVE
       # seconds before it; what is left is then deleted without waiting, so the caller's
@@ -2934,6 +2942,8 @@ tasks:
       #    reverse-wave order is kept. One addon at a time took ~20-30 s each, i.e. more
       #    than 20 min for the ~70 addons of an agentic hub; Argo CD itself syncs the
       #    Applications of one wave in parallel, so nothing orders them within a wave.
+      #    The load balancer stack (LB_STACK) is held back until its controller has no
+      #    load balancer left to delete (#1335): see LB_STACK.
       - cmd: |
           {{.DL_FN}}
           SKIP="{{.INFRA_STACK}} multi-acct platform-manifests-bootstrap bootstrap cluster-addons agent-platform fleet-secrets hub-fleet-secret clusters clusters-kro abstractions pod-identities"
@@ -2948,10 +2958,14 @@ tasks:
             app_wave=$(echo "$APP_WAVES" | awk -v n="$name" '$1 == n && $2 != "" {print $2; exit}')
             wave="${app_wave:-${wave:-0}}"
             skip=false
-            for s in $SKIP; do if [ "$name" = "$s" ]; then skip=true; break; fi; done
+            for s in $SKIP {{.LB_STACK}}; do if [ "$name" = "$s" ]; then skip=true; break; fi; done
             [ "$skip" = "true" ] && continue
             echo "$wave $name"
           done | sort -rn | awk 'NF == 2 {print $1 ":" $2}' || true)
+          HELD=""
+          for A in {{.LB_STACK}}; do
+            if {{.KC}} get applicationset "$A" -n argocd >/dev/null 2>&1; then HELD="$HELD $A"; fi
+          done
           # One addon: prune its ApplicationSet and wait (bounded) for its Applications to go.
           # Every read is guarded: under errexit a failed kubectl in $(...) would end this
           # addon early and leave its Applications behind.
@@ -2984,12 +2998,34 @@ tasks:
             fi
             return 0
           }
+          # The load balancer controller still has AWS work: an Ingress or Service carries
+          # one of its finalizers (ingress.k8s.aws/..., service.k8s.aws/...), or a
+          # TargetGroupBinding is left. A failed Ingress or Service read counts as busy:
+          # releasing the controller on an API blip would orphan the Ingresses. The final
+          # wait below is bounded, so a read that never succeeds does not hold forever. The
+          # TargetGroupBinding read stays tolerant: its CRD may be absent.
+          lb_busy() {
+            F=$({{.KC}} get ingress -A -o jsonpath='{range .items[*]}{.metadata.finalizers}{"\n"}{end}' 2>/dev/null) || return 0
+            S=$({{.KC}} get service -A -o jsonpath='{range .items[*]}{.metadata.finalizers}{"\n"}{end}' 2>/dev/null) || return 0
+            F="$F $S"
+            # (case, not echo | grep -q: under pipefail an early grep exit can fail the pipe)
+            case "$F" in *ingress.k8s.aws/*|*service.k8s.aws/*) return 0 ;; esac
+            B=$({{.KC}} get targetgroupbindings.elbv2.k8s.aws -A -o name 2>/dev/null || true)
+            [ -n "$B" ]
+          }
+          release_lb() {
+            [ -n "$HELD" ] || return 0
+            echo "  step 7: deleting the load balancer stack:$HELD"
+            for A in $HELD; do delete_addon "$A" & done
+            wait; HELD=""
+          }
           PREV=""; N=0; T0=$(date +%s); LATE=false
           for ENTRY in $WAVED; do
             WAVE="${ENTRY%%:*}"; ADDON="${ENTRY#*:}"
             if [ -n "$PREV" ] && [ "$WAVE" != "$PREV" ]; then
               wait; N=0
               echo "  step 7: wave $PREV done ($(( $(date +%s) - T0 ))s)"
+              if [ -n "$HELD" ] && ! lb_busy; then release_lb; fi
             fi
             if [ "$LATE" = false ] && [ "$(dl_left)" -le 0 ]; then
               LATE=true
@@ -3002,6 +3038,16 @@ tasks:
           done
           wait
           if [ -n "$PREV" ]; then echo "  step 7: wave $PREV done ($(( $(date +%s) - T0 ))s)"; fi
+          # Still held: wait (bounded, and never past the deadline) for the controller to
+          # finish, then delete it anyway. What it did not delete is left to the tag sweep.
+          if [ -n "$HELD" ]; then
+            W=0; while [ $W -lt "$(dl_cap {{.LBC_DRAIN_WAIT}})" ] && lb_busy; do
+              echo "  step 7: waiting for the load balancer controller to delete its load balancers (${W}s)"
+              sleep 10; W=$((W + 10))
+            done
+            if lb_busy; then echo "  step 7: load balancer controller still busy; deleting it anyway"; fi
+            release_lb
+          fi
         ignore_error: true
       # 7b. Crossplane must outlive the AWS resources it is still deleting. Argo CD deletes
       #     an Application's resources one sync wave at a time, and an AMP scraper
