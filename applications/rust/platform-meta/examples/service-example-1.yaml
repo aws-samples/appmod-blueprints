@@ -7,7 +7,7 @@ spec:
     - name: msvc-1-example
       type: service-rollout
       properties:
-        image:  929819487611.dkr.ecr.us-west-2.amazonaws.com/modernengg/msvc-1:latest
+        image:  <account-id>.dkr.ecr.<region>.amazonaws.com/modernengg/msvc-1:latest
         port: 80
         targetPort: 80
         replicas: 1

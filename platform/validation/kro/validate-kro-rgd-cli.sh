@@ -13,8 +13,11 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Configuration
-KRO_PATH="/Users/sallaman/Documents/2025/platform/kro"
-RGD_PATH="/Users/sallaman/Documents/2025/platform/appmod-blueprints/gitops/addons/charts/kro/resource-groups/cicd-pipeline/cicd-pipeline.yaml"
+# KRO_PATH: a local clone of https://github.com/kubernetes-sigs/kro (required).
+# RGD_PATH: defaults to the cicd-pipeline RGD in this repository.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+KRO_PATH="${KRO_PATH:-}"
+RGD_PATH="${RGD_PATH:-$REPO_ROOT/gitops/addons/charts/kro/resource-groups/manifests/cicd-pipeline/cicd-pipeline.yaml}"
 
 # Function to print colored output
 print_status() {

@@ -10,7 +10,7 @@ The chat itself is proxied server-side to the agent's in-cluster A2A endpoint
 
 Env:
   AGENT_A2A_URL       agent A2A JSON-RPC URL (default: in-cluster stable svc)
-  KEYCLOAK_TOKEN_URL  Keycloak token endpoint (default: public CloudFront Keycloak)
+  KEYCLOAK_TOKEN_URL  Keycloak token endpoint (required, no default)
   KEYCLOAK_CLIENT_ID  public client with Direct Access Grants (default a2a-chat)
   KEYCLOAK_CLIENT_SECRET  optional (confidential client)
   SESSION_SECRET      HMAC key for the session cookie (default: random per pod)
@@ -35,10 +35,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 AGENT_A2A_URL = os.getenv("AGENT_A2A_URL", "http://agent-stable.default.svc.cluster.local:8083/")
-KEYCLOAK_TOKEN_URL = os.getenv(
-    "KEYCLOAK_TOKEN_URL",
-    "https://d2pefdj59hxapj.cloudfront.net/keycloak/realms/platform/protocol/openid-connect/token",
-)
+KEYCLOAK_TOKEN_URL = os.getenv("KEYCLOAK_TOKEN_URL", "")
 KEYCLOAK_CLIENT_ID = os.getenv("KEYCLOAK_CLIENT_ID", "a2a-chat")
 KEYCLOAK_CLIENT_SECRET = os.getenv("KEYCLOAK_CLIENT_SECRET", "")
 SESSION_SECRET = os.getenv("SESSION_SECRET", secrets.token_hex(32)).encode()

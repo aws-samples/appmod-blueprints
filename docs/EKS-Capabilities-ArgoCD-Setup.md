@@ -62,7 +62,7 @@ aws eks associate-access-policy \
 ```bash
 aws eks associate-access-policy \
   --cluster-name peeks-hub \
-  --principal-arn "arn:aws:iam::382076407153:role/AmazonEKSCapabilityArgoCDRole" \
+  --principal-arn "arn:aws:iam::<account-id>:role/AmazonEKSCapabilityArgoCDRole" \
   --policy-arn "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy" \
   --access-scope type=cluster \
   --region ap-northeast-2
