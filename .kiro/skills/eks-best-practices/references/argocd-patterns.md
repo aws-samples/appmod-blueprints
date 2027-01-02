@@ -253,12 +253,26 @@ Features **not available** in the managed capability (use self-managed if you ne
 | Unsupported Feature | Workaround |
 |---|---|
 | Config Management Plugins (CMPs) | Pre-render manifests in CI pipeline |
-| Custom Lua health checks | Built-in checks cover standard resources |
-| Notifications controller | Use EventBridge + CloudWatch for alerting |
 | Custom SSO providers | Only IAM Identity Center (supports third-party federation through Identity Center) |
-| UI extensions / custom banners | N/A |
-| Direct argocd-cm ConfigMap access | Configure via capability API |
+| UI extensions | N/A |
+| `argocd-cm` settings outside the supported list | Unsupported keys are ignored; see [Configure Argo CD settings](https://docs.aws.amazon.com/eks/latest/userguide/argocd-configure-settings.html#argocd-supported-settings) |
 | Custom sync timeout | Fixed at 120 seconds |
+
+The managed capability does support these, configured through
+ConfigMaps in the Argo CD namespace ([Configure Argo CD settings](https://docs.aws.amazon.com/eks/latest/userguide/argocd-configure-settings.html)):
+
+- **`argocd-cm`**: the capability reads a supported subset of settings (UI
+  banner, `resource.customizations.*` per type, exclusions, tool toggles) from an
+  `argocd-cm` labelled `app.kubernetes.io/part-of: argocd`, and ignores the rest.
+- **Custom Lua health checks**: supported as
+  `resource.customizations.health.<group>_<kind>`. The capability has built-in
+  checks for ACK and kro, and a custom check for a type overrides the built-in.
+  `useOpenLibs` is always disabled, and the nested `resource.customizations` key
+  (the only one where upstream accepts wildcards such as `*.services.k8s.aws/*`)
+  is not in the supported list, so declare one key per type.
+- **Notifications**: a managed notifications controller reads an
+  `argocd-notifications-cm` labelled `eks.amazonaws.com/managed-notifications:
+  "enabled"` ([Send notifications for Argo CD Applications](https://docs.aws.amazon.com/eks/latest/userguide/argocd-notifications.html)).
 
 ### Key Operational Differences
 
@@ -280,11 +294,11 @@ Features **not available** in the managed capability (use self-managed if you ne
 | Air-gapped environment | Self-managed |
 | Existing ArgoCD investment | Self-managed (unless migrating) |
 | Need specific ArgoCD version | Self-managed |
-| Need Notifications controller | Self-managed |
+| Need a notification service the capability lacks (`email`, `webhook`, `alertmanager`, ...) | Self-managed |
 
 ### Migrating from Self-Managed to EKS Managed
 
-1. Review current config for unsupported features (CMPs, custom Lua, Notifications, UI extensions)
+1. Review current config for unsupported features (CMPs, UI extensions, `argocd-cm` keys outside the supported list, health checks that need `useOpenLibs` or wildcard keys, notification services the capability does not support)
 2. Scale self-managed ArgoCD controllers to zero replicas
 3. Create ArgoCD capability resource on your cluster
 4. Export existing Applications, ApplicationSets, and AppProjects
