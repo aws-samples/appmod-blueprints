@@ -663,7 +663,8 @@ registry is an interim; durable registry tracked in
 Not hardcoded — injected from cluster-secret annotations by the registry entry
 (the fleet-secret/ESO stamps `resource_prefix`, `aws_account_id`, `aws_region`,
 `ingress_domain_name`, `gitlab_domain_name`). The literals in `values.yaml` are
-fallbacks for a standalone `helm template` only.
+fallbacks for a standalone `helm template` only. `region` has no fallback: without
+`aws_region` the chart refuses to render.
 
 ### 7.4 Convergence with the `appmod-service` ComponentDefinition (design intent)
 
