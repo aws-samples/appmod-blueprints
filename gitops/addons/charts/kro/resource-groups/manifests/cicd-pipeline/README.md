@@ -24,8 +24,9 @@ kubectl get resourcegraphdefinition cicdpipeline.kro.run
 
 In Backstage, open **Create → Deploy CI/CD Pipeline (GitOps)** and enter the name of
 an existing application source repository, for example `java`. Backstage publishes
-the pipeline manifests to `java-cicd`. Argo CD syncs the `CICDPipeline` and its
-Argo Events `EventBus` into `team-java`. See the [Backstage template](../../../../../../../platform/backstage/templates/cicd-pipeline/template-cicd-pipeline.yaml).
+the pipeline manifests to `java-cicd`. Argo CD syncs the `CICDPipeline` into
+`team-java`, and kro creates its resources there, including the Argo Events
+`EventBus`. See the [Backstage template](../../../../../../../platform/backstage/templates/cicd-pipeline/template-cicd-pipeline.yaml).
 
 ### 3. Verify Resources
 
