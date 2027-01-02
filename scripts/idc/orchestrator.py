@@ -78,6 +78,11 @@ from .scim import (
 )
 from .selectors import OVERLAY_REMOVE_JS, selectors_for
 
+# How long one page action may take. The "Actions" clicks and the first click after a page
+# change pass it explicitly: click_first_visible has its own 10 s default, which overrides
+# the page default.
+PAGE_TIMEOUT_MS = 60000
+
 
 async def read_identity_source(page, attempts=10, keep_polling=()):
     """Poll the open Identity source tab; return (source, tab_text).
@@ -107,7 +112,10 @@ async def open_identity_source(page, settings_url, keep_polling=()):
     await wait_for_stable(page)
     await dismiss_overlays(page)
     await click_first_visible(
-        page, selectors_for("identity_source_tab"), description="Identity source tab"
+        page,
+        selectors_for("identity_source_tab"),
+        timeout=PAGE_TIMEOUT_MS,
+        description="Identity source tab",
     )
     await wait_for_stable(page)
     return await read_identity_source(page, keep_polling=keep_polling)
@@ -178,7 +186,8 @@ async def download_retry_metadata(page, path, timeout=10000, download_timeout=10
         await provider_link.click()
         await wait_for_stable(page)
         await dismiss_overlays(page)
-        if not await download_metadata(page, path, timeout, download_timeout):
+        # A new page: it may render late, unlike the tab above, which is already open.
+        if not await download_metadata(page, path, PAGE_TIMEOUT_MS, download_timeout):
             raise ConsoleChangedError(
                 "retry metadata download",
                 f"identity source already switched, but no usable {path} from an earlier "
@@ -466,7 +475,7 @@ async def configure_identity_center(
         )
         context = await browser.new_context(ignore_https_errors=True, storage_state=storage_state)
         page = await context.new_page()
-        page.set_default_timeout(60000)
+        page.set_default_timeout(PAGE_TIMEOUT_MS)
         token_exposed = False
         step = "sign-in"
 
@@ -553,7 +562,10 @@ async def configure_identity_center(
                 step = "change identity source"
                 print("Opening 'Change identity source'...", file=sys.stderr)
                 await click_first_visible(
-                    page, selectors_for("actions_button"), description="Actions button"
+                    page,
+                    selectors_for("actions_button"),
+                    timeout=PAGE_TIMEOUT_MS,
+                    description="Actions button",
                 )
                 await page.wait_for_timeout(1000)
                 await click_first_visible(
@@ -570,6 +582,7 @@ async def configure_identity_center(
                 await click_first_visible(
                     page,
                     selectors_for("external_idp_option"),
+                    timeout=PAGE_TIMEOUT_MS,
                     description="External identity provider option",
                 )
                 await page.wait_for_timeout(500)
@@ -584,7 +597,7 @@ async def configure_identity_center(
                 step = "wizard metadata download"
                 print("Downloading AWS SAML metadata...", file=sys.stderr)
                 unbind_metadata(AWS_METADATA_FILE)
-                if not await download_metadata(page, AWS_METADATA_FILE, timeout=10000):
+                if not await download_metadata(page, AWS_METADATA_FILE, timeout=PAGE_TIMEOUT_MS):
                     raise ConsoleChangedError(
                         step, "no metadata download control on the wizard page downloaded the SAML metadata"
                     )
@@ -749,7 +762,7 @@ async def configure_identity_center(
                 await click_first_visible(
                     page,
                     provider_link_selectors(PROVIDER_NAME),
-                    timeout=10000,
+                    timeout=PAGE_TIMEOUT_MS,
                     description=f"identity provider '{PROVIDER_NAME}' link",
                 )
                 await wait_for_stable(page)
@@ -812,7 +825,10 @@ async def configure_identity_center(
                         file=sys.stderr,
                     )
                     await click_first_visible(
-                        page, selectors_for("actions_button"), description="Actions button"
+                        page,
+                        selectors_for("actions_button"),
+                        timeout=PAGE_TIMEOUT_MS,
+                        description="Actions button",
                     )
                     await page.wait_for_timeout(1000)
                     await click_first_visible(
@@ -827,7 +843,7 @@ async def configure_identity_center(
                     await click_first_visible(
                         page,
                         GENERATE_TOKEN_SELECTORS,
-                        timeout=15000,
+                        timeout=PAGE_TIMEOUT_MS,
                         description="Generate token button (IDC allows at most 2 SCIM tokens)",
                     )
                 else:
