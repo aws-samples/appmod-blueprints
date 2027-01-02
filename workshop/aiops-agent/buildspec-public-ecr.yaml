@@ -21,7 +21,7 @@
 #   <COMPONENT>_TAG (CHAT_UI_TAG, EKS_MCP_TAG, GITLAB_MCP_TAG, INCIDENT_BRIDGE_TAG,
 #                SKILLS_MCP_TAG, ARGOCD_STATUS_MCP_TAG) — per-component pinned tags; defaults below
 #                MUST match chart/values.yaml images.*.tag. Override just one to bump it.
-#   APPMOD_REF   (default feat/peeks-agent-instance, on the allamand fork = PR #926 head)  — appmod-blueprints branch/tag
+#   APPMOD_REF   (default: the release tag below) — appmod-blueprints tag to build from, not a SHA (git clone -b)
 version: 0.2
 env:
   variables:
