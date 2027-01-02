@@ -299,7 +299,7 @@ therefore:
 - The object name rule stays one rule for both engines, checked by OAP's
   `scripts/check-iam-names.sh` and by an appmod render test.
 
-Mixed-flag matrix (`provider=kro-ack`; the rows are the same in both repos, the producers
+Mixed-flag matrix (`provider=kro-ack`; the same cases in both repos, the producers
 tested in each PR are staged below). On an install whose fleet-config enables
 `agent_core` (label `enable_agent_core: "true"`), the matrix is the companion design's six
 rows: four valid rows and two render-error rows.
@@ -323,14 +323,16 @@ the render with the rule 1 message instead.
 | unset | unset | unset | crossplane | crossplane | crossplane |
 | true | unset | unset | ack | crossplane | crossplane |
 | unset | true | unset | crossplane | ack | ack |
-| unset | unset | true | crossplane | crossplane | crossplane |
+| unset | unset | true | crossplane (render error where an OAP chart reads L7, rule 1) | crossplane | crossplane |
 | true | true | unset | ack | ack | ack |
-| true | unset | true | ack | crossplane | crossplane |
+| true | unset | true | ack (render error where an OAP chart reads L7, rule 1) | crossplane | crossplane |
 | unset | true | true | crossplane | ack | ack |
 | true | true | true | ack | ack | ack |
 
 On the rows with L5 set, an Application that uses an `agentcore-*` component, such as the
-workshop `aiops-agent`, is refused (rule 3); the test asserts the refusal.
+workshop `aiops-agent`, is refused (rule 3): KubeVela finds no definition at apply time. The
+render test asserts that the `agentcore-*` definitions are absent on those rows; the
+refusal itself is checked live (section 11.3, step 2(b)).
 
 For every valid row, the test asserts that each `accessFor` name resolves to a Policy
 object of the attachment side's engine with the same object name; for every error row, it
@@ -338,7 +340,7 @@ asserts that the render fails with the message that names the flag to set. Mutat
 `eks-read-access` or workshop Policy that follows its producer's flag instead of
 `oamIamBackend` fails the rows where L2 and L5 differ; a `component-iam-policy` Policy that
 follows the component's own backend fails; an attachment that follows L2 fails; the
-workshop `aiops-agent` Policy kept upbound on `ack` fails the rows with L5 set; an error
+workshop `aiops-agent` Policy kept upbound on `ack` fails the AgentCore rows with L5 set; an error
 row that renders fails.
 
 **Staged by producer.** No single PR ships every producer: the attachment side and the
@@ -401,9 +403,10 @@ taking appmod's component backend.
 
 ### 4.3 One rule for every backend value
 
-There are several backend values: Keycloak's `identityBackend`, appmod's per-batch
-`awsBackend` (L3, L4, L5) and `oamIamBackend`, and OAP's `global.awsBackend`,
-`global.agentcoreBackend` and `global.oamIamBackend`. They all follow one rule:
+There are several backend values: appmod's per-batch `awsBackend` (L3, L4, L5) and
+`oamIamBackend`, and OAP's `global.awsBackend`, `global.agentcoreBackend` and
+`global.oamIamBackend`. They all follow one rule (Keycloak's `identityBackend` is the one
+exception, below):
 
 - `invalid-provider-<value>` when the label is not a known value (section 4.2), the same
   sentinel in both repos;
@@ -412,15 +415,16 @@ There are several backend values: Keycloak's `identityBackend`, appmod's per-bat
   (section 4.4);
 - `crossplane` otherwise.
 
-`identityBackend` is the rule for a batch whose flag is already removed. appmod-1 adds the
-known-value check to it (same list), which changes nothing for known values. It keeps its
+Keycloak's `identityBackend` has no batch flag. appmod-1 adds the known-value check to it
+(same list and sentinel), which changes nothing for known values. It keeps its
 `kro-ack` test instead of the capability label: it is live on `main`, and a `kro-ack` hub
 seeded before appmod-0 has no capability label, so switching its input would move that
 hub's Keycloak identities back to Crossplane. The PR that makes `terraform` write the
-capability label also adds `terraform` to that test. Every copy of the expression uses
-the same known-value list and the same capability label key; a render test in each repo
-parses every backend expression of its registry and fails when either differs from the
-canonical one.
+capability label also adds `terraform` to that test. Every other copy of the expression
+uses the same known-value list and the same capability label key; a render test in each
+repo parses every backend expression of its registry and fails when either differs from
+the canonical one. The test exempts `identityBackend` by name from the capability-label
+check and still checks its known-value list and sentinel.
 
 ### 4.4 Batch flag lifecycle: when ACK becomes the default, when the flag goes
 
@@ -440,8 +444,8 @@ the table below lists what each batch adds.
      so in `addons` the key is the label itself, `enable_oam_ack`. The same holds for every
      batch (`<key>` in an overlay, `enable_<key>` in `addons`).
    - **Hub**: in the `addons` field of `<hub>/config`, as `enable_oam_ack`, next to
-     `provider` (`cluster-providers/kind-kro-ack/Taskfile.yaml:1752`, in
-     `secrets-manager:seed`), so an install without a workshop fleet-config gets it too. The seed writes the flag only
+     `provider` (the `addons` value of `secrets-manager:seed` in
+     `cluster-providers/kind-kro-ack/Taskfile.yaml`), so an install without a workshop fleet-config gets it too. The seed writes the flag only
      on the first seed, when the task's existing `SEEDED_BEFORE` check is false. On a
      re-seed it keeps every key already in `addons` (a flag absent stays absent, a
      `"false"` stays `"false"`) and adds only keys that are missing, other than the
@@ -465,7 +469,7 @@ the table below lists what each batch adds.
      with the flag absent and with `"false"`; the stored `addons` value is unchanged and
      every other `addons` key is kept. The first-seed fixture is the bootstrap secret the
      hub's EKS cluster RGD writes before any seed (its keys, no `ingress_domain_name`,
-     which is what `SEEDED_BEFORE` tests, `cluster-providers/kind-kro-ack/Taskfile.yaml:1660-1665`),
+     which is what `SEEDED_BEFORE` tests in `secrets-manager:seed`),
      not an empty secret; on it the flag is written `"true"`. Mutations: writing the flag
      on every seed fails, and keying the first seed on "the secret exists" fails.
    - **OAP batches**: when OAP's L2 or L7 reaches stage 2, the PR that moves it there also
@@ -490,7 +494,7 @@ the table below lists what each batch adds.
    - every batch it depends on is already at this stage.
 3. **Flag removed**: the expression tests the capability label only (the flag term goes),
    and the opt-out goes. The Crossplane definition set stays, for `kind-crossplane`. Removing the
-   flag renders `ack` on every `kind-kro-ack` install, including those created before
+   flag renders `ack` on every `kind-kro-ack` install that carries the capability label, including those created before
    stage 2 and those that set `"false"`, so it is an in-place switch for them unless the
    criteria below hold. Criteria:
    - no supported `kind-kro-ack` install is still on Crossplane for the batch (flag absent
@@ -515,7 +519,7 @@ the table below lists what each batch adds.
 |---|---|---|
 | L3 `karpenter_ack` | Karpenter scales a node pool up and down on ACK identities | none |
 | L4 `observability_ack` | AMP rules evaluate and the AMG role works; the Crossplane-only parts (section 3) stay where enabled | none |
-| L5 `oam_ack` | stage 4 of the section 4.1 matrices passed on the pinned appmod/OAP pair of the release; the two flag-pair cases of section 11.3, step 2 (L5 and L7 together on an AgentCore install, L5 alone on an install without `agent_core`) pass live, and the two render-error rows of section 4.1 fail the render; the Rust KubeVela application works on ACK (step 6); stage 2 ships in the same release in appmod and OAP. On installs whose fleet-config enables `agent_core`, L5 reaches stage 2 only with L7 (the seed writes `enable_oam_ack` there together with `enable_oap_ack_agentcore`, and L7 reaches stage 2 only with L5). The shipped overlays enable `agent_core`, so on OAP and workshop installs L5 effectively waits for L7 | stage 3 ships in the same release in appmod and OAP: if one repo drops the flag and the other still reads it, attachments and Policies split again (section 4.1); the cross-repo key test (section 11.2) fails when one repo reads the L5 flag and the other does not; L5 stage 3 requires L7 at stage 2 or later, and L7 stage 3 requires L5 at stage 3 in the same release or earlier (rule 1) |
+| L5 `oam_ack` | stage 4 of the section 4.1 matrices passed on the pinned appmod/OAP pair of the release; the two flag-pair cases of section 11.3, step 2 (L5 and L7 together on an AgentCore install, L5 alone on an install without `agent_core`) pass live, and the two render-error rows of section 4.1 fail the render; the Rust KubeVela application works on ACK (step 6); stage 2 ships in the same release in appmod and OAP. On installs whose fleet-config enables `agent_core`, L5 reaches stage 2 only with L7 (the seed writes `enable_oam_ack` there together with `enable_oap_ack_agentcore`, and L7 reaches stage 2 only with L5; the input the seed and the spoke writer read to know that the fleet-config enables `agent_core` is named in the PR that moves L5 to stage 2). The shipped overlays enable `agent_core`, so on OAP and workshop installs L5 effectively waits for L7 | stage 3 ships in the same release in appmod and OAP: if one repo drops the flag and the other still reads it, attachments and Policies split again (section 4.1); the cross-repo key test (section 11.2) fails when one repo reads the L5 flag and the other does not; L5 stage 3 requires L7 at stage 2 or later, and L7 stage 3 requires L5 at stage 3 in the same release or earlier (rule 1) |
 | L9 (workshop overlay) | L2, L3, L5 and L6 at stage 2 (and L7 for OAP installs); `crossplane-system` empty on a kro-ack spoke (step 8) | the flags it needs are removed |
 | Keycloak `identityBackend` | already at stage 3 on `main` | none |
 
@@ -530,7 +534,7 @@ into labels by the fleet-secret ExternalSecret.
 
 | Provider | `provider` label today | Where |
 |---|---|---|
-| kind-kro-ack | `kro-ack` | `cluster-providers/kind-kro-ack/Taskfile.yaml:1752`; relayed by `gitops/bootstrap/clusters-kro.yaml:106` as the default value for kro spokes that do not set `provider` themselves |
+| kind-kro-ack | `kro-ack` | `cluster-providers/kind-kro-ack/Taskfile.yaml`, `addons` value of `secrets-manager:seed`; relayed by `gitops/bootstrap/clusters-kro.yaml:106` as the default value for kro spokes that do not set `provider` themselves |
 | kind-crossplane | none (`addons ''`) | `cluster-providers/kind-crossplane/Taskfile.yaml:1810` |
 | terraform | none (`addons = ""`) | `cluster-providers/terraform/secrets-manager.tf:36` |
 | byoc | none (`addons ''`) | `cluster-providers/byoc/Taskfile.yaml:71` |
@@ -544,7 +548,8 @@ Each provider writes `provider: <name>` in `addons` (hub seed and `<cluster>/con
 `kind-crossplane`, `terraform`, `byoc`.
 
 `kind-kro-ack` also writes the capability label `capability_ack: "true"` in the same
-`addons`, next to `provider: kro-ack` (`cluster-providers/kind-kro-ack/Taskfile.yaml:1752`).
+`addons`, next to `provider: kro-ack` (the `addons` value of `secrets-manager:seed` in
+`cluster-providers/kind-kro-ack/Taskfile.yaml`).
 Its kro spokes get it through the relay of consumer 6 below: the spoke RGD writes
 `capability_ack: "true"` next to `provider` (`rg-eks.yaml:771` in the `addons` JSON, `:549`
 on the fallback `argocdSecret`) when the relayed `provider` is `kro-ack`, so only the
@@ -764,7 +769,7 @@ developer pick any existing namespace
 only in a platform PR, with the tests of requirement 7. An `IAMRoleSelector` whose
 `namespaceSelector` is not a list of names, or names a namespace outside the list, counts
 as targeting an application namespace. The kubevela chart renders the admission rules of
-requirements 4 and 5 where `oamIamBackend` is `ack`, so the render stays identical to
+requirements 3 (Argo CD `Application` objects), 4 and 5 where `oamIamBackend` is `ack`, so the render stays identical to
 `main` on every cluster without the L5 flag (section 11.1). In appmod-1 the `AppmodService`
 and `cicd-pipeline` instance namespaces (such as `team-java` and `team-nextjs`) are
 application namespaces, and their selectors still name `<prefix>-cluster-mgmt-iam` until
@@ -785,7 +790,41 @@ is a second layer.
 3. **Argo CD projects created by the Backstage templates** allow only the kinds the
    template renders, in the namespace it targets: for an OAM template, the `core.oam.dev`
    `Application` kind (plus any kind its skeleton renders itself), and no cluster-scoped
-   kind.
+   kind. In addition:
+   - **One project per template-created repo.** Each repo a template creates gets its
+     own `AppProject`, whose `sourceRepos` lists only that repo. No Application of a
+     template-created repo uses a shared bootstrap project (`platform`,
+     `spoke-workloads`, `gitops/bootstrap/appprojects.yaml`), whose `sourceRepos` is
+     `'*'`. Today the `cicd-pipeline` skeleton's dev and prod Applications name
+     `spoke-workloads` (`skeleton/manifests/argo-app-dev.yaml:20`, `argo-app-prod.yaml`);
+     appmod-1 moves them to the template's own project and adds their spoke
+     destinations to it. The `cicd-pipeline` project keeps the `argoproj.io`
+     `Application` kind in `argocd`, because its repo renders those Applications.
+   - **No platform namespace as a destination.** A template-created project's
+     destinations, and so the Applications of its repo, exclude every namespace of the
+     platform list of the scope paragraph, as deny entries (`!<namespace>`) ahead of the
+     allowed one (Argo CD deny destinations; to verify on the version in use). The one
+     exception is `argocd` for the `Application` kind in the `cicd-pipeline` project,
+     under the rule below. The templates' namespace parameter refuses those values too
+     (the `s3-bucket` field at `platform/backstage/templates/s3-bucket/template.yaml:36-39`
+     is free text today; a `not` `enum` of the list in its schema), so a request never
+     reaches the project.
+   - **What a template repo's Applications in `argocd` may say.** An admission rule
+     (`ValidatingAdmissionPolicy`) on `argoproj.io` `Application` objects in `argocd`
+     that the Argo CD application controller creates or updates, that is, objects synced
+     from a repo, refuses two things. First, a bootstrap project, unless the object's
+     tracking parent (the `argocd.argoproj.io/tracking-id` annotation, which Argo CD
+     writes on every object it applies; to verify that it overwrites a value set in the
+     repo) is a platform Application named in the rule's parameter. Second, any
+     `spec.syncPolicy.managedNamespaceMetadata`. No Application synced from a repo in
+     this repo sets that field today (measured, `git grep managedNamespaceMetadata`).
+     The Backstage template steps, which create the parent Applications under the
+     Backstage identity, are outside this rule. An admission rule, and not the project's
+     `sourceNamespaces`, is the control here: `sourceNamespaces` only limits
+     Applications outside the control-plane namespace, and an Application in `argocd`
+     may name any project (Argo CD "Applications in any namespace"; to verify on the
+     version in use). Argo CD's own `sourceRepos` check then keeps a non-bootstrap
+     project to its one repo.
 4. **Which definitions an Application may use.** An admission rule
    (`ValidatingAdmissionPolicy`) on `core.oam.dev` `Application` objects in application
    namespaces accepts an Application only when every component, trait, policy and
@@ -845,11 +884,13 @@ is a second layer.
        `syncPolicy.managedNamespaceMetadata` of the Argo CD `Application` it creates in
        `argocd` (`platform/backstage/templates/cicd-pipeline/template-cicd-pipeline.yaml`,
        which already creates `team-<appname>` with `CreateNamespace=true`; to verify on
-       the Argo CD version in use), not in the developer's repo. A developer cannot add
-       it: the template projects allow no cluster-scoped kind, so a repo cannot sync a
-       `Namespace` (requirement 3; today the project of that template allows every
-       cluster-scoped kind),
-       and no tenant role has `patch` on `namespaces` (requirement 7, RBAC test). The role's policy limits `eks:principalArn` to the
+       the Argo CD version in use), not in the developer's repo. The developer's repo
+       cannot write it by any of the routes requirement 3 closes: its project allows no
+       cluster-scoped kind, so it cannot sync a `Namespace` (today the project of that
+       template allows every cluster-scoped kind); its Applications in `argocd` cannot
+       name a bootstrap project, which allows `Namespace`, nor set
+       `managedNamespaceMetadata`; and no tenant role has `patch` on `namespaces`
+       (requirement 7, RBAC and Argo CD Application tests). The role's policy limits `eks:principalArn` to the
        pipeline prefix (a role name or path prefix separate from, and outside, the prefix
        reserved for application roles), and `eks:policyArn` and `eks:accessScope` to the
        access policies and scopes `cicd-pipeline` attaches. For the association it has
@@ -1054,7 +1095,20 @@ is a second layer.
      (including those that hold a `cicd-pipeline` instance), and on the labels of
      those namespaces (`patch` on `namespaces`), are exactly the platform identities;
    - project render test: the Argo CD project rendered by each Backstage template lists
-     only the kinds that template renders; mutation: a kind outside that set fails;
+     only the kinds that template renders, lists only its own repo in `sourceRepos`, and
+     denies every namespace of the platform list (except `argocd` for the `Application`
+     kind in the `cicd-pipeline` project); the `cicd-pipeline` skeleton's Applications
+     name that project; an `s3-bucket` render with `namespace: aiops-agent` is refused by
+     the template's parameter check, and the project rendered with it gives no allowed
+     destination; mutations: a kind outside that set, a deny entry removed, or a
+     skeleton Application naming `spoke-workloads` fails;
+   - Argo CD Application admission test (server-side dry run in `argocd`, under the Argo
+     CD application controller identity, with a tracking parent that is a template
+     Application): an `Application` naming project `platform` or `spoke-workloads` is
+     refused, and so is one carrying `spec.syncPolicy.managedNamespaceMetadata`; the same
+     Application naming the template's own project, without that field, is accepted; a
+     platform Application from the parameter list naming `platform` is accepted;
+     mutation: the rule removed fails;
    - Application admission test: an `Application` that names a type outside the allowed
      list is rejected (server-side dry run), both as a direct request and under the
      Argo CD identity, and one with allowed types is accepted; mutation: the rule removed,
