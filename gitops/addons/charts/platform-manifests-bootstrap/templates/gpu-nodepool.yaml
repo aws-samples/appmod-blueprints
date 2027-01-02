@@ -28,13 +28,17 @@ spec:
         - key: "eks.amazonaws.com/instance-family"
           operator: In
           values:
-          {{- /* `gpu.instanceFamilies` in values.yaml. A null, a plain string or an empty
-               entry would render a pool that is rejected or launches nothing: stop here. */}}
+          {{- /* `gpu.instanceFamilies` in values.yaml. A null, a plain string, an empty
+               entry or an entry with a space ("g5 ") would render a pool that is rejected
+               or launches nothing: stop here. The NodePool schema accepts the space. */}}
           {{- $families := .Values.gpu.instanceFamilies }}
           {{- if not (and $families (kindIs "slice" $families)) }}
           {{- fail "gpu.instanceFamilies must be a list with at least one instance family" }}
           {{- end }}
           {{- range $families }}
+          {{- if and (kindIs "string" .) (regexMatch "[[:space:]\\p{Z}]" (toString .)) }}
+          {{- fail (printf "gpu.instanceFamilies must not contain spaces, got %q" .) }}
+          {{- end }}
           {{- if not (and (kindIs "string" .) (trim (toString .))) }}
           {{- fail "gpu.instanceFamilies must contain only non-empty strings" }}
           {{- end }}
@@ -46,6 +50,9 @@ spec:
         {{- fail "gpu.instanceSizes must be a list of instance sizes" }}
         {{- end }}
         {{- range . }}
+        {{- if and (kindIs "string" .) (regexMatch "[[:space:]\\p{Z}]" (toString .)) }}
+        {{- fail (printf "gpu.instanceSizes must not contain spaces, got %q" .) }}
+        {{- end }}
         {{- if not (and (kindIs "string" .) (trim (toString .))) }}
         {{- fail "gpu.instanceSizes must contain only non-empty strings" }}
         {{- end }}

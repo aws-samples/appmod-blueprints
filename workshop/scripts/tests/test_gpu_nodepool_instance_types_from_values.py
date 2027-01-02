@@ -11,7 +11,8 @@ This test pins:
    is not affected.
 3. A value that would render a rejected or unlaunchable pool fails the render and names the
    key: an empty list or null for the families, and for both keys a plain string or a list
-   with an entry that is not a non-empty string.
+   with an entry that is not a non-empty string or contains a space. For a space the
+   error also shows the entry, since "g5 " is hard to spot.
 4. The template lists no instance family of its own.
 
 Run:  python -m pytest workshop/scripts/tests/test_gpu_nodepool_instance_types_from_values.py -q
@@ -143,6 +144,30 @@ def test_bad_value_fails_and_names_the_key(tmp_path, key, value):
     out = run_helm(tmp_path, {key: value})
     assert out.returncode != 0, "a bad value must not render"
     assert f"gpu.{key} must" in out.stderr, out.stderr
+
+
+SPACED = {"trailing": "g5 ", "leading": " g5", "inner": "g5 g6", "tab": "g5\t", "newline": "g5\n",
+          "no-break-space": "g5\u00a0", "blank": " "}
+
+
+def assert_space_is_refused(tmp_path, key, good, bad):
+    """The bad entry comes last, so that a good first entry does not hide it."""
+    out = run_helm(tmp_path, {key: [good, bad]})
+    assert out.returncode != 0, f"{bad!r} must not render"
+    shown = bad.replace("\t", "\\t").replace("\n", "\\n").replace("\u00a0", "\\u00a0")
+    assert f'gpu.{key} must not contain spaces, got "{shown}"' in out.stderr, out.stderr
+
+
+@needs_helm
+@pytest.mark.parametrize("bad", SPACED.values(), ids=SPACED.keys())
+def test_family_with_a_space_fails_and_shows_the_value(tmp_path, bad):
+    assert_space_is_refused(tmp_path, "instanceFamilies", "g6", bad)
+
+
+@needs_helm
+@pytest.mark.parametrize("bad", SPACED.values(), ids=SPACED.keys())
+def test_size_with_a_space_fails_and_shows_the_value(tmp_path, bad):
+    assert_space_is_refused(tmp_path, "instanceSizes", "xlarge", bad.replace("g", "x"))
 
 
 @needs_helm

@@ -405,6 +405,7 @@ gpu:
   #    node is drifted and REPLACED within the budgets above, which evicts its pods.
   #    Adding a family does not do that.
   #  - Names are not checked against EC2. A misspelled family matches nothing.
+  #  - A name with a space or a tab in it ("g5 ") stops the chart with an error.
   instanceFamilies:
     - g4dn
     - g4ad
