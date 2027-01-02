@@ -13,6 +13,11 @@ images:
   - jupyter/base-notebook:latest
   - jupyter/datascience-notebook:latest
 
+# Every image above runs the busybox copied from this one, so an image needs no shell.
+# Keep a -musl tag: it is a static build. The default tag needs libc from the image it runs in.
+# Renovate does not update this pin.
+busyboxImage: public.ecr.aws/docker/library/busybox:1.36-musl@sha256:3c6ae8008e2c2eedd141725c30b20d9c36b026eb796688f88205845ef17aa213
+
 nodeSelector: {}
 tolerations: []
 resources:
