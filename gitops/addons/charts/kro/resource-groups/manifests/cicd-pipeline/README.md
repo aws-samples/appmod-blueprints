@@ -28,6 +28,16 @@ the pipeline manifests to `java-cicd`. Argo CD syncs the `CICDPipeline` into
 `team-java`, and kro creates its resources there, including the Argo Events
 `EventBus`. See the [Backstage template](../../../../../../../platform/backstage/templates/cicd-pipeline/template-cicd-pipeline.yaml).
 
+Application repositories created before kro managed the EventBus also hold
+`manifests/bus.yaml`. kro adopts that EventBus without replacing it. Delete the file
+once the command below prints `CICDPipeline`; Argo CD then leaves the EventBus in
+place. Deleting it earlier prunes the EventBus. If the file was edited, delete it
+at that point, or Argo CD and kro keep overwriting each other's values.
+
+```bash
+kubectl get eventbus default -n team-java -o jsonpath='{.metadata.ownerReferences[*].kind}'
+```
+
 ### 3. Verify Resources
 
 ```bash
