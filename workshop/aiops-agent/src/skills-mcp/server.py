@@ -22,11 +22,15 @@ OAM component (port 8000, appProtocol agentgateway.dev/mcp).
 import os
 import re
 
+import yaml
 from fastmcp import FastMCP
 
 PAYLOAD = os.getenv("PAYLOAD_DIR", "/payload")
 SKILLS_DIR = os.path.join(PAYLOAD, "skills")
 STEERING_DIR = os.path.join(PAYLOAD, "steering")
+# Optional skills: baked in the image under OPTIONAL_SKILLS_DIR but served ONLY when named in
+# OPTIONAL_SKILLS (comma-separated, set from the chart value opsSkills.enabled). Empty = none.
+OPTIONAL_SKILLS_DIR = os.getenv("OPTIONAL_SKILLS_DIR", os.path.join(PAYLOAD, "skills-optional"))
 
 # stateless streamable-http: no persistent session/SSE GET stream (see run() below).
 mcp = FastMCP("skills")
@@ -37,10 +41,23 @@ def _read(path: str) -> str:
         return fh.read()
 
 
+def _frontmatter(text: str) -> dict:
+    """Parse the leading `---` YAML block of a SKILL.md. {} when absent or not valid YAML."""
+    m = re.match(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, flags=re.DOTALL)
+    if not m:
+        return {}
+    try:
+        data = yaml.safe_load(m.group(1))
+    except yaml.YAMLError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _skill_description(text: str) -> str:
-    m = re.search(r"^description:\s*(.+)$", text, flags=re.MULTILINE)
-    if m:
-        return m.group(1).strip().strip('"')
+    desc = _frontmatter(text).get("description")
+    if isinstance(desc, str) and desc.strip():
+        # plain, quoted, folded (>) and literal (|) scalars all end up on one line
+        return " ".join(desc.split())
     for line in text.splitlines():
         s = line.strip()
         if s and not s.startswith("#") and not s.startswith("---"):
@@ -48,28 +65,40 @@ def _skill_description(text: str) -> str:
     return ""
 
 
+def _optional_enabled() -> set:
+    return {n.strip() for n in os.getenv("OPTIONAL_SKILLS", "").split(",") if n.strip()}
+
+
+def _skill_dirs() -> dict:
+    """name -> directory of every served skill: the baked-in ones, plus the optional ones
+    that are enabled and really present (an unknown name in OPTIONAL_SKILLS is ignored)."""
+    out = {}
+    if os.path.isdir(SKILLS_DIR):
+        for name in os.listdir(SKILLS_DIR):
+            out[name] = os.path.join(SKILLS_DIR, name)
+    if os.path.isdir(OPTIONAL_SKILLS_DIR):
+        for name in _optional_enabled():
+            if name not in out and os.path.isfile(os.path.join(OPTIONAL_SKILLS_DIR, name, "SKILL.md")):
+                out[name] = os.path.join(OPTIONAL_SKILLS_DIR, name)
+    return {n: d for n, d in sorted(out.items()) if os.path.isfile(os.path.join(d, "SKILL.md"))}
+
+
 @mcp.tool()
 def list_skills() -> list[dict]:
     """List every available skill (name + one-line description). Call this first
     to discover which skill's method to load for a task (e.g. eks-recon)."""
-    out = []
-    if not os.path.isdir(SKILLS_DIR):
-        return out
-    for name in sorted(os.listdir(SKILLS_DIR)):
-        skill_md = os.path.join(SKILLS_DIR, name, "SKILL.md")
-        if os.path.isfile(skill_md):
-            out.append({"name": name, "description": _skill_description(_read(skill_md))})
-    return out
+    return [{"name": name, "description": _skill_description(_read(os.path.join(d, "SKILL.md")))}
+            for name, d in _skill_dirs().items()]
 
 
 @mcp.tool()
 def get_skill(name: str) -> str:
     """Return the full SKILL.md (the step-by-step method) for a skill, plus an
     index of its referenced files. Load this before executing a skill's workflow."""
-    base = os.path.join(SKILLS_DIR, name)
-    skill_md = os.path.join(base, "SKILL.md")
-    if not os.path.isfile(skill_md):
+    base = _skill_dirs().get(name)
+    if base is None:
         return f"ERROR: no such skill '{name}'. Call list_skills() for valid names."
+    skill_md = os.path.join(base, "SKILL.md")
     body = _read(skill_md)
     refs = []
     for root, _dirs, files in os.walk(base):
@@ -88,7 +117,9 @@ def get_skill(name: str) -> str:
 def get_skill_file(name: str, path: str) -> str:
     """Return a referenced file inside a skill (e.g. references/foo.md, agents/bar.md).
     `path` must be one of the entries listed at the end of get_skill(name)."""
-    base = os.path.realpath(os.path.join(SKILLS_DIR, name))
+    if name not in _skill_dirs():
+        return f"ERROR: no such skill '{name}'. Call list_skills() for valid names."
+    base = os.path.realpath(_skill_dirs()[name])
     target = os.path.realpath(os.path.join(base, path))
     # path-traversal guard
     if not target.startswith(base + os.sep):
@@ -104,26 +135,20 @@ def search_skills(query: str) -> list[dict]:
     docs with a short snippet, so you can decide what to load in full."""
     q = query.lower().strip()
     hits = []
-    for kind, root in (("skill", SKILLS_DIR), ("steering", STEERING_DIR)):
-        if not os.path.isdir(root):
-            continue
-        if kind == "skill":
-            for name in sorted(os.listdir(root)):
-                p = os.path.join(root, name, "SKILL.md")
-                if os.path.isfile(p):
-                    t = _read(p)
-                    if q in t.lower():
-                        idx = t.lower().find(q)
-                        hits.append({"kind": kind, "name": name,
-                                     "snippet": " ".join(t[max(0, idx - 80):idx + 120].split())})
-        else:
-            for f in sorted(os.listdir(root)):
-                if f.endswith(".md"):
-                    t = _read(os.path.join(root, f))
-                    if q in t.lower():
-                        idx = t.lower().find(q)
-                        hits.append({"kind": kind, "name": f[:-3],
-                                     "snippet": " ".join(t[max(0, idx - 80):idx + 120].split())})
+    for name, d in _skill_dirs().items():
+        t = _read(os.path.join(d, "SKILL.md"))
+        if q in t.lower():
+            idx = t.lower().find(q)
+            hits.append({"kind": "skill", "name": name,
+                         "snippet": " ".join(t[max(0, idx - 80):idx + 120].split())})
+    if os.path.isdir(STEERING_DIR):
+        for f in sorted(os.listdir(STEERING_DIR)):
+            if f.endswith(".md"):
+                t = _read(os.path.join(STEERING_DIR, f))
+                if q in t.lower():
+                    idx = t.lower().find(q)
+                    hits.append({"kind": "steering", "name": f[:-3],
+                                 "snippet": " ".join(t[max(0, idx - 80):idx + 120].split())})
     return hits
 
 
