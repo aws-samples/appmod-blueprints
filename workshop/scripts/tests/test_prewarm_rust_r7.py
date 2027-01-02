@@ -161,7 +161,7 @@ def helper_env(tmp_path, post_code, post_body, task_status="completed", processi
         f'    if (( poll <= {processing_polls} )); then echo \'{{"status":"processing"}}\';\n'
         f'    else echo \'{{"status":"{task_status}"}}\'; fi;;\n'
         '  *"/api/catalog/entities/by-name/template/"*)\n'
-        '     case "$*" in *-sLk*) printf 200;; *) printf 302;; esac;;\n'
+        '     case "$*" in *-sL*|*-sSL*) printf 200;; *) printf 302;; esac;;\n'
         '  *) printf 000;;\n'
         'esac\n')
     (b / "sleep").write_text('#!/usr/bin/env bash\necho "sleep $*" >> "$FAKE_T/sleep.calls"\n'
@@ -264,7 +264,7 @@ def test_template_status_is_authenticated_and_follows_redirects(tmp_path):
     r = call_helper(tmp_path, env, "backstage_template_status cicd-pipeline-gitops")
     assert r.stdout.strip() == "200", (r.stdout, r.stderr)
     call = [c for c in lines(tmp_path, "curl.calls") if "/api/catalog/" in c][-1]
-    assert "-sLk" in call
+    assert "-sSL" in call
     assert "Authorization: Bearer tok" in call
     assert call.endswith("/backstage/api/catalog/entities/by-name/template/default/cicd-pipeline-gitops")
 

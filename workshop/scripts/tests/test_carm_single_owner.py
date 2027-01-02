@@ -47,7 +47,8 @@ def carm(docs):
 
 
 def kro(spokes, target, tmp_path, hub=HUB):
-    g = {"accountId": ACCT, "resourcePrefix": PREFIX, "targetCluster": target, "hubClusterName": hub}
+    g = {"accountId": ACCT, "resourcePrefix": PREFIX, "targetCluster": target, "hubClusterName": hub,
+         "defaultRegion": "us-west-2"}
     return render(KRO, {"global": g, "clusters": spokes}, tmp_path, "clusters-kro-" + target)
 
 

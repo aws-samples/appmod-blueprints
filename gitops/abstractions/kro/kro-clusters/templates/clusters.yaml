@@ -91,10 +91,11 @@ spec:
   {{- /* Per-cluster region wins; else the hub's own region (global.defaultRegion, from the
        hub cluster secret's aws_region annotation via clusters-kro.yaml), so a spoke
        declared without a region (e.g. by the Backstage eks-cluster-template) lands in
-       the deployment region instead of a hardcoded one. The literal is a render-only
-       fallback for `helm template` without globals. */}}
-  region: {{ $cluster.region | default $.Values.global.defaultRegion | default "us-west-2" | quote }}
-  managementRegion: {{ $cluster.region | default $.Values.global.defaultRegion | default "us-west-2" | quote }}
+       the deployment region instead of a hardcoded one. With neither set the render
+       fails: a guessed region would create the cluster in the wrong one (#1270). */}}
+  {{- $region := $cluster.region | default $.Values.global.defaultRegion | required (printf "kro-clusters: cluster %q has no AWS region. Set clusters.%s.region or global.defaultRegion." $name $name) }}
+  region: {{ $region | quote }}
+  managementRegion: {{ $region | quote }}
   k8sVersion: {{ $cluster.k8sVersion | default "1.37" | quote }}
   # Per-cluster fleet-config value wins; else fall back to the SAME global.accountId
   # for both fields (there is only one global account identity — managementAccountId

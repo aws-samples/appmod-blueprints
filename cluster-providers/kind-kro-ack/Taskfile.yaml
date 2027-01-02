@@ -4478,15 +4478,8 @@ tasks:
 
         # Install required Grafana plugins (X-Ray for trace visualization)
         printf '{{.C_STEP}}▸ Installing AMG plugins (X-Ray)...{{.C_RESET}}\n'
-        XRAY_RESP=$(curl -s -X POST -H "Authorization: Bearer $AMG_API_KEY" \
-          -H "Content-Type: application/json" \
-          "https://$AMG_ENDPOINT/api/plugins/grafana-x-ray-datasource/install" 2>&1 | head -1)
-        case "$XRAY_RESP" in
-          *"Access denied"*|*accessErrorId*)
-            printf '{{.C_INFO}}  X-Ray plugin NOT installed: the AMG workspace identity lacks plugins:install.{{.C_RESET}}\n'
-            printf '{{.C_INFO}}    X-Ray panels in Grafana will be empty. Grant grafana:UpdatePluginConfiguration to fix.{{.C_RESET}}\n' ;;
-          *) printf '{{.C_OK}}  X-Ray plugin install requested (optional).{{.C_RESET}}\n' ;;
-        esac
+        # Optional: the script prints a warning when Grafana does not confirm the install.
+        printf '%s\n' "$AMG_API_KEY" | bash "{{.ROOT_DIR}}/scripts/install-amg-xray-plugin.sh" "$AMG_ENDPOINT" || true
 
         # Merge into existing secret (preserves other keys). On first run
         # the secret doesn't exist yet — `get-secret-value` returns empty,

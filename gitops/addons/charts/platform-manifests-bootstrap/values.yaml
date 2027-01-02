@@ -390,6 +390,40 @@ gpu:
         reasons: ["Drifted"]
         schedule: "0 3 * * *"
         duration: 23h
+  # instanceFamilies -- the EC2 instance families the gpu NodePool may launch. It must be a
+  # list with at least one family. Keep several: with one family, a capacity shortage in
+  # that family leaves GPU pods Pending.
+  #
+  #  - AN OVERRIDE REPLACES THE WHOLE LIST. Helm does not merge lists, so repeat every
+  #    family you want to keep.
+  #  - MULTI-GPU PODS. A pod that requests 2 or 4 GPUs needs an instance type that has
+  #    that many. The number depends on both family and size, and many sizes have one GPU.
+  #  - DRA. A CEL device selector in a DeviceClass or a claim narrows the usable types
+  #    further, for example to one GPU model. Keep the families it matches in this list;
+  #    if none is left, the pod stays Pending.
+  #  - RUNNING NODES. When a change no longer allows the type of a running GPU node, the
+  #    node is drifted and REPLACED within the budgets above, which evicts its pods.
+  #    Adding a family does not do that.
+  #  - Names are not checked against EC2. A misspelled family matches nothing.
+  instanceFamilies:
+    - g4dn
+    - g4ad
+    - g5
+    - g6
+    - g6e
+    - p3
+    - p4d
+    - p5
+  # instanceSizes -- limits the gpu NodePool to these instance sizes. Empty by default:
+  # every size of the families above is allowed. The notes on instanceFamilies apply here
+  # too. Each size must exist in at least one of the families, and a size list without a
+  # multi-GPU size leaves multi-GPU pods Pending.
+  #
+  # Example (values supplied by the consumer's overlay, never shipped here):
+  #   gpu:
+  #     instanceFamilies: ["g5", "g6", "g6e"]
+  #     instanceSizes: ["xlarge", "12xlarge"]
+  instanceSizes: []
 
 trainium:
   disruption:
@@ -401,3 +435,36 @@ trainium:
         reasons: ["Drifted"]
         schedule: "0 3 * * *"
         duration: 23h
+
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# dra -- optional DeviceClass objects for Dynamic Resource Allocation (DRA).
+#
+# EKS Auto Mode includes the NVIDIA and EFA DRA drivers but does not create their
+# DeviceClasses, and a claim that names a missing class stays Pending. Where a driver is
+# installed with its own Helm chart, that chart creates the class: leave it out here.
+#
+# Nothing renders on a cluster older than Kubernetes 1.34, where resource.k8s.io/v1 became
+# stable. EKS Auto Mode itself supports DRA from 1.36.
+#
+# deviceClasses -- each entry is { name, selector }, where selector is a CEL expression.
+# Both are required. Keep the upstream names, so that claims stay portable. The two classes
+# from the EKS user guide:
+#   dra:
+#     enabled: true
+#     deviceClasses:
+#       - name: gpu.nvidia.com
+#         selector: "device.driver == 'gpu.nvidia.com' && device.attributes['gpu.nvidia.com'].type == 'gpu'"
+#       - name: efa.networking.k8s.aws
+#         selector: "device.driver == 'dra.net' && device.attributes['dra.net'].pciDevice == 'Elastic Fabric Adapter (EFA)'"
+#
+# extendedResourceName.enabled -- adds `extendedResourceName: nvidia.com/gpu` to the
+# gpu.nvidia.com class, and to no other. This is a CLUSTER-WIDE choice: every pod that
+# requests nvidia.com/gpu can then be served through DRA, not only the pods you migrate.
+# Ignored before Kubernetes 1.36, where the feature is off by default.
+# ─────────────────────────────────────────────────────────────────────────────
+dra:
+  enabled: false
+  deviceClasses: []
+  extendedResourceName:
+    enabled: false
