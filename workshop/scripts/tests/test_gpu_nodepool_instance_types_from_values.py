@@ -146,7 +146,7 @@ def test_bad_value_fails_and_names_the_key(tmp_path, key, value):
     assert f"gpu.{key} must" in out.stderr, out.stderr
 
 
-SPACED = {"trailing": "g5 ", "leading": " g5", "inner": "g5 g6", "tab": "g5\t",
+SPACED = {"trailing": "g5 ", "leading": " g5", "inner": "g5 g6", "tab": "g5\t", "newline": "g5\n",
           "no-break-space": "g5\u00a0", "blank": " "}
 
 
@@ -154,7 +154,7 @@ def assert_space_is_refused(tmp_path, key, good, bad):
     """The bad entry comes last, so that a good first entry does not hide it."""
     out = run_helm(tmp_path, {key: [good, bad]})
     assert out.returncode != 0, f"{bad!r} must not render"
-    shown = bad.replace("\t", "\\t").replace("\u00a0", "\\u00a0")
+    shown = bad.replace("\t", "\\t").replace("\n", "\\n").replace("\u00a0", "\\u00a0")
     assert f'gpu.{key} must not contain spaces, got "{shown}"' in out.stderr, out.stderr
 
 
