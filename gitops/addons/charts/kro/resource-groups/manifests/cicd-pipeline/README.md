@@ -4,7 +4,7 @@ This directory contains a Kro ResourceGraphDefinition (RGD) that creates a compl
 
 ## Overview
 
-The `CICDPipeline` custom resource declares **38 resources**, providing a complete CI/CD pipeline with:
+The `CICDPipeline` custom resource declares **39 resources**, providing a complete CI/CD pipeline with:
 - ECR repositories for container images
 - IAM roles and policies for secure access
 - Kubernetes RBAC and service accounts
