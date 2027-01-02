@@ -25,7 +25,7 @@ SWEEP_RULE = "- Assess ArgoCD health from the Application custom resources"
 PINNED = "v1"  # images.argocdStatusMcp.tag in chart/values.yaml
 OFF = ("--set-string", "images.argocdStatusMcp.tag=")
 BASE = ["--set-string", "accountId=111122223333", "--set", "clusterPrefix=peeks-x",
-        "--set", "gitlabDomain=gitlab.example.com"]
+        "--set", "region=us-west-2", "--set", "gitlabDomain=gitlab.example.com"]
 
 
 def render(*extra):
