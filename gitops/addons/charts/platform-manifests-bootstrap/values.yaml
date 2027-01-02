@@ -381,6 +381,29 @@ fallbackNodepools:
 # ─────────────────────────────────────────────────────────────────────────────
 gpu:
   enabled: true
+  # nodeLabels -- extra labels for the gpu NodePool's `spec.template.metadata.labels`,
+  # rendered next to `node-type: gpu` (which the template owns: setting `node-type` here
+  # fails the render). Values are rendered as quoted strings. Empty by default, so the
+  # pool renders exactly as before and no label is set for you.
+  #
+  # Typical use: the EKS Auto Mode `eks.amazonaws.com/device-manager-*` label, which
+  # declares whether the pool's nodes are managed by the device plugin or by DRA. Take
+  # the exact label name and value from the EKS Auto Mode documentation for your
+  # cluster version; the chart hardcodes neither. A dynamic pool does not need it,
+  # because Auto Mode infers the mode from the pod that triggers the launch. A static
+  # pool that must run in DRA mode does, and the label on the launched node is also a
+  # usable nodeSelector target for per-node exporters.
+  #
+  # EFFECT ON EXISTING NODES. A node's device-manager mode is fixed when it launches.
+  # Changing these labels changes the pool template, which drifts the pool's existing
+  # nodes, so they are REPLACED (within the disruption budgets below), evicting their
+  # pods. Treat a change here as a node replacement, not an in-place edit.
+  #
+  # Example (values supplied by the consumer's overlay, never shipped here):
+  #   gpu:
+  #     nodeLabels:
+  #       <device-manager label from the EKS docs>: <value from the EKS docs>
+  nodeLabels: {}
   disruption:
     consolidationPolicy: WhenEmpty
     consolidateAfter: 5m

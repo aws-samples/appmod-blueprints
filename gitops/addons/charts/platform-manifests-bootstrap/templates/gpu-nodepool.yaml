@@ -12,6 +12,17 @@ spec:
   template:
     metadata:
       labels:
+        {{- /* Extra pool-template labels from `gpu.nodeLabels` in values.yaml (empty by
+             default, so nothing extra renders). `node-type` is owned by this template
+             and is refused rather than overridden. */}}
+        {{- with .Values.gpu.nodeLabels }}
+        {{- if hasKey . "node-type" }}
+        {{- fail "gpu.nodeLabels must not set node-type: the gpu NodePool template owns that label" }}
+        {{- end }}
+        {{- range $k, $v := . }}
+        {{ $k }}: {{ $v | toString | quote }}
+        {{- end }}
+        {{- end }}
         node-type: gpu
     spec:
       nodeClassRef:
