@@ -445,9 +445,9 @@ the table below lists what each batch adds.
      batch (`<key>` in an overlay, `enable_<key>` in `addons`).
    - **Hub**: in the `addons` field of `<hub>/config`, as `enable_oam_ack`, next to
      `provider` (the `addons` value of `secrets-manager:seed` in
-     `cluster-providers/kind-kro-ack/Taskfile.yaml`), so an install without a workshop fleet-config gets it too. The seed writes the flag only
-     on the first seed, when the task's existing `SEEDED_BEFORE` check is false. On a
-     re-seed it keeps every key already in `addons` (a flag absent stays absent, a
+     `cluster-providers/kind-kro-ack/Taskfile.yaml`), so an install without a workshop
+     fleet-config gets it too. The seed writes the flag only on the first seed, when the
+     task's existing `SEEDED_BEFORE` check is false. On a re-seed it keeps every key already in `addons` (a flag absent stays absent, a
      `"false"` stays `"false"`) and adds only keys that are missing, other than the
      batch flags.
    - **kro spokes**: in the spoke's `overlays/clusters/<spoke>/addon-overrides.yaml` of
@@ -493,9 +493,9 @@ the table below lists what each batch adds.
      open issue against the batch;
    - every batch it depends on is already at this stage.
 3. **Flag removed**: the expression tests the capability label only (the flag term goes),
-   and the opt-out goes. The Crossplane definition set stays, for `kind-crossplane`. Removing the
-   flag renders `ack` on every `kind-kro-ack` install that carries the capability label, including those created before
-   stage 2 and those that set `"false"`, so it is an in-place switch for them unless the
+   and the opt-out goes. The Crossplane definition set stays, for `kind-crossplane`.
+   Removing the flag renders `ack` on every `kind-kro-ack` install that carries the
+   capability label, including those created before stage 2 and those that set `"false"`, so it is an in-place switch for them unless the
    criteria below hold. Criteria:
    - no supported `kind-kro-ack` install is still on Crossplane for the batch (flag absent
      or `"false"`), or an in-place handover exists for the batch's objects (section 14,
@@ -791,11 +791,15 @@ is a second layer.
    template renders, in the namespace it targets: for an OAM template, the `core.oam.dev`
    `Application` kind (plus any kind its skeleton renders itself), and no cluster-scoped
    kind. In addition:
-   - **One project per template-created repo.** Each repo a template creates gets its
-     own `AppProject`, whose `sourceRepos` lists only that repo. No Application of a
-     template-created repo uses a shared bootstrap project (`platform`,
-     `spoke-workloads`, `gitops/bootstrap/appprojects.yaml`), whose `sourceRepos` is
-     `'*'`. Today the `cicd-pipeline` skeleton's dev and prod Applications name
+   - **One project per template instance.** Each repo a template creates gets its own
+     `AppProject`, whose `sourceRepos` lists only the repositories that template instance
+     creates or takes as parameters (for `cicd-pipeline`: the `<app>-cicd` repo and the
+     application repo its skeleton Applications sync,
+     `skeleton/manifests/argo-app-dev.yaml:25-28`). It never lists `'*'`. No Application
+     of a template-created repo uses a shared project: neither a bootstrap project (`platform`,
+     `spoke-workloads`, `gitops/bootstrap/appprojects.yaml`) nor `default`
+     (`cluster-providers/kind-crossplane/manifests/argocd/appproject.yaml`), all with
+     `sourceRepos: '*'`. Today the `cicd-pipeline` skeleton's dev and prod Applications name
      `spoke-workloads` (`skeleton/manifests/argo-app-dev.yaml:20`, `argo-app-prod.yaml`);
      appmod-1 moves them to the template's own project and adds their spoke
      destinations to it. The `cicd-pipeline` project keeps the `argoproj.io`
@@ -812,19 +816,31 @@ is a second layer.
    - **What a template repo's Applications in `argocd` may say.** An admission rule
      (`ValidatingAdmissionPolicy`) on `argoproj.io` `Application` objects in `argocd`
      that the Argo CD application controller creates or updates, that is, objects synced
-     from a repo, refuses two things. First, a bootstrap project, unless the object's
-     tracking parent (the `argocd.argoproj.io/tracking-id` annotation, which Argo CD
-     writes on every object it applies; to verify that it overwrites a value set in the
-     repo) is a platform Application named in the rule's parameter. Second, any
-     `spec.syncPolicy.managedNamespaceMetadata`. No Application synced from a repo in
+     from a repo, accepts such an object only when both hold. First, it names the project
+     that its tracking parent's template created: `<parent>-project`, where `<parent>` is
+     the Application name in the object's `argocd.argoproj.io/tracking-id` annotation.
+     The repo uses annotation tracking (`gitops/addons/configs/argo-cd/values.yaml:182`,
+     `application.resourceTrackingMethod: "annotation"`), which must hold on the hub Argo
+     CD; Argo CD writes that annotation on every object it applies (to verify that it
+     overwrites a value set in the repo). The `s3-bucket` and `rds-cluster` templates
+     already name their project `<Application>-project`; the `cicd-pipeline` template
+     names its Application `<app>-cicd` and its project `<app>-project`, so appmod-1
+     renames the project to `<app>-cicd-project`. The one exception is a parent named in
+     the rule's parameter: the platform Applications that render `Application` objects
+     (the `gitops/bootstrap` Applications and the registry addons that do), listed by
+     name or name prefix in the kubevela chart values, owned by the platform team and
+     changed only in a platform PR; a render test fails when an Application that the
+     bootstrap or the registry renders itself renders an `Application` and is not on the
+     list. Every other project, `default` and the bootstrap projects included, is
+     refused. Second, it sets no `spec.syncPolicy.managedNamespaceMetadata`. No Application synced from a repo in
      this repo sets that field today (measured, `git grep managedNamespaceMetadata`).
      The Backstage template steps, which create the parent Applications under the
      Backstage identity, are outside this rule. An admission rule, and not the project's
      `sourceNamespaces`, is the control here: `sourceNamespaces` only limits
      Applications outside the control-plane namespace, and an Application in `argocd`
      may name any project (Argo CD "Applications in any namespace"; to verify on the
-     version in use). Argo CD's own `sourceRepos` check then keeps a non-bootstrap
-     project to its one repo.
+     version in use). Argo CD's own `sourceRepos` check then keeps the Application to the
+     repos of its template project.
 4. **Which definitions an Application may use.** An admission rule
    (`ValidatingAdmissionPolicy`) on `core.oam.dev` `Application` objects in application
    namespaces accepts an Application only when every component, trait, policy and
@@ -887,11 +903,11 @@ is a second layer.
        the Argo CD version in use), not in the developer's repo. The developer's repo
        cannot write it by any of the routes requirement 3 closes: its project allows no
        cluster-scoped kind, so it cannot sync a `Namespace` (today the project of that
-       template allows every cluster-scoped kind); its Applications in `argocd` cannot
-       name a bootstrap project, which allows `Namespace`, nor set
+       template allows every cluster-scoped kind); its Applications in `argocd` can
+       name only their own template project, which allows no `Namespace`, and cannot set
        `managedNamespaceMetadata`; and no tenant role has `patch` on `namespaces`
-       (requirement 7, RBAC and Argo CD Application tests). The role's policy limits `eks:principalArn` to the
-       pipeline prefix (a role name or path prefix separate from, and outside, the prefix
+       (requirement 7, RBAC and Argo CD Application tests). The role's policy limits
+       `eks:principalArn` to the pipeline prefix (a role name or path prefix separate from, and outside, the prefix
        reserved for application roles), and `eks:policyArn` and `eks:accessScope` to the
        access policies and scopes `cicd-pipeline` attaches. For the association it has
        the Pod Identity association actions of requirement 6, scoped by resource in the
@@ -1095,20 +1111,25 @@ is a second layer.
      (including those that hold a `cicd-pipeline` instance), and on the labels of
      those namespaces (`patch` on `namespaces`), are exactly the platform identities;
    - project render test: the Argo CD project rendered by each Backstage template lists
-     only the kinds that template renders, lists only its own repo in `sourceRepos`, and
+     only the kinds that template renders, lists in `sourceRepos` exactly the repos of
+     that template instance and no `'*'` (for `cicd-pipeline`, the application repo of
+     the skeleton Applications is included), and
      denies every namespace of the platform list (except `argocd` for the `Application`
      kind in the `cicd-pipeline` project); the `cicd-pipeline` skeleton's Applications
      name that project; an `s3-bucket` render with `namespace: aiops-agent` is refused by
      the template's parameter check, and the project rendered with it gives no allowed
      destination; mutations: a kind outside that set, a deny entry removed, or a
-     skeleton Application naming `spoke-workloads` fails;
+     skeleton Application naming `spoke-workloads` fails, and so does a `cicd-pipeline`
+     project without the application repo in `sourceRepos`;
    - Argo CD Application admission test (server-side dry run in `argocd`, under the Argo
      CD application controller identity, with a tracking parent that is a template
-     Application): an `Application` naming project `platform` or `spoke-workloads` is
-     refused, and so is one carrying `spec.syncPolicy.managedNamespaceMetadata`; the same
-     Application naming the template's own project, without that field, is accepted; a
-     platform Application from the parameter list naming `platform` is accepted;
-     mutation: the rule removed fails;
+     Application): an `Application` naming project `platform`, `spoke-workloads` or
+     `default`, or another template's project, is refused, and so is one carrying
+     `spec.syncPolicy.managedNamespaceMetadata`; the same Application naming
+     `<parent>-project`, without that field, is accepted; a child of a platform
+     Application from the parameter list naming `platform` is accepted; mutations: the
+     rule removed fails, and turning it into a deny list of named projects fails the
+     `default` case;
    - Application admission test: an `Application` that names a type outside the allowed
      list is rejected (server-side dry run), both as a direct request and under the
      Argo CD identity, and one with allowed types is accepted; mutation: the rule removed,
