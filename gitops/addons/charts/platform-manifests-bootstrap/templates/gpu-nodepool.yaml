@@ -49,6 +49,9 @@ spec:
         {{- fail "gpu.instanceSizes must be a list of instance sizes" }}
         {{- end }}
         {{- range . }}
+        {{- if and (kindIs "string" .) (regexMatch "[[:space:]\\p{Z}]" (toString .)) }}
+        {{- fail (printf "gpu.instanceSizes must not contain spaces, got %q" .) }}
+        {{- end }}
         {{- if not (and (kindIs "string" .) (trim (toString .))) }}
         {{- fail "gpu.instanceSizes must contain only non-empty strings" }}
         {{- end }}
