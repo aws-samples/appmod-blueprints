@@ -376,12 +376,28 @@ def test_keycloak_skip_when_disabled():
     assert piv.keycloak_check(sec, [sec], [], "d.test", "platform", fake_fetch({})).status == piv.SKIP
 
 
-@pytest.mark.parametrize("code,status", [(401, piv.PASS), (200, piv.FAIL), (404, piv.FAIL)])
+@pytest.mark.parametrize("code,status", [(401, piv.PASS), (404, piv.PASS), (200, piv.FAIL), (403, piv.FAIL),
+                                         (500, piv.FAIL), (0, piv.FAIL)])
 def test_agentgateway_check(code, status):
     sec = hub_secret()
     sec.labels["enable_agent_gateway"] = "true"
     fetch = fake_fetch({"https://": piv.HttpResponse(code, ["x"], "")})
     assert piv.agentgateway_check(sec, piv.ingress_paths(INGRESSES), "d.test", fetch).status == status
+
+
+def test_agentgateway_check_mixed_401_404_passes_and_one_200_fails():
+    # Without mcpBackend.targets the gateway answers 404 on /mcp and /sse while other
+    # paths still answer 401; a single endpoint reachable without a token must fail.
+    sec = hub_secret()
+    sec.labels["enable_agent_gateway"] = "true"
+    paths = piv.ingress_paths(INGRESSES)
+    mixed = fake_fetch({"https://agents.d.test/mcp": piv.HttpResponse(404, ["x"], ""),
+                        "https://d.test/sse": piv.HttpResponse(401, ["x"], "")})
+    assert piv.agentgateway_check(sec, paths, "d.test", mixed).status == piv.PASS
+    open_one = fake_fetch({"https://agents.d.test/mcp": piv.HttpResponse(404, ["x"], ""),
+                           "https://d.test/sse": piv.HttpResponse(200, ["x"], "")})
+    r = piv.agentgateway_check(sec, paths, "d.test", open_one)
+    assert r.status == piv.FAIL and "1 of 2" in r.reason
 
 
 def test_agentgateway_skip_when_disabled_fail_when_enabled_without_ingress():
