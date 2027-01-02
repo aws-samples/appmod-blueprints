@@ -27,7 +27,7 @@ repo:
 # must be "gitops/addons/".
 # agenticRepo:
 #   url: "https://github.com/awslabs/open-agentic-platform"
-#   revision: "main"
+#   revision: "v0.1.2"                  # a release tag; "main" moves
 #   basepath: "gitops/addons/"          # OAP install only (appmod providers never read it)
 #   # Optional in-cluster overlay (OAP install only) — override addon values without
 #   # committing to the addon repo. Leave unset to disable the overlay.
