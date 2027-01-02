@@ -62,7 +62,7 @@ def test_kro_may_manage_every_argo_events_kind(kind):
         role = next(yaml.safe_load_all(re.sub(r"\{\{.*?\}\}", "", f.read(), flags=re.S)))
     granted = set()
     for rule in role["rules"]:
-        if "argoproj.io" in rule["apiGroups"] and PLURALS[kind] in rule["resources"]:
+        if {"argoproj.io"} <= set(rule["apiGroups"]) and PLURALS[kind] in rule["resources"]:
             granted |= set(rule["verbs"])
     assert VERBS <= granted, f"kro lacks {sorted(VERBS - granted)} on {PLURALS[kind]}"
 
