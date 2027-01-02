@@ -36,9 +36,10 @@
 #                   An all-false block protects nothing.
 #   Region          no createBucketConfiguration: placement comes from the
 #                   services.k8s.aws/region annotation, as in rg-s3-bucket.yaml.
-#   Partition       partition default "aws": only the role ARN needs it. It is used
-#                   as written, so an empty string gives an invalid ARN: leave the
-#                   field out for the default. Set it at creation: the ARN of an
+#   Partition       partition default "aws": only the role ARN needs it. An
+#                   empty or malformed value is refused: leave the field out for
+#                   the default. Keep the pattern: kro refuses to add one to a
+#                   field that already exists. Set it at creation: the ARN of an
 #                   IAMRoleSelector is immutable, so a later change is refused.
 #   Enums           deletionPolicy / adoptionPolicy are plain strings: enum= is
 #                   used by no other RGD in this repo and could not be proven on
