@@ -46,7 +46,7 @@ env:
     # buildspec. feat/peeks-agent-instance lives on the fork (not yet on aws-samples);
     # repoint to aws-samples + a tag/SHA once #926 merges — tracked in #964.
     APPMOD_REPO: "https://github.com/aws-samples/appmod-blueprints.git"
-    APPMOD_REF: "feat/peeks-agent-instance"
+    APPMOD_REF: "v0.5.2"
 phases:
   pre_build:
     commands:
