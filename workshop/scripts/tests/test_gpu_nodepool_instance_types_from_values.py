@@ -145,6 +145,24 @@ def test_bad_value_fails_and_names_the_key(tmp_path, key, value):
     assert f"gpu.{key} must" in out.stderr, out.stderr
 
 
+SPACED = {"trailing": "g5 ", "leading": " g5", "inner": "g5 g6", "tab": "g5\t",
+          "no-break-space": "g5\u00a0", "blank": " "}
+
+
+def assert_space_is_refused(tmp_path, key, good, bad):
+    """The bad entry comes last, so that a good first entry does not hide it."""
+    out = run_helm(tmp_path, {key: [good, bad]})
+    assert out.returncode != 0, f"{bad!r} must not render"
+    shown = bad.replace("\t", "\\t").replace("\u00a0", "\\u00a0")
+    assert f'gpu.{key} must not contain spaces, got "{shown}"' in out.stderr, out.stderr
+
+
+@needs_helm
+@pytest.mark.parametrize("bad", SPACED.values(), ids=SPACED.keys())
+def test_family_with_a_space_fails_and_shows_the_value(tmp_path, bad):
+    assert_space_is_refused(tmp_path, "instanceFamilies", "g6", bad)
+
+
 @needs_helm
 def test_disabled_pool_does_not_check_the_lists(tmp_path):
     assert "gpu" not in render(tmp_path, {"enabled": False, "instanceFamilies": []})
