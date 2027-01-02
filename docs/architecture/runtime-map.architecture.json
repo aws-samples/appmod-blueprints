@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Hub and spokes at runtime",
+    "output": "runtime-map.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "layout": {
+    "mode": "grid",
+    "cols": 4,
+    "cellW": 221,
+    "cellH": 76,
+    "gapX": 100,
+    "gapY": 110
+  },
+  "components": [
+    {
+      "id": "operator",
+      "label": "Operator: task install",
+      "type": "frontend",
+      "row": 0,
+      "col": 0,
+      "size": [
+        162,
+        60
+      ]
+    },
+    {
+      "id": "kind",
+      "label": "kind bootstrap (temporary)",
+      "type": "backend",
+      "row": 0,
+      "col": 1,
+      "size": [
+        188,
+        60
+      ]
+    },
+    {
+      "id": "git",
+      "label": "Git repo: gitops/ tree",
+      "type": "external",
+      "row": 1,
+      "col": 0,
+      "size": [
+        162,
+        60
+      ]
+    },
+    {
+      "id": "secrets",
+      "label": "AWS Secrets Manager",
+      "type": "security",
+      "row": 1,
+      "col": 1,
+      "size": [
+        142,
+        60
+      ]
+    },
+    {
+      "id": "hub",
+      "label": "Hub EKS: Argo CD, kro, ACK, ESO",
+      "type": "backend",
+      "row": 1,
+      "col": 2,
+      "size": [
+        221,
+        60
+      ]
+    },
+    {
+      "id": "spokedev",
+      "label": "Spoke EKS: dev",
+      "type": "backend",
+      "row": 0,
+      "col": 3,
+      "sublabel": "when declared"
+    },
+    {
+      "id": "spokeprod",
+      "label": "Spoke EKS: prod",
+      "type": "backend",
+      "row": 1,
+      "col": 3,
+      "sublabel": "when declared"
+    },
+    {
+      "id": "apps",
+      "label": "Platform addons",
+      "type": "backend",
+      "row": 2,
+      "col": 3
+    }
+  ],
+  "connections": [
+    {
+      "id": "operator-to-kind-1",
+      "from": "operator",
+      "to": "kind",
+      "label": "create kind, install ACK + kro",
+      "variant": "default"
+    },
+    {
+      "id": "kind-to-hub-1",
+      "from": "kind",
+      "to": "hub",
+      "label": "kro + ACK create",
+      "variant": "emphasis"
+    },
+    {
+      "id": "operator-to-secrets-1",
+      "from": "operator",
+      "to": "secrets",
+      "label": "seed cluster config",
+      "variant": "dashed"
+    },
+    {
+      "id": "git-to-hub-1",
+      "from": "git",
+      "to": "hub",
+      "label": "Argo CD syncs",
+      "variant": "emphasis"
+    },
+    {
+      "id": "secrets-to-hub-1",
+      "from": "secrets",
+      "to": "hub",
+      "label": "ESO reads",
+      "variant": "dashed"
+    },
+    {
+      "id": "hub-to-spokedev-1",
+      "from": "hub",
+      "to": "spokedev",
+      "label": "kro + ACK, when declared",
+      "variant": "dashed"
+    },
+    {
+      "id": "hub-to-spokeprod-1",
+      "from": "hub",
+      "to": "spokeprod",
+      "label": "kro + ACK, when declared",
+      "variant": "dashed"
+    },
+    {
+      "id": "hub-to-apps-1",
+      "from": "hub",
+      "to": "apps",
+      "label": "ApplicationSets",
+      "variant": "default"
+    }
+  ]
+}
