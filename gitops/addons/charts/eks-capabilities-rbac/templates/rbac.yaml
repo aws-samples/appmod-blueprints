@@ -125,6 +125,20 @@ rules:
 - apiGroups: ["prometheusservice.services.k8s.aws"]
   resources: ["*"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- if eq (toString (dig "eksClusterEvents" false (.Values.features | default dict))) "true" }}
+# ACK EventBridge / CloudWatch Logs — needed for the eksclusterevents.kro.run RGD (EKS
+# cluster events: EventBridge Rule -> SQS, optional LogGroup + ResourcePolicy). It also uses
+# the sqs/sns/iam groups above. Granted only when the feature is on (features.eksClusterEvents,
+# from the enable_eks_cluster_events label): delete the EksClusterEvents AND
+# EksClusterEventsForwarder instances BEFORE turning the flag off, or kro loses the right to
+# delete their Rule/LogGroup CRs (a stuck forwarder keeps forwarding).
+- apiGroups: ["eventbridge.services.k8s.aws"]
+  resources: ["*"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["cloudwatchlogs.services.k8s.aws"]
+  resources: ["*"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- end }}
 # Ray Serve — needed for kro RayService RGD (Module 40 AI/ML)
 - apiGroups: ["ray.io"]
   resources: ["*"]

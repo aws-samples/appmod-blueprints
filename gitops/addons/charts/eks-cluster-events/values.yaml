@@ -1,0 +1,79 @@
+# EKS cluster events (EventBridge) for one environment, as one EksClusterEvents instance.
+# Disabled by default: the registry entry (gitops/addons/registry/platform.yaml) renders
+# this chart only on a kro-ack hub whose cluster secret carries enable_eks_cluster_events.
+# Full description and limits:
+#   gitops/addons/charts/kro/resource-groups/manifests/eks-cluster-events/README.md
+#
+# aws.* is injected by the registry entry from the cluster-secret annotations. Everything
+# else may be overridden per environment or per cluster in the fleet overlay
+# (overlays/environments/<env>/eks-cluster-events/values.yaml or
+#  overlays/clusters/<cluster>/eks-cluster-events/values.yaml).
+aws:
+  accountId: ''
+  region: ''
+  resourcePrefix: ''
+
+# One EksClusterEvents instance per entry (one EventBridge rule, one queue each). AWS names
+# derive from <resourcePrefix>-<name>; the provisioning role is
+# <resourcePrefix>-cluster-mgmt-evb-<name> (at most 64 characters). An entry may override
+# any of clusters / events / queue / logs / alerts below, key by key, for example one
+# instance per environment:
+#   instances:
+#     - name: eks-events-dev
+#       clusters: {namePrefixes: [peeks-spoke-dev]}
+#     - name: eks-events-prod
+#       clusters: {names: [peeks-spoke-prod]}
+#       alerts: {enabled: true}
+#
+# Spokes in other Regions of the hub account (README "Spokes in other Regions"). Both are off
+# unless an entry sets them:
+#   region: eu-west-1            this entry's rule, queue and DLQ live in eu-west-1 and see
+#                                its clusters (default: aws.region, the hub Region)
+#   forwardFrom: [eu-west-1]     a forward rule in each listed Region sends its cluster events
+#                                to this entry's Region default bus (one
+#                                EksClusterEventsForwarder named <name>-fwd-<region> each), and
+#                                this entry's rules also match the clusters of those Regions
+# For example, one queue in the hub Region for every spoke Region:
+#   instances:
+#     - name: eks-events
+#       forwardFrom: [eu-west-1, ap-southeast-2]
+instances:
+  - name: eks-events
+
+# Defaults for every instance.
+clusters:
+  # Cluster NAME prefixes (EventBridge prefix match on the cluster ARN) and exact names.
+  # Both empty = every cluster whose name starts with <resourcePrefix>-, which covers the
+  # hub and the spokes of a default install.
+  namePrefixes: []
+  names: []
+
+events:
+  # 9 lifecycle detail-types (create, delete, update) and 3 Managed Update ones.
+  lifecycle: true
+  managedUpdates: true
+
+queue:
+  # Seconds, quoted or not (the chart renders them as integer strings): retention 60-1209600,
+  # visibility timeout 0-43200, as SQS accepts.
+  messageRetentionPeriod: "345600"
+  visibilityTimeout: "60"
+  maxReceiveCount: 5
+
+logs:
+  # Journal in /aws/events/<resourcePrefix>-<name>. Uses one of the 10 CloudWatch Logs
+  # resource policies of the account and region.
+  enabled: false
+  retentionDays: 7
+
+alerts:
+  # SNS topic <resourcePrefix>-<name>-alerts for Failed events and Managed Updates.
+  # It follows events.*: Creation/Update Failed only when events.lifecycle is true, the
+  # three Managed Update types only when events.managedUpdates is true.
+  # No subscription is created.
+  enabled: false
+
+# Longest event pattern (characters) the chart lets an instance render. 2048 is the default
+# EventBridge "Event pattern size" quota (adjustable, L-664C5505; PutRule caps it at 4096).
+# Raise the quota in every Region involved first, then set this to the new value.
+eventPatternMaxLength: 2048

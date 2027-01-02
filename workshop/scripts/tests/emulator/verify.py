@@ -49,6 +49,9 @@ class Checker:
             self._c[svc] = cl
         return self._c[svc]
 
+    def account(self):
+        return self.c("sts").get_caller_identity()["Account"]
+
     def exists(self, family, ident):
         """True/False. Any error other than "not found" is raised: it is not proof of absence."""
         ec2 = self.c("ec2")
@@ -98,6 +101,24 @@ class Checker:
             if family == "ddb-table":
                 # A DELETING table is on its way out: absent for this check.
                 return self.c("dynamodb").describe_table(TableName=ident)["Table"]["TableStatus"] != "DELETING"
+            if family == "events-rule":
+                self.c("events").describe_rule(Name=ident)
+                return True
+            if family == "sqs-queue":
+                self.c("sqs").get_queue_url(QueueName=ident)
+                return True
+            if family == "sns-topic":
+                arn = f"arn:aws:sns:{self.region}:{self.account()}:{ident}"
+                self.c("sns").get_topic_attributes(TopicArn=arn)
+                return True
+            if family == "logs-policy":
+                pols, token = [], None
+                while True:
+                    resp = self.c("logs").describe_resource_policies(**({"nextToken": token} if token else {}))
+                    pols += [p["policyName"] for p in resp.get("resourcePolicies", [])]
+                    token = resp.get("nextToken")
+                    if not token:
+                        return ident in pols
             if family == "delivery-source":
                 self.c("logs").get_delivery_source(name=ident)
                 return True
@@ -106,7 +127,7 @@ class Checker:
                 return True
         except ClientError as e:
             code = e.response.get("Error", {}).get("Code", "")
-            if code in NOT_FOUND or code.endswith(".NotFound"):
+            if code in NOT_FOUND or code.endswith(".NotFound") or code.endswith(".NonExistentQueue"):
                 return False
             raise
         raise ValueError(f"unknown family {family!r}")
@@ -131,7 +152,8 @@ class Checker:
                   if own(r["repositoryName"])]
         found += [f"secret:{s['Name']}" for s in items("secretsmanager", "list_secrets", "SecretList")
                   if own(s["Name"])]
-        for pfx in (f"/aws/eks/{prefix}", f"/aws/lambda/{prefix}-", f"/aws/containerinsights/{prefix}"):
+        for pfx in (f"/aws/eks/{prefix}", f"/aws/lambda/{prefix}-", f"/aws/containerinsights/{prefix}",
+                    f"/aws/events/{prefix}-"):
             found += [f"log-group:{g['logGroupName']}"
                       for g in items("logs", "describe_log_groups", "logGroups", logGroupNamePrefix=pfx)
                       if own(g["logGroupName"].split("/", 3)[-1])]
@@ -145,6 +167,20 @@ class Checker:
             if own(t) and self.exists("ddb-table", t):
                 found.append(f"dynamodb:{t}")
         found += [f"iam-role:{r['RoleName']}" for r in items("iam", "list_roles", "Roles") if own(r["RoleName"])]
+        # EksClusterEvents leftovers. Rules: only those carrying the ownership tag (a
+        # <prefix>-* rule without it is not ours and is seeded as a control).
+        ev = self.c("events")
+        for r in items("events", "list_rules", "Rules", NamePrefix=prefix + "-"):
+            tags = {t["Key"]: t["Value"] for t in ev.list_tags_for_resource(ResourceARN=r["Arn"]).get("Tags", [])}
+            if own(r["Name"]) and tags.get("platform.gitops.io/prefix") == prefix:
+                found.append(f"events-rule:{r['Name']}")
+        found += [f"sqs:{u.rsplit('/', 1)[-1]}" for u in (self.c("sqs").list_queues(QueueNamePrefix=prefix + "-")
+                  .get("QueueUrls") or []) if own(u.rsplit("/", 1)[-1])]
+        found += [f"sns:{t['TopicArn'].rsplit(':', 1)[-1]}" for t in items("sns", "list_topics", "Topics")
+                  if own(t["TopicArn"].rsplit(":", 1)[-1])]
+        found += [f"logs-policy:{p['policyName']}"
+                  for p in self.c("logs").describe_resource_policies().get("resourcePolicies", [])
+                  if own(p["policyName"]) and f"/aws/events/{prefix}-" in p.get("policyDocument", "")]
         for flt in ({"Name": "tag:platform.gitops.io/prefix", "Values": [prefix]},
                     {"Name": "tag:Name", "Values": [f"{prefix}-*"]}):
             found += [f"vpc:{v['VpcId']}" for v in items("ec2", "describe_vpcs", "Vpcs", Filters=[flt])]

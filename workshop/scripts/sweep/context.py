@@ -67,6 +67,10 @@ class SweepContext:
         self.s3 = boto3.client("s3")
         self.ddb = boto3.client("dynamodb", region_name=region)
         self.ssm = boto3.client("ssm", region_name=region)
+        # EventBridge rules / SQS / SNS of the eksclusterevents.kro.run RGD (reapers/events.py).
+        self.events = boto3.client("events", region_name=region)
+        self.sqs = boto3.client("sqs", region_name=region)
+        self.sns = boto3.client("sns", region_name=region)
         # SWEEP_DRY_RUN=1: the §16c residue net lists what it would delete and deletes nothing.
         self.dry_run = os.environ.get("SWEEP_DRY_RUN", "").lower() in ("1", "true", "yes")
         # Cross-service enumeration by the ownership tag (platform.gitops.io/prefix).
@@ -80,6 +84,11 @@ class SweepContext:
 
         self._vpc_tag_cache = {}
         self.spokes = self.discover_spokes()
+
+    def regional_client(self, service, region):
+        """A client for another Region (reapers/events.py sweeps EksClusterEvents leftovers in
+        every enabled Region of the account)."""
+        return boto3.client(service, region_name=region)
 
     # ── logging ────────────────────────────────────────────────────────────────
     def log(self, msg):

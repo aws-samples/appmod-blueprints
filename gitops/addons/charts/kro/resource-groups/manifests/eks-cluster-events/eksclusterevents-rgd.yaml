@@ -1,0 +1,380 @@
+# eksclusterevents.kro.run: EKS cluster events (EventBridge, default bus) routed to SQS,
+# and optionally to a CloudWatch Logs journal and an SNS alert topic, all through the
+# managed ACK capability. See README.md in this folder for the event list, the limits
+# of these events and how to enable it per environment.
+#
+# Placement (amp-incident / ray-service precedent): this folder is EXCLUDED from the
+# always-applied kro-manifests and kro-manifests-hub apps and shipped by the dedicated
+# `kro-eks-cluster-events-rgd-hub` registry app, gated on enable_eks_cluster_events.
+# The graph references eventbridge/sqs/sns/cloudwatchlogs ACK kinds; if one of them is
+# missing the RGD stays Ready=False, which in the shared kro-manifests-hub wave chain
+# would stall eksclusterwithvpc and spoke provisioning.
+#
+# What one instance creates (names use <base> = <resourcePrefix>-<instance name>):
+#   IAMRoleSelector <ns>-<name>-evb-iam   iam CRs of this instance -> <prefix>-cluster-mgmt-iam
+#   IAMRoleSelector <ns>-<name>-evb-aws   events/sqs/sns/logs CRs of this instance
+#                                         -> the provisioning role below
+#   iam Role <prefix>-cluster-mgmt-evb-<name>  least-privilege provisioning role, scoped
+#                                         to the exact ARNs listed below
+#   sqs Queue <base>-dlq                  dead-letter queue for every target AND the
+#                                         redrive target of the main queue
+#   sqs Queue <base>                      main queue, for a consumer (agent, Argo Events)
+#   events Rule <base>                    default bus, source aws.eks, scoped by cluster ARN
+#                                         (of `region`, plus each of spec.forwardedRegions)
+#   logs LogGroup /aws/events/<base>      only when logs.enabled
+#   logs ResourcePolicy <base>            only when logs.enabled (account-level policy,
+#                                         10 per account and region)
+#   sns Topic <base>-alerts               only when alerts.enabled
+#   events Rule <base>-alerts             only when alerts.enabled: Failed + Managed Update,
+#                                         limited to the enabled events.* groups
+#
+# Other Regions of the account: one instance per Region (spec.region, every name below is
+# per Region except the IAM role, which carries the instance name), or forward mode: an
+# EksClusterEventsForwarder in each spoke Region sends to this Region's default bus and
+# spec.forwardedRegions adds those Regions' cluster ARNs to the patterns. README.md has both.
+#
+# Every queue/topic policy allows only events.amazonaws.com, with aws:SourceArn = the
+# rule ARN and aws:SourceAccount = accountId. Rule ARNs on the default bus are
+# arn:aws:events:<region>:<account>:rule/<name>, so they are written as literals: this
+# avoids a cycle (the queue policy needs the rule ARN, the rule needs the queue ARN).
+#
+# Field names checked against the ACK CRDs at eventbridge-controller v1.11.0,
+# sqs-controller v1.11.0, sns-controller v1.15.0 and cloudwatchlogs-controller v1.12.0.
+# The managed ACK capability runs AWS-chosen controller versions: confirm with
+# `kubectl explain rule.spec --api-version=eventbridge.services.k8s.aws/v1alpha1`.
+apiVersion: kro.run/v1alpha1
+kind: ResourceGraphDefinition
+metadata:
+  name: eksclusterevents.kro.run
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  schema:
+    apiVersion: v1alpha1
+    kind: EksClusterEvents
+    spec:
+      accountId: string
+      region: string | default="us-west-2"
+      # Prefix of the platform roles (<prefix>-cluster-mgmt-*) and of every AWS name.
+      resourcePrefix: string | default="peeks"
+      clusters:
+        # Cluster NAME prefixes, matched with an EventBridge prefix filter on
+        # resources (arn:aws:eks:<region>:<account>:cluster/<prefix>). Exact names in
+        # `names`. Both empty = every cluster whose name starts with <resourcePrefix>-.
+        # EKS names are [0-9A-Za-z][A-Za-z0-9-_]*, so they need no JSON escaping.
+        namePrefixes: "[]string | default=[]"
+        names: "[]string | default=[]"
+      events:
+        # The 9 lifecycle detail-types (Creation/Deletion/Update) and the 3 Managed
+        # Update ones (platform version, forced version upgrade). Keep at least one on:
+        # an empty detail-type list is not a valid pattern.
+        lifecycle: boolean | default=true
+        managedUpdates: boolean | default=true
+      queue:
+        # Seconds, as strings (the ACK Queue attributes are strings). 4 days / 60 s.
+        messageRetentionPeriod: string | default="345600"
+        visibilityTimeout: string | default="60"
+        maxReceiveCount: integer | default=5
+      logs:
+        enabled: boolean | default=false
+        retentionDays: integer | default=7
+      alerts:
+        # SNS topic fed by a second rule: Creation Failed, Update Failed and the three
+        # Managed Update events. No subscription is created (see README).
+        enabled: boolean | default=false
+      # Other Regions of this account whose cluster events reach this Region's default bus
+      # through an EksClusterEventsForwarder (one per Region, eksclustereventsforwarder.kro.run).
+      # Each Region adds the same cluster filter for that Region to both rules. Empty: only the
+      # clusters of `region`. Listing a Region here forwards nothing by itself.
+      forwardedRegions: "[]string | default=[]"
+    status:
+      ruleArn: ${rule.status.ackResourceMetadata.arn}
+      eventPattern: ${rule.spec.eventPattern}
+      queueArn: ${queue.status.ackResourceMetadata.arn}
+      queueUrl: ${queue.status.queueURL}
+      dlqArn: ${dlq.status.ackResourceMetadata.arn}
+      # Deterministic names: the optional resources are not referenced from status.
+      logGroupName: '${schema.spec.?logs.?enabled.orValue(false) ? "/aws/events/" + schema.spec.resourcePrefix + "-" + schema.metadata.name : ""}'
+      alertTopicArn: '${schema.spec.?alerts.?enabled.orValue(false) ? "arn:aws:sns:" + schema.spec.region + ":" + schema.spec.accountId + ":" + schema.spec.resourcePrefix + "-" + schema.metadata.name + "-alerts" : ""}'
+  resources:
+    # ── CARM routing. Must exist before the first reconcile of the ACK CRs below: the
+    #    managed capability caches "no role selected" (aiops-agent-app.yaml). Each CR
+    #    references its selector in a peeks/depends-on annotation, so kro creates the
+    #    selector first and deletes it last. The label bounds each selector to the CRs
+    #    of THIS instance (appmod #813: a namespace-wide selector makes ACK loop on a
+    #    second instance).
+    - id: iamselector
+      template:
+        apiVersion: services.k8s.aws/v1alpha1
+        kind: IAMRoleSelector
+        metadata:
+          name: ${schema.metadata.namespace}-${schema.metadata.name}-evb-iam
+        spec:
+          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-iam
+          namespaceSelector:
+            names:
+              - ${schema.metadata.namespace}
+          resourceTypeSelector:
+            - group: iam.services.k8s.aws
+              kind: ""
+              version: ""
+          resourceLabelSelector:
+            matchLabels:
+              eksclusterevents.kro.run/instance: ${schema.metadata.name}
+    - id: awsselector
+      template:
+        apiVersion: services.k8s.aws/v1alpha1
+        kind: IAMRoleSelector
+        metadata:
+          name: ${schema.metadata.namespace}-${schema.metadata.name}-evb-aws
+        spec:
+          arn: arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-cluster-mgmt-evb-${schema.metadata.name}
+          namespaceSelector:
+            names:
+              - ${schema.metadata.namespace}
+          resourceTypeSelector:
+            - group: eventbridge.services.k8s.aws
+              kind: ""
+              version: ""
+            - group: sqs.services.k8s.aws
+              kind: ""
+              version: ""
+            - group: sns.services.k8s.aws
+              kind: ""
+              version: ""
+            - group: cloudwatchlogs.services.k8s.aws
+              kind: ""
+              version: ""
+          resourceLabelSelector:
+            matchLabels:
+              eksclusterevents.kro.run/instance: ${schema.metadata.name}
+
+    # ── Provisioning role, created by ACK through cluster-mgmt-iam. Named
+    #    <prefix>-cluster-mgmt-* so the capability's AssumeWorkloadRoles grant covers it;
+    #    trust mirrors the other cluster-mgmt roles (hub:create-mgmt-roles). Every AWS CR
+    #    below depends on it, so kro deletes them before the role.
+    - id: role
+      readyWhen:
+        - ${role.status.conditions.exists(x, x.type == 'ACK.ResourceSynced' && x.status == "True")}
+      template:
+        apiVersion: iam.services.k8s.aws/v1alpha1
+        kind: Role
+        metadata:
+          name: ${schema.spec.resourcePrefix}-cluster-mgmt-evb-${schema.metadata.name}
+          labels:
+            eksclusterevents.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            peeks/depends-on: ${iamselector.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-cluster-mgmt-evb-${schema.metadata.name}
+          description: ACK provisioning role for EksClusterEvents (EventBridge rule, SQS, SNS, CloudWatch Logs)
+          assumeRolePolicyDocument: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::${schema.spec.accountId}:root"},"Action":["sts:AssumeRole","sts:TagSession"],"Condition":{"ArnLike":{"aws:PrincipalArn":["arn:aws:iam::${schema.spec.accountId}:role/${schema.spec.resourcePrefix}-ack-*","arn:aws:iam::${schema.spec.accountId}:role/*-ack-capability-role"]}}}]}
+          inlinePolicies:
+            eks-cluster-events-provisioning: >-
+              {"Version":"2012-10-17","Statement":[{"Sid":"Rules","Effect":"Allow","Action":["events:PutRule","events:DescribeRule","events:DeleteRule","events:PutTargets","events:RemoveTargets","events:ListTargetsByRule","events:TagResource","events:UntagResource","events:ListTagsForResource"],"Resource":["arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}","arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts"]},{"Sid":"Queues","Effect":"Allow","Action":["sqs:CreateQueue","sqs:DeleteQueue","sqs:GetQueueAttributes","sqs:SetQueueAttributes","sqs:GetQueueUrl","sqs:ListQueueTags","sqs:TagQueue","sqs:UntagQueue"],"Resource":["arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}","arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}-dlq"]},{"Sid":"Topic","Effect":"Allow","Action":["sns:CreateTopic","sns:DeleteTopic","sns:GetTopicAttributes","sns:SetTopicAttributes","sns:ListTagsForResource","sns:TagResource","sns:UntagResource"],"Resource":"arn:aws:sns:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts"},{"Sid":"LogGroup","Effect":"Allow","Action":["logs:CreateLogGroup","logs:DeleteLogGroup","logs:PutRetentionPolicy","logs:DeleteRetentionPolicy","logs:DescribeSubscriptionFilters","logs:TagResource","logs:UntagResource","logs:ListTagsForResource"],"Resource":["arn:aws:logs:${schema.spec.region}:${schema.spec.accountId}:log-group:/aws/events/${schema.spec.resourcePrefix}-${schema.metadata.name}","arn:aws:logs:${schema.spec.region}:${schema.spec.accountId}:log-group:/aws/events/${schema.spec.resourcePrefix}-${schema.metadata.name}:*"]},{"Sid":"LogGroupRead","Effect":"Allow","Action":"logs:DescribeLogGroups","Resource":"arn:aws:logs:${schema.spec.region}:${schema.spec.accountId}:log-group:*"},{"Sid":"LogsResourcePolicy","Effect":"Allow","Action":["logs:PutResourcePolicy","logs:DeleteResourcePolicy","logs:DescribeResourcePolicies"],"Resource":"*"}]}
+          tags:
+            - key: platform.gitops.io/prefix
+              value: ${schema.spec.resourcePrefix}
+            - key: platform.gitops.io/component
+              value: eks-cluster-events
+
+    # ── Dead-letter queue: EventBridge parks here what it could not deliver to a target
+    #    (no DLQ exists by default), and the main queue redrives here what the consumer
+    #    failed maxReceiveCount times. 14 days so a person can look at it.
+    - id: dlq
+      template:
+        apiVersion: sqs.services.k8s.aws/v1alpha1
+        kind: Queue
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}-dlq
+          labels:
+            eksclusterevents.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+        spec:
+          queueName: ${schema.spec.resourcePrefix}-${schema.metadata.name}-dlq
+          messageRetentionPeriod: "1209600"
+          sqsManagedSSEEnabled: "true"
+          policy: >-
+            {"Version":"2012-10-17","Statement":[{"Sid":"AllowEventBridgeDeadLetters","Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}-dlq","Condition":{"ArnEquals":{"aws:SourceArn":["arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}","arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts"]},"StringEquals":{"aws:SourceAccount":"${schema.spec.accountId}"}}}]}
+          tags:
+            platform.gitops.io/prefix: ${schema.spec.resourcePrefix}
+            platform.gitops.io/component: eks-cluster-events
+
+    - id: queue
+      template:
+        apiVersion: sqs.services.k8s.aws/v1alpha1
+        kind: Queue
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          labels:
+            eksclusterevents.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+        spec:
+          queueName: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          messageRetentionPeriod: ${schema.spec.?queue.?messageRetentionPeriod.orValue("345600")}
+          visibilityTimeout: ${schema.spec.?queue.?visibilityTimeout.orValue("60")}
+          receiveMessageWaitTimeSeconds: "20"
+          sqsManagedSSEEnabled: "true"
+          redrivePolicy: >-
+            {"deadLetterTargetArn":"${dlq.status.ackResourceMetadata.arn}","maxReceiveCount":${string(schema.spec.?queue.?maxReceiveCount.orValue(5))}}
+          policy: >-
+            {"Version":"2012-10-17","Statement":[{"Sid":"AllowEksClusterEventsRule","Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage","Resource":"arn:aws:sqs:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}"},"StringEquals":{"aws:SourceAccount":"${schema.spec.accountId}"}}}]}
+          tags:
+            platform.gitops.io/prefix: ${schema.spec.resourcePrefix}
+            platform.gitops.io/component: eks-cluster-events
+
+    # ── Optional journal. EventBridge writes to CloudWatch Logs through a resource
+    #    policy only (no target role). The policy is scoped to this one log group; the
+    #    EventBridge user guide gives no aws:SourceArn condition for this target, so none
+    #    is set. It is an ACCOUNT-level policy (no resourceARN): 10 per account and region.
+    - id: loggroup
+      includeWhen:
+        - ${schema.spec.?logs.?enabled.orValue(false)}
+      template:
+        apiVersion: cloudwatchlogs.services.k8s.aws/v1alpha1
+        kind: LogGroup
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          labels:
+            eksclusterevents.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+        spec:
+          name: /aws/events/${schema.spec.resourcePrefix}-${schema.metadata.name}
+          retentionDays: ${schema.spec.?logs.?retentionDays.orValue(7)}
+          tags:
+            platform.gitops.io/prefix: ${schema.spec.resourcePrefix}
+            platform.gitops.io/component: eks-cluster-events
+    - id: logpolicy
+      includeWhen:
+        - ${schema.spec.?logs.?enabled.orValue(false)}
+      template:
+        apiVersion: cloudwatchlogs.services.k8s.aws/v1alpha1
+        kind: ResourcePolicy
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          labels:
+            eksclusterevents.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+            peeks/depends-on-loggroup: ${loggroup.metadata.name}
+        spec:
+          policyName: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          policyDocument: >-
+            {"Version":"2012-10-17","Statement":[{"Sid":"EventBridgeToLogGroup","Effect":"Allow","Principal":{"Service":["events.amazonaws.com","delivery.logs.amazonaws.com"]},"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:${schema.spec.region}:${schema.spec.accountId}:log-group:/aws/events/${schema.spec.resourcePrefix}-${schema.metadata.name}:*"}]}
+
+    # ── Main rule. Targets: the queue, plus the log group when logs.enabled (by its
+    #    deterministic ARN, so the rule does not depend on an optional node). Each target
+    #    sends what it cannot deliver to the DLQ.
+    - id: rule
+      template:
+        apiVersion: eventbridge.services.k8s.aws/v1alpha1
+        kind: Rule
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          labels:
+            eksclusterevents.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}
+          description: EKS cluster events (aws.eks) for the selected clusters
+          eventBusName: default
+          state: ENABLED
+          eventPattern: >-
+            ${'{"source":["aws.eks"],"detail-type":[' +
+            ((schema.spec.?events.?lifecycle.orValue(true) ? ["EKS Cluster Creation Started", "EKS Cluster Creation Succeeded", "EKS Cluster Creation Failed", "EKS Cluster Deletion Started", "EKS Cluster Deletion Succeeded", "EKS Cluster Update Started", "EKS Cluster Update Succeeded", "EKS Cluster Update Failed", "EKS Cluster Update Cancelled"] : []) +
+            (schema.spec.?events.?managedUpdates.orValue(true) ? ["EKS Managed Update Started", "EKS Managed Update Succeeded", "EKS Managed Update Failed"] : [])).map(d, '"' + d + '"').join(",") +
+            '],"resources":[' +
+            ([schema.spec.region] + schema.spec.?forwardedRegions.orValue([])).map(r,
+            ((size(schema.spec.?clusters.?namePrefixes.orValue([])) + size(schema.spec.?clusters.?names.orValue([])) == 0) ?
+            ['{"prefix":"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + schema.spec.resourcePrefix + '-"}'] :
+            (schema.spec.?clusters.?namePrefixes.orValue([]).map(p, '{"prefix":"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + p + '"}') +
+            schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",")).join(",") +
+            ']}'}
+          targets: >-
+            ${[{"id": "sqs", "arn": queue.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}] +
+            (schema.spec.?logs.?enabled.orValue(false) ? [{"id": "logs", "arn": "arn:aws:logs:" + schema.spec.region + ":" + schema.spec.accountId + ":log-group:/aws/events/" + schema.spec.resourcePrefix + "-" + schema.metadata.name, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}] : [])}
+          tags:
+            - key: platform.gitops.io/prefix
+              value: ${schema.spec.resourcePrefix}
+            - key: platform.gitops.io/component
+              value: eks-cluster-events
+
+    # ── Optional alerts: a second rule, because targets of one rule all get the same
+    #    events. Failed events plus every Managed Update (EKS-initiated changes), within
+    #    the same events.* groups as the main rule: Creation/Update Failed only when
+    #    events.lifecycle, the three Managed Update types only when events.managedUpdates.
+    - id: topic
+      includeWhen:
+        - ${schema.spec.?alerts.?enabled.orValue(false)}
+      template:
+        apiVersion: sns.services.k8s.aws/v1alpha1
+        kind: Topic
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts
+          labels:
+            eksclusterevents.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts
+          policy: >-
+            {"Version":"2012-10-17","Statement":[{"Sid":"AllowEksClusterEventsAlertsRule","Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sns:Publish","Resource":"arn:aws:sns:${schema.spec.region}:${schema.spec.accountId}:${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:events:${schema.spec.region}:${schema.spec.accountId}:rule/${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts"},"StringEquals":{"aws:SourceAccount":"${schema.spec.accountId}"}}}]}
+          tags:
+            - key: platform.gitops.io/prefix
+              value: ${schema.spec.resourcePrefix}
+            - key: platform.gitops.io/component
+              value: eks-cluster-events
+    - id: alertrule
+      includeWhen:
+        - ${schema.spec.?alerts.?enabled.orValue(false)}
+      template:
+        apiVersion: eventbridge.services.k8s.aws/v1alpha1
+        kind: Rule
+        metadata:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts
+          labels:
+            eksclusterevents.kro.run/instance: ${schema.metadata.name}
+          annotations:
+            services.k8s.aws/region: ${schema.spec.region}
+            peeks/depends-on: ${awsselector.metadata.name}
+            peeks/depends-on-role: ${role.metadata.name}
+        spec:
+          name: ${schema.spec.resourcePrefix}-${schema.metadata.name}-alerts
+          description: EKS cluster failures and managed updates for the selected clusters
+          eventBusName: default
+          state: ENABLED
+          eventPattern: >-
+            ${'{"source":["aws.eks"],"detail-type":[' +
+            ((schema.spec.?events.?lifecycle.orValue(true) ? ["EKS Cluster Creation Failed", "EKS Cluster Update Failed"] : []) +
+            (schema.spec.?events.?managedUpdates.orValue(true) ? ["EKS Managed Update Started", "EKS Managed Update Succeeded", "EKS Managed Update Failed"] : [])).map(d, '"' + d + '"').join(",") +
+            '],"resources":[' +
+            ([schema.spec.region] + schema.spec.?forwardedRegions.orValue([])).map(r,
+            ((size(schema.spec.?clusters.?namePrefixes.orValue([])) + size(schema.spec.?clusters.?names.orValue([])) == 0) ?
+            ['{"prefix":"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + schema.spec.resourcePrefix + '-"}'] :
+            (schema.spec.?clusters.?namePrefixes.orValue([]).map(p, '{"prefix":"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + p + '"}') +
+            schema.spec.?clusters.?names.orValue([]).map(n, '"arn:aws:eks:' + r + ':' + schema.spec.accountId + ':cluster/' + n + '"'))).join(",")).join(",") +
+            ']}'}
+          targets: >-
+            ${[{"id": "sns", "arn": topic.status.ackResourceMetadata.arn, "deadLetterConfig": {"arn": dlq.status.ackResourceMetadata.arn}}]}
+          tags:
+            - key: platform.gitops.io/prefix
+              value: ${schema.spec.resourcePrefix}
+            - key: platform.gitops.io/component
+              value: eks-cluster-events

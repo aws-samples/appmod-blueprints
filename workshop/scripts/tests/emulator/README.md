@@ -37,7 +37,10 @@ these scripts.
    covers a spoke VPC (subnet, two SGs that reference each other, an ENI, an IGW, a route table, a
    `guardduty-data` endpoint), an EIP, a hub VPC, the hub and a spoke EKS cluster, the hub's kro
    capability, an IAM role, an S3 bucket with objects, ECR repositories, secrets, a log group, an
-   SSM parameter and a DynamoDB table. Each resource goes in `manifest.tsv`.
+   SSM parameter, a DynamoDB table, and what an `EksClusterEvents` instance
+   (`eksclusterevents.kro.run`) leaves: two tagged EventBridge rules with targets, two SQS queues,
+   an SNS topic, an `/aws/events/` log group and its account-level resource policy, plus an
+   untagged `<prefix>-unowned-rule` that must survive. Each resource goes in `manifest.tsv`.
 6. **Issue #10** (`scenario-10.sh`). It injects a stale `peeks-hub-kro` delivery source on an old
    capability ARN, with a delivery that uses it. It checks that a plain `put-delivery-source` fails
    with AWS's exact `ConflictException`. It then runs the **real** `task enable-capability-logs`

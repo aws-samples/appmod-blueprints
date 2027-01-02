@@ -1,0 +1,5 @@
+apiVersion: v2
+name: eks-cluster-events
+description: One EksClusterEvents instance (kro RGD eksclusterevents.kro.run) that routes the EKS cluster events of this environment from EventBridge to SQS, and optionally to CloudWatch Logs and SNS.
+type: application
+version: 0.1.0

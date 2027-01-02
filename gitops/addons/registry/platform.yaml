@@ -307,7 +307,7 @@ kro-manifests:
     # the RGD, as before.
     # Keep the two lists identical apart from grafana/**. Guarded by
     # test_spoke_rgd_exclusion_follows_the_provider_label and test_spoke_rgds_find_their_providers.
-    exclude: '{{ if and (eq (index .metadata.labels "provider" | default "") "kro-ack") (ne (index .metadata.labels "enable_observability_aws" | default "") "true") }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,grafana/**}{{ else }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**}{{ end }}'
+    exclude: '{{ if and (eq (index .metadata.labels "provider" | default "") "kro-ack") (ne (index .metadata.labels "enable_observability_aws" | default "") "true") }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,eks-cluster-events/**,grafana/**}{{ else }}{cicd-pipeline/**,huggingface/**,ray-service/**,amp-incident/**,eks-cluster-events/**}{{ end }}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
@@ -336,7 +336,9 @@ kro-manifests-hub:
     # capability) + amp.aws.upbound.io (Crossplane) — if a referenced kind is absent the RGD stays
     # Ready=False and would stall this shared wave chain. It is shipped instead by
     # kro-amp-incident-rgd-hub, gated on enable_amp_incident (ray-service precedent).
-    exclude: '{eks/**,ray-service/**,amp-incident/**}'
+    # eks-cluster-events/** is excluded for the same reason (eventbridge/sqs/sns/cloudwatchlogs
+    # ACK kinds) and shipped by kro-eks-cluster-events-rgd-hub, gated on enable_eks_cluster_events.
+    exclude: '{eks/**,ray-service/**,amp-incident/**,eks-cluster-events/**}'
   annotationsAppSet:
     argocd.argoproj.io/sync-wave: '-2'
   selector:
@@ -424,6 +426,70 @@ kro-amp-incident-rgd-hub:
         operator: In
         values: ['true']
 
+# The eksclusterevents.kro.run RGD: EKS cluster events (EventBridge default bus) -> SQS + DLQ,
+# optional CloudWatch Logs journal and SNS alerts, all through the managed ACK capability.
+# DISABLED BY DEFAULT: shipped only when the hub's cluster secret carries
+# enable_eks_cluster_events (overlay key `eks_cluster_events: true`). Its graph references
+# eventbridge/sqs/sns/cloudwatchlogs ACK kinds, so like kro-amp-incident-rgd-hub it is kept
+# out of the always-applied kro-manifests-hub wave chain. Wave 8: after the ACK capability,
+# before the eks-cluster-events instance (wave 9). Same provider gate as the instance app.
+kro-eks-cluster-events-rgd-hub:
+  namespace: kro
+  type: manifest
+  path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/kro/resource-groups/manifests/eks-cluster-events'
+  directory:
+    recurse: true
+  annotationsAppSet:
+    argocd.argoproj.io/sync-wave: '8'
+  selector:
+    matchExpressions:
+      - key: enable_kro_manifests_hub
+        operator: In
+        values: ['true']
+      - key: enable_eks_cluster_events
+        operator: In
+        values: ['true']
+      - key: provider
+        operator: In
+        values: ['kro-ack']
+
+# eks-cluster-events: the EksClusterEvents INSTANCE for this hub (one EventBridge rule for the
+# clusters of the environment). Same gate as the RGD app above, plus provider kro-ack: the
+# provisioning role relies on the kro-ack <prefix>-cluster-mgmt-iam role and the capability's
+# AssumeWorkloadRoles grant. The rule lives on the default bus of the hub's account and region,
+# so it sees the hub and every spoke in that account and region. Spokes in other regions of the
+# account: an instance per region (`region`) or forward mode (`forwardFrom`, one
+# EksClusterEventsForwarder per region, same RGD app); see the RGD README. Another account is
+# not covered. Per-environment or per-cluster settings go
+# in the fleet overlay: overlays/environments/<env>/eks-cluster-events/values.yaml.
+# Removing the flag does not delete the AWS resources (appset prune: false,
+# preserveResourcesOnDeletion): delete the EksClusterEvents and EksClusterEventsForwarder CRs
+# BEFORE turning the flag off (the kro eventbridge grant goes with it), or let the teardown
+# sweep reap them (workshop/scripts/sweep/reapers/events.py). Removing a Region from
+# forwardFrom leaves its forwarder object (prune: false); changing an entry's region updates the
+# object in place and ACK does not move the AWS resources, so the old Region's ones stay.
+eks-cluster-events:
+  namespace: eks-cluster-events
+  path: '{{.metadata.annotations.addonsRepoBasepath}}addons/charts/eks-cluster-events'
+  annotationsAppSet:
+    argocd.argoproj.io/sync-wave: '9'
+  selector:
+    matchExpressions:
+      - key: enable_kro_manifests_hub
+        operator: In
+        values: ['true']
+      - key: enable_eks_cluster_events
+        operator: In
+        values: ['true']
+      - key: provider
+        operator: In
+        values: ['kro-ack']
+  valuesObject:
+    aws:
+      accountId: '{{ index .metadata.annotations "aws_account_id" }}'
+      region: '{{default "us-west-2" (index .metadata.annotations "aws_region")}}'
+      resourcePrefix: '{{ default "peeks" (index .metadata.annotations "resource_prefix") }}'
+
 # aiops-agent — the reference platform-engineering agent (OAP Strands agent + skills-mcp +
 # eks-read-mcp + gitlab-mcp + chat-ui + AgentCore memory + incident bridge) as ONE KubeVela
 # Application. DISABLED BY DEFAULT: the selector requires the enable_aiops_agent label, which
@@ -499,6 +565,9 @@ eks-capabilities-rbac-hub:
     global:
       accountId: '{{.metadata.annotations.aws_account_id}}'
       clusterName: '{{.metadata.annotations.aws_cluster_name}}'
+    features:
+      # eventbridge/cloudwatchlogs grants for eksclusterevents.kro.run, hub only.
+      eksClusterEvents: '{{default "false" (index .metadata.labels "enable_eks_cluster_events")}}'
 
 multi-acct:
   namespace: kro

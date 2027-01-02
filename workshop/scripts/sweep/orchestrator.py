@@ -18,6 +18,7 @@ from .reapers import (
     eip,
     eks,
     elb,
+    events,
     finalnet,
     grafana,
     iam,
@@ -48,6 +49,7 @@ def main(region="us-west-2", prefix="peeks"):
     secrets.reap(ctx)                 # 8.   Secrets Manager
     ecr.reap(ctx)                     # 8b.  ECR (Ray/vLLM repo)
     s3.reap(ctx)                      # 8c.  S3 (Ray model cache + deploy staging)
+    events.reap(ctx)                  # 9a.  EksClusterEvents: EventBridge rules, SQS, SNS, log resource policy
     logs.reap_log_groups(ctx)         # 9.   CloudWatch log groups
     vpc.reap_spoke_vpcs(ctx)          # 10.  Spoke VPCs
     grafana.reap(ctx)                 # 11.  AMG workspaces

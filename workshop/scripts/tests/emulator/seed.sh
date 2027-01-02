@@ -113,6 +113,38 @@ seed_stack() { # prefix expect
     --attribute-definitions AttributeName=LockID,AttributeType=S --key-schema AttributeName=LockID,KeyType=HASH \
     --billing-mode PAY_PER_REQUEST >/dev/null
   rec "$e" ddb-table "$p-terraform-lock"
+  seed_eks_events "$p" "$e"
+}
+
+seed_eks_events() { # prefix expect: what an EksClusterEvents instance (kro RGD) leaves behind
+  local p=$1 e=$2 b="$1-eks-events" own qurl dlq topic
+  own="Key=platform.gitops.io/prefix,Value=$p Key=platform.gitops.io/component,Value=eks-cluster-events"
+  local qtags="platform.gitops.io/prefix=$p,platform.gitops.io/component=eks-cluster-events"
+  dlq=$(q sqs create-queue --queue-name "$b-dlq" --tags "$qtags" --query QueueUrl)
+  qurl=$(q sqs create-queue --queue-name "$b" --tags "$qtags" --query QueueUrl)
+  rec "$e" sqs-queue "$b-dlq"
+  rec "$e" sqs-queue "$b"
+  topic=$(q sns create-topic --name "$b-alerts" --tags $own --query TopicArn)
+  rec "$e" sns-topic "$b-alerts"
+  emu_aws events put-rule --name "$b" --tags $own \
+    --event-pattern "{\"source\":[\"aws.eks\"],\"resources\":[{\"prefix\":\"arn:aws:eks:$EMU_REGION:$EMU_ACCOUNT:cluster/$p-\"}]}" >/dev/null
+  emu_aws events put-targets --rule "$b" \
+    --targets "Id=sqs,Arn=arn:aws:sqs:$EMU_REGION:$EMU_ACCOUNT:$b,DeadLetterConfig={Arn=arn:aws:sqs:$EMU_REGION:$EMU_ACCOUNT:$b-dlq}" \
+              "Id=logs,Arn=arn:aws:logs:$EMU_REGION:$EMU_ACCOUNT:log-group:/aws/events/$b" >/dev/null
+  rec "$e" events-rule "$b"
+  emu_aws events put-rule --name "$b-alerts" --tags $own \
+    --event-pattern '{"source":["aws.eks"],"detail-type":["EKS Managed Update Failed"]}' >/dev/null
+  emu_aws events put-targets --rule "$b-alerts" --targets "Id=sns,Arn=$topic" >/dev/null
+  rec "$e" events-rule "$b-alerts"
+  # Same name shape, no ownership tag: not ours, must survive.
+  emu_aws events put-rule --name "$p-unowned-rule" --event-pattern '{"source":["aws.eks"]}' >/dev/null
+  rec kept events-rule "$p-unowned-rule"
+  emu_aws logs create-log-group --log-group-name "/aws/events/$b"
+  rec "$e" log-group "/aws/events/$b"
+  emu_aws logs put-resource-policy --policy-name "$b" --policy-document \
+    "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":[\"events.amazonaws.com\",\"delivery.logs.amazonaws.com\"]},\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Resource\":\"arn:aws:logs:$EMU_REGION:$EMU_ACCOUNT:log-group:/aws/events/$b:*\"}]}" >/dev/null
+  rec "$e" logs-policy "$b"
+  : "$qurl" "$dlq"
 }
 
 seed_stack "$PREFIX" gone

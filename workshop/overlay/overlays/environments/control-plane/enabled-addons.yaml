@@ -39,3 +39,9 @@ enabledAddons:
   # (chart gitops/addons/charts/ops-agent-space). DISABLED BY DEFAULT: opt-in, and it needs
   # the Agent Space CloudFormation template run separately (see the chart README).
   ops_agent_space: false
+  # EKS cluster events (EventBridge -> SQS, optional CloudWatch Logs journal and SNS alerts)
+  # through kro + the managed ACK capability. Registry entries kro-eks-cluster-events-rgd-hub
+  # (the RGD) and eks-cluster-events (the instance) in gitops/addons/registry/platform.yaml.
+  # DISABLED BY DEFAULT; settings in eks-cluster-events/values.yaml of this overlay. See
+  # gitops/addons/charts/kro/resource-groups/manifests/eks-cluster-events/README.md.
+  eks_cluster_events: false
