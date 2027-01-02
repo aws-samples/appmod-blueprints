@@ -65,7 +65,7 @@ def test_fleet_repo_url_is_the_bootstrap_overlay_resolution():
 
 def render_chart(tmp_path, values):
     f = tmp_path / "v.yaml"
-    f.write_text(yaml.safe_dump(values))
+    f.write_text(yaml.safe_dump({"region": "us-west-2", **values}))
     r = subprocess.run([HELM, "template", "aiops-agent", CHART, "-f", str(f)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr

@@ -29,7 +29,7 @@ def components():
         pytest.skip("helm not available")
     out = subprocess.run(
         ["helm", "template", "t", CHART, "--set-string", "accountId=111122223333",
-         "--set", "clusterPrefix=peeks-x"],
+         "--set", "clusterPrefix=peeks-x", "--set", "region=us-west-2"],
         check=True, capture_output=True, text=True).stdout
     app = [d for d in yaml.safe_load_all(out) if d and d.get("kind") == "Application"][0]
     return {c["name"]: c for c in app["spec"]["components"]}
@@ -115,7 +115,7 @@ def test_spoke_access_appset_names_the_mcp_role():
         pytest.skip("helm not available")
     out = subprocess.run(
         ["helm", "template", "t", CHART, "--set-string", "accountId=111122223333",
-         "--set", "clusterPrefix=peeks-x"],
+         "--set", "clusterPrefix=peeks-x", "--set", "region=us-west-2"],
         check=True, capture_output=True, text=True).stdout
     [appset] = [d for d in yaml.safe_load_all(out) if d and d.get("kind") == "ApplicationSet"]
     vals = appset["spec"]["template"]["spec"]["source"]["helm"]["valuesObject"]

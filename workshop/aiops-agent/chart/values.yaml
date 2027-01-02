@@ -37,16 +37,17 @@ images:
 # registry entry (the fleet-secret/ESO stamps resource_prefix, aws_account_id, aws_region,
 # ingress_domain_name, gitlab_domain_name). The literals below are only fallback defaults for
 # a standalone `helm template`; a real deploy overrides every one from the cluster annotations.
+# region has no fallback: a standalone render must pass it (`--set region=<region>`).
 accountId: ""                 # aws_account_id       (per-account, injected)
 clusterPrefix: "peeks"        # resource_prefix      (platform default "peeks"; injected per env, e.g. a different prefix)
-region: "us-west-2"           # aws_region           (platform default; injected/overridable per env)
+region: ""                    # aws_region           (required, no default; injected)
 cloudfrontDomain: ""          # ingress_domain_name  (chat-ui ingress host, injected)
 gitlabDomain: ""              # gitlab_domain_name   (gitlab-mcp GITLAB_API_URL host, injected)
 # The forge variant is DERIVED from gitlabDomain + fleetRepoUrl (templates/_helpers.tpl
 # "aiops-agent.forge") unless `forge` below overrides it: GitLab when gitlabDomain is set and the fleet repo is on
 # that host (or not wired), else none (no gitlab-mcp, read-only agent; the incident path
 # stays, without its GitLab dup-check).
-# With these defaults (gitlabDomain "") a standalone `helm template` renders the none variant.
+# With these defaults (gitlabDomain "") and a region, a standalone `helm template` renders the none variant.
 # Fleet repo URL the agent opens remediation MRs on. Injected by the registry entry
 # (gitops/addons/registry/platform.yaml) as a DERIVED value — overlay_repo_url, else the
 # hub's fleetRepoURL when it is a separate repo from addonsRepoURL — not a user knob.

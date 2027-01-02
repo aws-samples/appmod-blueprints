@@ -33,7 +33,7 @@ ACCOUNT = "111111111111"
 REPO_URL = "https://git.example.com/platform/appmod-blueprints.git"
 
 
-REGION = "us-west-2"  # chart default
+REGION = "us-west-2"  # the hub region passed to the chart
 
 
 def _expected_role(prefix, sa="eks-read-mcp", namespace="aiops-agent"):
@@ -56,7 +56,7 @@ def _docs(text):
 
 def _render_chart(prefix):
     return _docs(_helm("template", "aiops-agent", CHART, "--set", f"accountId={ACCOUNT}",
-                       "--set", f"clusterPrefix={prefix}"))
+                       "--set", f"clusterPrefix={prefix}", "--set", f"region={REGION}"))
 
 
 def _by_kind(docs, kind):

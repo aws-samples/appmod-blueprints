@@ -38,7 +38,8 @@ def mem_bytes(q):
 
 @pytest.fixture(scope="module")
 def vela_app():
-    out = subprocess.run([HELM, "template", "t", CHART], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([HELM, "template", "t", CHART, "--set", "region=us-west-2"],
+                         capture_output=True, text=True, check=True).stdout
     docs = [d for d in yaml.safe_load_all(out) if d]
     apps = [d for d in docs if d.get("kind") == "Application" and d.get("apiVersion", "").startswith("core.oam.dev")]
     assert len(apps) == 1

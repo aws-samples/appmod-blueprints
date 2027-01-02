@@ -37,6 +37,7 @@ TRACKING = "argocd.argoproj.io/tracking-id"
 def app():
     out = subprocess.check_output(
         [HELM, "template", "t", CHART, "--set", "accountId=111111111111",
+         "--set", "region=us-west-2",
          "--set", "gitlabDomain=gitlab.example.com",
          "--set", "fleetRepoUrl=https://gitlab.example.com/u/fleet-config.git"], text=True)
     docs = [d for d in yaml.safe_load_all(out) if d]

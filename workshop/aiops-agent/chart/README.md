@@ -15,6 +15,17 @@ It renders `files/aiops-agent-app.yaml` via `.Files.Get | replace` so the embedd
 AlertManager Go-templates (`{{ .CommonLabels.alertname }}` …) are preserved verbatim and
 never evaluated by Helm — only the `REPLACE_*` tokens are substituted.
 
+## Region (required)
+
+`region` has no default. The registry entry fills it from the `aws_region` annotation of the
+hub cluster secret, which every cluster provider sets. If the annotation is missing or empty,
+the render stops with `aiops-agent: region is required` and the Argo CD Application shows that
+error; add the annotation to fix it. A local render must pass the region:
+
+```bash
+helm template aiops-agent workshop/aiops-agent/chart --set region=<region>
+```
+
 ## Images
 
 Defaults to the workshop-generic **public** registry (anonymous pull), pinned by tag —
