@@ -115,7 +115,7 @@ notes) are inline. Slots are filled BEFORE the REPLACE_* tokens below, which the
       | replace "REPLACE_EKS_READ_POLICY_NAME" $eksReadPolicy
       | replace "REPLACE_ACCOUNT_ID"     (.Values.accountId     | toString)
       | replace "REPLACE_CLUSTER_PREFIX" .Values.clusterPrefix
-      | replace "REPLACE_REGION"         .Values.region
+      | replace "REPLACE_REGION"         (include "aiops-agent.region" $)
       | replace "REPLACE_CLOUDFRONT_DOMAIN" .Values.cloudfrontDomain
       | replace "REPLACE_GITLAB_DOMAIN"  .Values.gitlabDomain
       | replace "REPLACE_GITLAB_MR_PROJECT" $mrProject }}
