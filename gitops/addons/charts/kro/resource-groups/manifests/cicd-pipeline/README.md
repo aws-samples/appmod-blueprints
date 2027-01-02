@@ -130,7 +130,8 @@ kubectl get workflowtemplate -n {namespace}
 kubectl get workflow -n {namespace}
 ```
 
-#### Argo Events (2)
+#### Argo Events (3)
+- **EventBus**: `default` - JetStream bus between the EventSource and the Sensor, one per namespace
 - **EventSource**: `{name}-gitlab-eventsource` - Listens for GitLab webhooks
 - **Sensor**: `{name}-gitlab-sensor` - Triggers workflows on events
 
