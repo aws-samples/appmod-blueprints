@@ -166,12 +166,12 @@ spec:
                 "type": "prometheus",
                 "uid": "$datasource"
               },
-              "expr": "sum(increase(rocket_http_requests_total{endpoint!=\"/metrics\"}[2m])) by (endpoint)",
+              "expr": "sum(increase(rocket_http_requests_total{endpoint!=\"/metrics\"}[5m])) by (endpoint)",
               "legendFormat": "{{ `{{endpoint}}` }}",
               "refId": "A"
             }
           ],
-          "title": "Requests number for the last minute",
+          "title": "Requests number for the last 5 minutes",
           "type": "gauge"
         },
         {
@@ -295,7 +295,7 @@ spec:
                 "type": "prometheus",
                 "uid": "$datasource"
               },
-              "expr": "sum(rate(container_cpu_usage_seconds_total{container=\"rust-microservice\", namespace=\"team-rust\"}[1m])) by (pod)",
+              "expr": "sum(rate(container_cpu_usage_seconds_total{container=\"rust-microservice\", namespace=\"team-rust\"}[5m])) by (pod)",
               "legendFormat": "{{ `{{pod}}` }}",
               "refId": "A"
             }
