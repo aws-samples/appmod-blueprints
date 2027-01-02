@@ -28,8 +28,9 @@ spec:
         - key: "eks.amazonaws.com/instance-family"
           operator: In
           values:
-          {{- /* `gpu.instanceFamilies` in values.yaml. A null, a plain string or an empty
-               entry would render a pool that is rejected or launches nothing: stop here. */}}
+          {{- /* `gpu.instanceFamilies` in values.yaml. A null, a plain string, an empty
+               entry or an entry with a space ("g5 ") would render a pool that is rejected
+               or launches nothing: stop here. The NodePool schema accepts the space. */}}
           {{- $families := .Values.gpu.instanceFamilies }}
           {{- if not (and $families (kindIs "slice" $families)) }}
           {{- fail "gpu.instanceFamilies must be a list with at least one instance family" }}
