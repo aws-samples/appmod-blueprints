@@ -25,8 +25,10 @@ def _spec():
 
 
 def test_partition_field_defaults_to_aws():
-    # Exact match: kro treats a new required field, or an enum added later, as a breaking change.
-    assert _spec()["schema"]["spec"]["partition"] == 'string | default="aws"'
+    # Exact match: once the field exists without the pattern, kro refuses to add it.
+    assert _spec()["schema"]["spec"]["partition"] == (
+        'string | default="aws" pattern="^aws(-[a-z]+)*$"'
+    )
 
 
 def test_role_arn_uses_the_partition():
