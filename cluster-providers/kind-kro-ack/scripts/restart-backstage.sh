@@ -37,14 +37,14 @@
 #        restart-backstage.sh probe    print present | expected | absent, exit 0
 #
 # Environment (all optional except KUBECONFIG, which kubectl reads):
-#   BACKSTAGE_NS (backstage), BACKSTAGE_DEPLOY (backstage), BACKSTAGE_BASE_PATH (/backstage)
+#   BACKSTAGE_NS (backstage), BACKSTAGE_DEPLOY (backstage)
 #   KEYCLOAK_APP          Argo CD Application of Keycloak (keycloak-<hub>)
 #   BACKSTAGE_APP         Argo CD Application of Backstage (backstage-<hub>); empty = not used
 #   HUB_CLUSTER_SECRET    Argo CD cluster secret of the hub (<hub>); empty = not used
 #   ARGOCD_NS             (argocd)
 #   WAIT_DEPLOY_TIMEOUT   seconds to wait for an expected Deployment and its pod (900)
 #   GATE_TEMPLATE         catalog template the gate requires (cicd-pipeline-gitops); empty
-#                         = only require the catalog to answer 200
+#                         = only require the catalog to return at least one entity
 #   WAIT_INIT_TIMEOUT     seconds to wait for the current pod to finish init (600)
 #   ROLLOUT_TIMEOUT       seconds for `kubectl rollout status` (420)
 #   GATE_TIMEOUT          seconds for the gate (600)
@@ -53,7 +53,6 @@ set -u
 
 NS=${BACKSTAGE_NS:-backstage}
 DEPLOY=${BACKSTAGE_DEPLOY:-backstage}
-BASE_PATH=${BACKSTAGE_BASE_PATH:-/backstage}
 KEYCLOAK_APP=${KEYCLOAK_APP:-}
 BACKSTAGE_APP=${BACKSTAGE_APP:-}
 HUB_CLUSTER_SECRET=${HUB_CLUSTER_SECRET:-}
@@ -69,10 +68,13 @@ FAIL_PATTERN='Backend startup failed|MigrationLocked'
 info() { printf '  %s\n' "$*"; }
 err() { printf 'ERROR: %s\n' "$*" >&2; }
 
+# The backend serves its API at /api on port 7007, without the app's /backstage base path.
+# Under /backstage/api/... the frontend answers every path with its web page and HTTP 200,
+# so a read there cannot tell whether the template exists (issue #1433).
 if [ -n "$GATE_TEMPLATE" ]; then
-  CATALOG_PATH="$BASE_PATH/api/catalog/entities/by-name/template/default/$GATE_TEMPLATE"
+  CATALOG_PATH="/api/catalog/entities/by-name/template/default/$GATE_TEMPLATE"
 else
-  CATALOG_PATH="$BASE_PATH/api/catalog/entities/by-query?limit=1"
+  CATALOG_PATH="/api/catalog/entities/by-query?limit=1"
 fi
 
 # Newest Backstage pod that is not being deleted, as "<name> <startTime>".
@@ -103,18 +105,36 @@ failure_lines() {
   kubectl -n "$NS" logs "$1" -c backstage 2>/dev/null | grep -E "$FAIL_PATTERN" | head -n 3
 }
 
-# HTTP status of an authenticated catalog read, from inside the pod. The static
-# externalAccess token (BACKEND_SECRET, backend.auth.externalAccess in app-config) is in
-# the container's environment, so nothing secret leaves the pod. An unauthenticated 401
-# does not prove the catalog works, which is why the request carries the token.
+# Result of an authenticated catalog read, from inside the pod, as "<HTTP status> <verdict>".
+# verdict is "ok" only for a 200 whose JSON body is the expected entity: the Template named
+# GATE_TEMPLATE, or (GATE_TEMPLATE empty) a by-query page with at least one item. Otherwise
+# it names what was wrong (not-json, wrong-entity, no-items, http). Status 000 = no answer.
+# The static externalAccess token (BACKEND_SECRET, backend.auth.externalAccess in
+# app-config) is in the container's environment, so nothing secret leaves the pod. An
+# unauthenticated 401 does not prove the catalog works, which is why the request carries it.
 catalog_status() {
   kubectl -n "$NS" exec "$1" -c backstage -- node -e '
 const http = require("http");
-const req = http.get({ host: "127.0.0.1", port: 7007, path: process.argv[1], timeout: 10000,
-  headers: { Authorization: "Bearer " + (process.env.BACKEND_SECRET || "") } },
-  (res) => { console.log(res.statusCode); res.resume(); });
+const [path, want] = [process.argv[1], process.argv[2] || ""];
+function verdict(code, body) {
+  if (code !== 200) return "http";
+  let j;
+  try { j = JSON.parse(body); } catch (e) { return "not-json"; }
+  if (want) {
+    return j && j.kind === "Template" && j.metadata && j.metadata.name === want ? "ok" : "wrong-entity";
+  }
+  return j && Array.isArray(j.items) && j.items.length > 0 ? "ok" : "no-items";
+}
+const req = http.get({ host: "127.0.0.1", port: 7007, path: path, timeout: 10000,
+  headers: { Authorization: "Bearer " + (process.env.BACKEND_SECRET || ""), Accept: "application/json" } },
+  (res) => {
+    let body = "";
+    res.setEncoding("utf8");
+    res.on("data", (c) => { body += c; });
+    res.on("end", () => console.log(res.statusCode + " " + verdict(res.statusCode, body)));
+  });
 req.on("timeout", () => req.destroy(new Error("timeout")));
-req.on("error", () => console.log("000"));' "$CATALOG_PATH" 2>/dev/null | tail -n 1
+req.on("error", () => console.log("000 none"));' "$CATALOG_PATH" "$GATE_TEMPLATE" 2>/dev/null | tail -n 1
 }
 
 ensure_recreate() {
@@ -159,7 +179,7 @@ wait_current_init() {
 
 GATE_REASON=""
 gate() {
-  local waited=0 line pod state code=""
+  local waited=0 line pod state result code verdict
   GATE_REASON="no Backstage pod"
   while :; do
     line=$(current_pod)
@@ -171,12 +191,15 @@ gate() {
         return 1
       fi
       if pod_ready "$pod"; then
-        code=$(catalog_status "$pod")
-        if [ "$code" = 200 ]; then
-          info "gate passed: pod $pod Ready, catalog serves ${GATE_TEMPLATE:-entities} (authenticated, HTTP 200)"
+        result=$(catalog_status "$pod")
+        code=${result%% *}
+        verdict=${result#* }
+        [ "$verdict" = "$result" ] && verdict=""
+        if [ "$code" = 200 ] && [ "$verdict" = ok ]; then
+          info "gate passed: pod $pod Ready, catalog serves ${GATE_TEMPLATE:-entities} (authenticated, HTTP 200, JSON entity checked)"
           return 0
         fi
-        GATE_REASON="pod $pod Ready but the authenticated catalog read of $CATALOG_PATH returned HTTP ${code:-none}"
+        GATE_REASON="pod $pod Ready but the authenticated catalog read of $CATALOG_PATH returned HTTP ${code:-none}${verdict:+ ($verdict)}"
       else
         GATE_REASON="pod $pod not Ready (init state: $state)"
       fi
