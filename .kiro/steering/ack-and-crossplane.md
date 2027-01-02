@@ -262,8 +262,16 @@ Rules that follow:
   nothing in this repo creates `argocd-cm` on the hub. Its
   `resource.customizations` block (ACK, OAM, `awsblueprints.io`,
   `*.aws.upbound.io`, `*.aws.crossplane.io`) applies only where that chart is
-  installed, and its ACK check needs `useOpenLibs`, so it cannot be copied to
-  the hub as is.
+  installed. It cannot be copied to the hub as is because it keys its checks
+  with wildcards such as `*.services.k8s.aws/*` inside the nested
+  `resource.customizations` key. Upstream Argo CD supports wildcards only in
+  that nested key, since `*` is not valid in a ConfigMap key
+  ([Resource Health](https://argo-cd.readthedocs.io/en/stable/operator-manual/health/)),
+  and the capability does not list `resource.customizations` among its
+  supported settings, only `resource.customizations.health.<group>_<kind>`. The
+  ACK check sets `health.lua.useOpenLibs: true` but does not need it: it calls
+  only `ipairs`, from the base library that Argo CD loads even with
+  `useOpenLibs` off (`util/lua/lua.go`).
 - **Other CRDs need a check only if Argo CD has no built-in for them.** A custom
   resource with no built-in or custom check is excluded from the Application's
   health, so it does not hold a wave. Upstream Argo CD (v3.1.0 and later) ships
