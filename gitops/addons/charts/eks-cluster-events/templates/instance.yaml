@@ -104,11 +104,13 @@ the forwarders match a subset of it), so its exact length is checked against the
 {{- if gt (int64 (len $pattern)) $patternMax }}{{ fail (printf "instance %q: the event pattern would be %d characters, over eventPatternMaxLength %d (EventBridge default quota 2048, adjustable): use fewer names or Regions, a shorter common prefix, or raise the quota and eventPatternMaxLength" $name (len $pattern) $patternMax) }}{{ end -}}
 {{- if not (or $i.events.lifecycle $i.events.managedUpdates) }}{{ fail (printf "instance %q: events.lifecycle and events.managedUpdates are both false, the rule would match nothing" $name) }}{{ end -}}
 {{- /* SQS attributes are integer strings. An unquoted 1209600 in a values file is a float64 to
-Helm and `toString` would give "1.2096e+06", so convert through int64 and check the range. */ -}}
+Helm and `toString` would give "1.2096e+06", so convert through int64 and check the range.
+Only strings and numbers get that far: int64 turns null, a bool, a list or a map into 0, which
+SQS accepts as a visibility timeout. */ -}}
 {{- $sqs := dict -}}
 {{- range $k, $b := dict "messageRetentionPeriod" (list 60 1209600) "visibilityTimeout" (list 0 43200) }}
 {{- $raw := index $i.queue $k -}}
-{{- if or (kindIs "bool" $raw) (and (kindIs "string" $raw) (not (regexMatch "^[0-9]+$" $raw))) }}{{ fail (printf "instance %q: queue.%s %v is not a whole number of seconds" $name $k $raw) }}{{ end -}}
+{{- if or (not (has (kindOf $raw) (list "string" "float64" "int64" "int"))) (and (kindIs "string" $raw) (not (regexMatch "^[0-9]+$" $raw))) }}{{ fail (printf "instance %q: queue.%s %v is not a whole number of seconds" $name $k $raw) }}{{ end -}}
 {{- $v := int64 $raw -}}
 {{- if ne (float64 $raw) (float64 $v) }}{{ fail (printf "instance %q: queue.%s %v is not a whole number of seconds" $name $k $raw) }}{{ end -}}
 {{- if or (lt $v (int64 (index $b 0))) (gt $v (int64 (index $b 1))) }}{{ fail (printf "instance %q: queue.%s %d is outside the SQS range %v-%v seconds" $name $k $v (index $b 0) (index $b 1)) }}{{ end -}}

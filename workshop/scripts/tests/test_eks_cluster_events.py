@@ -388,6 +388,15 @@ def test_chart_renders_sqs_seconds_as_integer_strings(tmp_path, text, retention,
 
 
 @needs_helm
+def test_chart_accepts_visibility_timeout_from_set():
+    # --set gives an int64, not the float64 of a values file: the kind check must keep it.
+    r = helm("--set", "queue.visibilityTimeout=90")
+    assert r.returncode == 0, r.stderr
+    (d,) = [d for d in yaml.safe_load_all(r.stdout) if d]
+    assert d["spec"]["queue"]["visibilityTimeout"] == "90"
+
+
+@needs_helm
 @pytest.mark.parametrize("text,msg", [
     ("queue:\n  messageRetentionPeriod: 1.5\n", "not a whole number"),
     ("queue:\n  messageRetentionPeriod: \"4d\"\n", "not a whole number"),
@@ -395,6 +404,14 @@ def test_chart_renders_sqs_seconds_as_integer_strings(tmp_path, text, retention,
     ("queue:\n  messageRetentionPeriod: 30\n", "outside the SQS range"),
     ("queue:\n  messageRetentionPeriod: 1209601\n", "outside the SQS range"),
     ("queue:\n  visibilityTimeout: 43201\n", "outside the SQS range"),
+    # null, a list or a map used to render as "0", which SQS accepts: a received message would
+    # be visible again at once (#1436 review).
+    ("queue:\n  visibilityTimeout: null\n", "not a whole number"),
+    ("queue:\n  visibilityTimeout: [120]\n", "not a whole number"),
+    ("queue:\n  visibilityTimeout: {seconds: 120}\n", "not a whole number"),
+    ("instances:\n  - name: ev\n    queue: {visibilityTimeout: null}\n", "not a whole number"),
+    ("instances:\n  - name: ev\n    queue: {visibilityTimeout: [120]}\n", "not a whole number"),
+    ("instances:\n  - name: ev\n    queue: {visibilityTimeout: {seconds: 120}}\n", "not a whole number"),
 ])
 def test_chart_refuses_bad_sqs_seconds(tmp_path, text, msg):
     r = _render_file(tmp_path, text)
