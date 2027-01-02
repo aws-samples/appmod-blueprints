@@ -2841,6 +2841,53 @@ spec:
                - name: deployment-path
                  value: ${schema.spec.application.deploymentPath}
 
+    # JetStream EventBus for the EventSource and Sensor below. The name stays "default", so
+    # an EventBus that Argo CD already created from an older app repo's bus.yaml is adopted,
+    # not duplicated. No tracking-id annotation here (unlike the other resources): it would
+    # overwrite the one Argo CD sets on that EventBus, and the two would keep undoing each other.
+    - id: eventbus
+      readyWhen:
+        - ${eventbus.metadata.name != ""}
+      template:
+        apiVersion: argoproj.io/v1alpha1
+        kind: EventBus
+        metadata:
+          name: default
+          ownerReferences:
+            - apiVersion: kro.run/v1alpha1
+              kind: ${schema.kind}
+              name: ${schema.metadata.name}
+              uid: ${schema.metadata.uid}
+              blockOwnerDeletion: true
+              controller: false
+          labels:
+            app.kubernetes.io/name: ${schema.spec.application.name}
+            app.kubernetes.io/component: cicd-pipeline
+            app.kubernetes.io/managed-by: kro
+        spec:
+          jetstream:
+            version: latest
+            replicas: 3
+            containerTemplate:
+              resources:
+                requests:
+                  cpu: "100m"
+                  memory: "256Mi"
+                limits:
+                  memory: "512Mi"
+            # The config-reloader and metrics sidecars get no requests from Argo Events, which
+            # leaves them without any (observed ~0-1Mi and ~3-4Mi). Requests only.
+            reloaderContainerTemplate:
+              resources:
+                requests:
+                  cpu: "5m"
+                  memory: "16Mi"
+            metricsContainerTemplate:
+              resources:
+                requests:
+                  cpu: "5m"
+                  memory: "16Mi"
+
     # Argo Events EventSource for GitLab webhooks
     - id: eventsource
       readyWhen:
