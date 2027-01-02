@@ -57,6 +57,6 @@ Usage: include "aiops-agent.podIdentityRoleName" (dict "root" $ "sa" "aiops-agen
 {{- define "aiops-agent.podIdentityRoleName" -}}
 {{- $v := .root.Values -}}
 {{- $cluster := printf "%s-hub" (required "aiops-agent: clusterPrefix is required (the hub is <clusterPrefix>-hub; the role and policy names derive from it)" $v.clusterPrefix) -}}
-{{- $key := printf "%s/%s/aiops-agent/%s" $v.region $cluster .sa -}}
+{{- $key := printf "%s/%s/aiops-agent/%s" (include "aiops-agent.region" .root) $cluster .sa -}}
 {{- printf "%s-%s-role" (printf "%s-%s" $cluster .sa | trunc 50) (sha256sum $key | trunc 8) -}}
 {{- end -}}
