@@ -11,7 +11,8 @@ This test pins:
    is not affected.
 3. A value that would render a rejected or unlaunchable pool fails the render and names the
    key: an empty list or null for the families, and for both keys a plain string or a list
-   with an entry that is not a non-empty string.
+   with an entry that is not a non-empty string or contains a space. For a space the
+   error also shows the entry, since "g5 " is hard to spot.
 4. The template lists no instance family of its own.
 
 Run:  python -m pytest workshop/scripts/tests/test_gpu_nodepool_instance_types_from_values.py -q
