@@ -40,6 +40,13 @@ values.
 kubectl get eventbus default -n team-java -o jsonpath='{.metadata.ownerReferences[*].kind}'
 ```
 
+To recover an EventBus stuck in Terminating, delete the EventSource and the Sensor
+that hold it. kro then creates all three again, which takes a few minutes.
+
+```bash
+kubectl delete eventsource/java-cicd-gitlab-eventsource sensor/java-cicd-gitlab-sensor -n team-java
+```
+
 ### 3. Verify Resources
 
 ```bash
