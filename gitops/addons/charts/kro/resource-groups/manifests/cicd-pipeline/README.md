@@ -136,7 +136,7 @@ kubectl get workflow -n {namespace}
 - **Sensor**: `{name}-gitlab-sensor` - Triggers workflows on events
 
 ```bash
-kubectl get eventsource,sensor -n {namespace}
+kubectl get eventbus,eventsource,sensor -n {namespace}
 ```
 
 ### Networking (1)
