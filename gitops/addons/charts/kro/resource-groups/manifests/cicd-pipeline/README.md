@@ -4,7 +4,7 @@ This directory contains a Kro ResourceGraphDefinition (RGD) that creates a compl
 
 ## Overview
 
-The `CICDPipeline` custom resource declares **38 resources**, providing a complete CI/CD pipeline with:
+The `CICDPipeline` custom resource declares **39 resources**, providing a complete CI/CD pipeline with:
 - ECR repositories for container images
 - IAM roles and policies for secure access
 - Kubernetes RBAC and service accounts
@@ -24,8 +24,28 @@ kubectl get resourcegraphdefinition cicdpipeline.kro.run
 
 In Backstage, open **Create → Deploy CI/CD Pipeline (GitOps)** and enter the name of
 an existing application source repository, for example `java`. Backstage publishes
-the pipeline manifests to `java-cicd`. Argo CD syncs the `CICDPipeline` and its
-Argo Events `EventBus` into `team-java`. See the [Backstage template](../../../../../../../platform/backstage/templates/cicd-pipeline/template-cicd-pipeline.yaml).
+the pipeline manifests to `java-cicd`. Argo CD syncs the `CICDPipeline` into
+`team-java`, and kro creates its resources there, including the Argo Events
+`EventBus`. See the [Backstage template](../../../../../../../platform/backstage/templates/cicd-pipeline/template-cicd-pipeline.yaml).
+
+Application repositories created before kro managed the EventBus also hold
+`manifests/bus.yaml`. kro adopts that EventBus without replacing it. Delete the file
+once the command below prints `CICDPipeline`; Argo CD then leaves the EventBus in
+place. Deleting it earlier stops the webhooks: the EventBus stays in Terminating
+without pods, and restoring the file does not help. If the file was edited, delete it
+once kro has adopted the EventBus, or Argo CD and kro keep overwriting each other's
+values.
+
+```bash
+kubectl get eventbus default -n team-java -o jsonpath='{.metadata.ownerReferences[*].kind}'
+```
+
+To recover an EventBus stuck in Terminating, delete the EventSource and the Sensor
+that hold it. kro then creates all three again, which takes a few minutes.
+
+```bash
+kubectl delete eventsource/java-cicd-gitlab-eventsource sensor/java-cicd-gitlab-sensor -n team-java
+```
 
 ### 3. Verify Resources
 
@@ -105,7 +125,7 @@ shared secret.
 - **Service**: `{name}-webhook-service` - Exposes webhook endpoint
 - **PodDisruptionBudget**: `eventbus-pdb` - Limits voluntary EventBus pod disruptions
 
-### Argo Workflows & Events (12)
+### Argo Workflows & Events (13)
 
 #### WorkflowTemplates (7)
 - **Provisioning Workflow**: `{name}-provisioning-workflow` - Sets up infrastructure
@@ -129,12 +149,13 @@ kubectl get workflowtemplate -n {namespace}
 kubectl get workflow -n {namespace}
 ```
 
-#### Argo Events (2)
+#### Argo Events (3)
+- **EventBus**: `default` - JetStream bus between the EventSource and the Sensor, one per namespace
 - **EventSource**: `{name}-gitlab-eventsource` - Listens for GitLab webhooks
 - **Sensor**: `{name}-gitlab-sensor` - Triggers workflows on events
 
 ```bash
-kubectl get eventsource,sensor -n {namespace}
+kubectl get eventbus,eventsource,sensor -n {namespace}
 ```
 
 ### Networking (1)
@@ -286,7 +307,8 @@ kubectl get jobs -n team-java
 ### Cleanup
 
 To retire the Java pipeline, remove `manifests/kro-cicd-pipeline.yaml` from the
-`java-cicd` GitOps repository and sync the change. Argo CD prunes the instance
+`java-cicd` GitOps repository, along with `manifests/bus.yaml` if the repository
+still has one, and sync the change. Argo CD prunes the instance
 and kro deletes its resources, including both ECR repositories and their images.
 Running pods keep running. Workloads managed by `java-dev-cd` and `java-prod-cd`
 will fail future pulls of an image deleted from the main repository. If those

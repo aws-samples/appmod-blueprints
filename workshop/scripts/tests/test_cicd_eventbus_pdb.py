@@ -2,8 +2,8 @@
 EventBus pods can still be drained, and the JetStream EventBus keeps quorum while it is.
 
 The PDB (`eventbuspdb` in the CICDPipeline RGD) covers the app's JetStream EventBus pods
-(`controller: eventbus-controller`), whose replica count comes from the cicd-pipeline
-template's EventBus manifest. With `maxUnavailable: 0` the eviction API refuses every
+(`controller: eventbus-controller`), whose replica count comes from the RGD's
+`eventbus` resource. With `maxUnavailable: 0` the eviction API refuses every
 eviction, so EKS Auto Mode / Karpenter / `kubectl drain` can never empty such a node:
 not for consolidation or expiry, and not when the node is broken and its NodeClaim is
 deleted to replace it.
@@ -22,22 +22,22 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 RGD = os.environ.get("CICD_RGD") or os.path.join(
     REPO, "gitops", "addons", "charts", "kro", "resource-groups", "manifests",
     "cicd-pipeline", "cicd-pipeline.yaml")
-BUS = os.path.join(REPO, "platform", "backstage", "templates", "cicd-pipeline", "skeleton",
-                   "manifests", "bus.yaml")
 
 
-def _pdb():
+def _spec(rid):
     with open(RGD) as f:
         rgd = yaml.safe_load(f)
-    res = [r for r in rgd["spec"]["resources"] if r.get("id") == "eventbuspdb"]
-    assert len(res) == 1, "no eventbuspdb resource in the CICDPipeline RGD"
+    res = [r for r in rgd["spec"]["resources"] if r.get("id") == rid]
+    assert len(res) == 1, f"no {rid} resource in the CICDPipeline RGD"
     return res[0]["template"]["spec"]
 
 
+def _pdb():
+    return _spec("eventbuspdb")
+
+
 def _replicas():
-    with open(BUS) as f:
-        bus = next(d for d in yaml.safe_load_all(f) if d and d.get("kind") == "EventBus")
-    return int(bus["spec"]["jetstream"]["replicas"])
+    return int(_spec("eventbus")["jetstream"]["replicas"])
 
 
 def _allowed(spec, replicas):
