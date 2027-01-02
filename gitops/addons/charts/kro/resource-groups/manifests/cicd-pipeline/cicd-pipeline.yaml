@@ -2911,6 +2911,7 @@ spec:
              app.kubernetes.io/component: cicd-pipeline
              app.kubernetes.io/managed-by: kro
        spec:
+          eventBusName: ${eventbus.metadata.name}
           # Requests only for the EventSource pod (Argo Events sets none, so it is
           # BestEffort). Observed ~1m CPU / ~19Mi on an idle pipeline.
           template:
