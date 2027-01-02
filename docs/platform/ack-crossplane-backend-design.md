@@ -14,7 +14,7 @@ Related design: [#1348](https://github.com/aws-samples/appmod-blueprints/pull/13
 `kind-kro-ack` provider from Crossplane to kro/ACK: per-batch flags, batches, fresh-install
 switching and rollback, and the workshop overlays. This document does not replace it. It
 sets the **per-provider rule**: which providers may take the ACK backend at all, and the
-provider label it is computed from. On `kind-kro-ack`, the effective backend of a batch is
+provider and capability labels it is computed from. On `kind-kro-ack`, the effective backend of a batch is
 "this rule says ACK **and** the #1348 batch flag is set" (section 4); the migration detail
 stays in that PR. Every backend switch below belongs to a #1348 batch and stays behind its
 flag (section 13); appmod-0 is outside #1348 (section 5.2). The appmod components and
@@ -24,7 +24,7 @@ with the same names and one shared parameter contract; a cluster installs one se
 
 A companion design on the OAP side covers the OAP charts (identities in bifrost, langfuse,
 otel-collector, agent-gateway, the AgentCore claims and the guardrails), with the same rule:
-allowlist **and** #1348 batch flag, fresh-install switching only.
+capability label **and** #1348 batch flag, fresh-install switching only.
 Companion OAP design PR:
 [awslabs/open-agentic-platform#227](https://github.com/awslabs/open-agentic-platform/pull/227).
 This document covers the appmod side: the
@@ -45,27 +45,31 @@ Legend: **measured** = read in the code on `main`, in an ACK CRD, or on a test c
 3. `terraform` and `byoc` follow the same rule once their ACK prerequisites exist. Until
    then they render Crossplane: without an ACK controller, ACK covers nothing on them.
 4. The choice is one value per batch, `awsBackend: ack|crossplane`, computed in the
-   registry entry from the `provider` label of the cluster secret with an allowlist of the
-   providers that have ACK (`[kro-ack]` today) **and** the #1348 flag of the batch
-   (section 4). An absent or empty label, a known provider without ACK, or an unset flag
-   means `crossplane`; any other label value stops the render of the cluster's backend
-   values with an explicit error (section 4.2).
+   registry entry from the capability label `capability_ack: "true"` of the cluster
+   secret, which only a provider that has the ACK controllers writes (`kind-kro-ack`
+   today, section 5.2), **and** the #1348 flag of the batch (section 4). No capability
+   label, or an unset flag, means `crossplane`; a `provider` label outside the known values
+   stops the render of the cluster's backend values with an explicit error (section 4.2).
    The backend values therefore render as on `main` on every existing install and on every
    new `kind-kro-ack` install until its batch flag is set; appmod-0 changes one label value
-   on some kro spokes (section 5.2). Keycloak's existing `identityBackend` (allowlist only)
+   on some kro spokes and adds the capability label, which no consumer on `main` reads
+   (section 5.2). Keycloak's existing `identityBackend` (provider test only, no flag)
    is not reused for the traits and components.
 5. Today only `kind-kro-ack` writes a `provider` label. A small first PR (appmod-0) makes
-   every provider write its own name. The PR that adds the ACK prerequisites of
-   `terraform` (then `byoc`) adds its value to the allowlist, in the same PR (section 5).
+   every provider write its own name, and makes `kind-kro-ack` also write the capability
+   label. The PR that adds the ACK prerequisites of `terraform` (then `byoc`) makes that
+   provider write the capability label, in the same PR, with no change to any backend
+   expression (section 5).
 6. On a kro-ack spoke, the expected gain is the whole `crossplane-system` stack: about
    600m CPU and 2.5 GiB memory of declared requests, about 2.7 GiB recommended (one test
    install, idle). The hub keeps Crossplane in this batch (section 12).
 
 ## 2. Rule
 
-- `awsBackend=ack` only when the `provider` label is in the allowlist of providers that
-  have the ACK controllers (today `[kro-ack]`) **and** the #1348 flag of the batch is set
-  on the cluster. The flag defaults to unset, so a new `kind-kro-ack` install stays on
+- `awsBackend=ack` only when the cluster carries `capability_ack: "true"`, which only
+  providers that have the ACK controllers write (today `kind-kro-ack`, on its hub and on
+  its kro spokes, section 5.2), **and** the #1348 flag of the batch is set on the
+  cluster. The flag defaults to unset, so a new `kind-kro-ack` install stays on
   Crossplane until the batch is validated (#1348 goal 4).
 - `awsBackend=crossplane` for: `kind-crossplane`, an absent or empty label (every
   non-kro-ack install today, and Crossplane-composed spokes), `terraform` and `byoc` until
@@ -75,7 +79,7 @@ Legend: **measured** = read in the code on `main`, in an ACK CRD, or on a test c
   to Crossplane would stop being safe once #1393 removes Crossplane from kro-ack spokes:
   the resources would be created and never reconciled, with no error.
 - `terraform` and `byoc` move to ACK when the PR that creates their ACK prerequisites
-  (section 5.3) also adds `terraform` (or `byoc`) to the allowlist. The rule is "Crossplane
+  (section 5.3) also makes `terraform` (or `byoc`) write the capability label. The rule is "Crossplane
   only where ACK does not cover"; without an ACK controller on the cluster, ACK covers
   nothing.
 - The label values are not the provider names: `kind-kro-ack` writes `kro-ack`, and this
@@ -120,16 +124,19 @@ Browser `SANDBOX`: not an AgentCore Browser mode; the Crossplane XRD no longer o
 ```yaml
 # invalid-provider-<value> for a label value outside the known list (the chart then
 # fails and names the value, 4.2);
-# ack only for providers that have the ACK controllers AND when the #1348 flag of the batch
-# is set; crossplane otherwise (kind-crossplane, terraform, byoc, absent, empty, flag
-# unset). A provider joins the ACK list in the same PR that adds its ACK prerequisites.
+# ack only when the cluster carries capability_ack: "true" (written only by providers that
+# have the ACK controllers) AND the #1348 flag of the batch is set; crossplane otherwise
+# (no capability label, flag unset). A provider writes the capability label in the same PR
+# that adds its ACK prerequisites; no expression changes then.
 # Example: KubeVela entry, #1348 batch L5 (flag key proposed below).
-awsBackend: '{{$p := index .metadata.labels "provider" | default ""}}{{$f := index .metadata.labels "enable_oam_ack" | default ""}}{{if not (has $p (list "" "kro-ack" "kind-crossplane" "terraform" "byoc"))}}invalid-provider-{{$p}}{{else if and (has $p (list "kro-ack")) (eq $f "true")}}ack{{else}}crossplane{{end}}'
+awsBackend: '{{$p := index .metadata.labels "provider" | default ""}}{{$c := index .metadata.labels "capability_ack" | default ""}}{{$f := index .metadata.labels "enable_oam_ack" | default ""}}{{if not (has $p (list "" "kro-ack" "kind-crossplane" "terraform" "byoc"))}}invalid-provider-{{$p}}{{else if and (eq $c "true") (eq $f "true")}}ack{{else}}crossplane{{end}}'
 ```
 
 This is the "Effective backend" form of #1348
-(`and (eq provider "kro-ack") (eq enable_<flag> "true")`), with the provider test written
-as an allowlist so that `terraform` and `byoc` can join it later. The flag comes from a key
+(`and (eq provider "kro-ack") (eq enable_<flag> "true")`), with the provider test replaced
+by the capability label, so that `terraform` and `byoc` join by writing the label, with no
+edit to any expression (section 15, point 11). The `provider` label keeps only the
+known-value check of section 4.2. The flag comes from a key
 in a fleet-config `enabled-addons.yaml` or `addon-overrides.yaml` overlay, turned into the
 `enable_<key>` label by the fleet-secret chart, as #1348 describes. One flag per batch:
 
@@ -139,8 +146,8 @@ in a fleet-config `enabled-addons.yaml` or `addon-overrides.yaml` overlay, turne
 | L4 | `observability_ack` (#1348) | `observability-aws` registry entry; `kro-manifests` entry for the Grafana RGD exclusion (appmod-2b) |
 | L5 | `oam_ack` (proposed here: #1348 lists L5 flags in L9 but names no key) | `kubevela` registry entry (traits, components, RDS wiring) on the cluster that carries the flag; also the single switch of the OAM IAM contract in both repos (section 4.1) |
 
-Keycloak's `identityBackend` (`gitops/addons/registry/security.yaml:59`) is the allowlist
-alone and already renders `ack` on every `kro-ack` cluster on `main`. It is **not** reused
+Keycloak's `identityBackend` (`gitops/addons/registry/security.yaml:59`) is the provider
+test alone and already renders `ack` on every `kro-ack` cluster on `main`. It is **not** reused
 for the traits and components: doing so would switch every new `kind-kro-ack` install as
 soon as appmod-1 merges, before validation.
 
@@ -149,14 +156,15 @@ soon as appmod-1 merges, before validation.
   `gitops/addons/registry/core.yaml:16`) and `missingkey=error`
   (`gitops/bootstrap/abstractions.yaml:13`). Under `missingkey=zero` a missing key read
   by field access renders `<no value>`, which is not empty.
-- The provider test is the same as appmod's `identityBackend`
-  (`gitops/addons/registry/security.yaml:59`), which already returns `ack` only for
-  `kro-ack`. Both take the list form when `terraform` is added, in the same PR.
+- appmod's `identityBackend` (`gitops/addons/registry/security.yaml:59`) tests
+  `provider` = `kro-ack` and keeps that test (section 4.3).
+- Only the exact value `"true"` of `capability_ack` counts; any other value, like an
+  absent label, selects `crossplane`.
 - `has` is case-sensitive and exact: `Kind-Crossplane`, `kind-kro-ack` or a typo render
   `invalid-provider-<value>`, which the chart refuses (section 4.2).
 - The KubeVela entry of `gitops/addons/registry/platform.yaml` computes this value with the
   L5 flag and passes it to the traits and components (sections 7 and 8).
-- OAP computes two values in its own registry from the same cluster-secret label, each with
+- OAP computes two values in its own registry from the same cluster-secret labels, each with
   its own #1348 flag: `global.awsBackend` (L2, `oap_ack_identities`) and
   `global.agentcoreBackend` (L7, `oap_ack_agentcore`); appmod does not need to push a value
   to OAP. Neither of these two values moves an object of the OAM IAM contract: those
@@ -164,25 +172,31 @@ soon as appmod-1 merges, before validation.
 
 Offline render (measured): Go `text/template` with sprig v3.3.0, as the ApplicationSet
 controller renders, under `missingkey=error` and `missingkey=zero` (same result for both).
-The last column is `identityBackend` as it is on `main`; it takes the same form in
-appmod-1 (section 4.3), after which its unknown rows also read `invalid-provider-<value>`.
+The last column is `identityBackend` as it is on `main`; appmod-1 adds the known-value check
+to it (section 4.3), after which its unknown rows also read `invalid-provider-<value>`.
+Each row carries the capability label as the providers write it after appmod-0, plus two
+rows without it: a `kro-ack` hub seeded before appmod-0, and a `byoc` install that writes it.
+The rows with an unknown `provider` render the same with and without the capability label.
 
-| `provider` label | `awsBackend`, flag absent | `awsBackend`, flag `"true"` | `awsBackend`, flag `"false"` | `identityBackend` (`main`, no flag) |
-|---|---|---|---|---|
-| absent | crossplane | crossplane | crossplane | crossplane |
-| present, empty | crossplane | crossplane | crossplane | crossplane |
-| `kind-crossplane` | crossplane | crossplane | crossplane | crossplane |
-| `kro-ack` | crossplane | **ack** | crossplane | ack |
-| `terraform` | crossplane | crossplane | crossplane | crossplane |
-| `byoc` | crossplane | crossplane | crossplane | crossplane |
-| typo (`kind-crosplane`) | `invalid-provider-kind-crosplane` | `invalid-provider-kind-crosplane` | `invalid-provider-kind-crosplane` | crossplane |
-| `kind-kro-ack` | `invalid-provider-kind-kro-ack` | `invalid-provider-kind-kro-ack` | `invalid-provider-kind-kro-ack` | crossplane |
-| wrong case (`Kro-Ack`) | `invalid-provider-Kro-Ack` | `invalid-provider-Kro-Ack` | `invalid-provider-Kro-Ack` | crossplane |
+| `provider` label | `capability_ack` | `awsBackend`, flag absent | `awsBackend`, flag `"true"` | `awsBackend`, flag `"false"` | `identityBackend` (`main`, no flag) |
+|---|---|---|---|---|---|
+| absent | absent | crossplane | crossplane | crossplane | crossplane |
+| present, empty | absent | crossplane | crossplane | crossplane | crossplane |
+| `kind-crossplane` | absent | crossplane | crossplane | crossplane | crossplane |
+| `kro-ack` | `"true"` | crossplane | **ack** | crossplane | ack |
+| `kro-ack` (seeded before appmod-0) | absent | crossplane | crossplane | crossplane | ack |
+| `terraform` | absent | crossplane | crossplane | crossplane | crossplane |
+| `byoc` | absent | crossplane | crossplane | crossplane | crossplane |
+| `byoc` (after its CRD check, section 5.3) | `"true"` | crossplane | **ack** | crossplane | crossplane |
+| typo (`kind-crosplane`) | absent or `"true"` | `invalid-provider-kind-crosplane` | `invalid-provider-kind-crosplane` | `invalid-provider-kind-crosplane` | crossplane |
+| `kind-kro-ack` | absent or `"true"` | `invalid-provider-kind-kro-ack` | `invalid-provider-kind-kro-ack` | `invalid-provider-kind-kro-ack` | crossplane |
+| wrong case (`Kro-Ack`) | absent or `"true"` | `invalid-provider-Kro-Ack` | `invalid-provider-Kro-Ack` | `invalid-provider-Kro-Ack` | crossplane |
 
-A flag set by mistake on a `kind-crossplane`, `terraform` or `byoc` cluster changes nothing
-(#1348 flag requirement 2). Once a prerequisite PR extends the list to
-`(list "kro-ack" "terraform")`, only the `terraform` row with the flag `"true"` changes, to
-`ack`.
+A flag set by mistake on a cluster without the capability label changes nothing (#1348
+flag requirement 2). When a prerequisite PR makes `terraform` write the capability label,
+only its row with the flag `"true"` changes, to `ack`. A `kro-ack` hub seeded before
+appmod-0 stays on `crossplane` for every batch; batches switch on fresh installs only
+(section 14), and a fresh install carries the label.
 
 ### 4.1 One switch for the OAM IAM contract
 
@@ -226,8 +240,8 @@ therefore:
   document and `spec.path` set to the reserved policy path of section 8.1, requirement 6,
   plus a local `IAMRoleSelector` for the `iam` `Policy` kind with a `resourceLabelSelector`
   that matches only that Policy and names the role that the `eks-read-mcp` trait's
-  selector names in that namespace (to verify, with section 8.1, requirement 4: the
-  `aiops-agent` namespace is a platform namespace). An unknown value fails the chart
+  selector names in that namespace (to verify; the `aiops-agent` namespace is on the
+  platform list of section 8.1). An unknown value fails the chart
   render (section 4.2). The canonical-list test of section 4.3 covers this entry too.
 - **The existing `aiops-agent` selectors are narrowed on `ack`.** The `aiops-agent`
   namespace already has two selectors that take a whole API group, with no
@@ -355,7 +369,10 @@ and L7 together on an AgentCore install, and L5 alone on an install without `age
 The two render-error rows are checked by render only. That pair exists only after
 appmod-1, OAP-2 and OAP-3 have merged, so these cases are not a merge gate of appmod-1:
 they gate the move of L5 to stage 2 (section 4.4, L5 row). appmod-1 merges on its stage 1 render matrix and
-on the rest of the live plan run on its own build.
+on the rest of the live plan run on its own build, with step 2 run on an install without
+`agent_core` and a workload that uses only appmod producers (section 11.3, step 2). The
+`agentcore-*` workload check of step 2 is part of the gate of OAP-3, the first PR where
+the ACK `agentcore-*` set exists.
 
 In appmod, `awsBackend` and `oamIamBackend` of the KubeVela entry are the same expression
 on the same flag; they are named apart so that OAP can compute `oamIamBackend` without
@@ -390,17 +407,20 @@ There are several backend values: Keycloak's `identityBackend`, appmod's per-bat
 
 - `invalid-provider-<value>` when the label is not a known value (section 4.2), the same
   sentinel in both repos;
-- `ack` when the label is in the ACK allowlist **and** the batch is enabled, where
+- `ack` when the cluster carries `capability_ack: "true"` **and** the batch is enabled, where
   "enabled" is the batch flag while the flag exists, and always once the flag is removed
   (section 4.4);
 - `crossplane` otherwise.
 
-`identityBackend` is the rule for a batch whose flag is already removed: allowlist only.
-appmod-1 rewrites it in the same form (same known-value list), which changes nothing for
-known values. Every copy of the expression uses the same two literal lists; a render test
-in each repo parses every backend expression of its registry and fails when a list
-differs from the canonical one. Where the lists should live once a provider contract
-exists is open (section 15, point 11).
+`identityBackend` is the rule for a batch whose flag is already removed. appmod-1 adds the
+known-value check to it (same list), which changes nothing for known values. It keeps its
+`kro-ack` test instead of the capability label: it is live on `main`, and a `kro-ack` hub
+seeded before appmod-0 has no capability label, so switching its input would move that
+hub's Keycloak identities back to Crossplane. The PR that makes `terraform` write the
+capability label also adds `terraform` to that test. Every copy of the expression uses
+the same known-value list and the same capability label key; a render test in each repo
+parses every backend expression of its registry and fails when either differs from the
+canonical one.
 
 ### 4.4 Batch flag lifecycle: when ACK becomes the default, when the flag goes
 
@@ -420,7 +440,7 @@ the table below lists what each batch adds.
      so in `addons` the key is the label itself, `enable_oam_ack`. The same holds for every
      batch (`<key>` in an overlay, `enable_<key>` in `addons`).
    - **Hub**: in the `addons` field of `<hub>/config`, as `enable_oam_ack`, next to
-     `provider` (`cluster-providers/kind-kro-ack/Taskfile.yaml:1762`, in
+     `provider` (`cluster-providers/kind-kro-ack/Taskfile.yaml:1752`, in
      `secrets-manager:seed`), so an install without a workshop fleet-config gets it too. The seed writes the flag only
      on the first seed, when the task's existing `SEEDED_BEFORE` check is false. On a
      re-seed it keeps every key already in `addons` (a flag absent stays absent, a
@@ -457,12 +477,18 @@ the table below lists what each batch adds.
    - the batch's render matrix and mutations (section 11) are merged and green;
    - the live plan (section 11.3) passed on a fresh `kind-kro-ack` install with the flag
      and on a `kind-crossplane` install, from the same build;
+   - a scheduled e2e run is green on `kind-kro-ack` with the flag and on
+     `kind-crossplane`, from the same build, with the same checks on both and only the
+     install step different (section 15, point 12). No such workflow exists on `main`
+     today (`.github/workflows/` holds `renovate.yml` and `sweep-on-emulator.yml`), so
+     until it is added and has an AWS account to run in, no batch reaches this stage;
+     stage 1 work (opt-in flags, merges on the live plan run by hand) is not blocked;
    - rollback (step 5) and teardown with zero residue (step 9) passed;
    - the least-privilege checks of section 8.1 pass for the batch;
    - one more full install and workshop run by someone other than the author, with no
      open issue against the batch;
    - every batch it depends on is already at this stage.
-3. **Flag removed**: the expression becomes allowlist only, like `identityBackend` today,
+3. **Flag removed**: the expression tests the capability label only (the flag term goes),
    and the opt-out goes. The Crossplane definition set stays, for `kind-crossplane`. Removing the
    flag renders `ack` on every `kind-kro-ack` install, including those created before
    stage 2 and those that set `"false"`, so it is an in-place switch for them unless the
@@ -504,7 +530,7 @@ into labels by the fleet-secret ExternalSecret.
 
 | Provider | `provider` label today | Where |
 |---|---|---|
-| kind-kro-ack | `kro-ack` | `cluster-providers/kind-kro-ack/Taskfile.yaml:1762`; relayed by `gitops/bootstrap/clusters-kro.yaml:106` as the default value for kro spokes that do not set `provider` themselves |
+| kind-kro-ack | `kro-ack` | `cluster-providers/kind-kro-ack/Taskfile.yaml:1752`; relayed by `gitops/bootstrap/clusters-kro.yaml:106` as the default value for kro spokes that do not set `provider` themselves |
 | kind-crossplane | none (`addons ''`) | `cluster-providers/kind-crossplane/Taskfile.yaml:1810` |
 | terraform | none (`addons = ""`) | `cluster-providers/terraform/secrets-manager.tf:36` |
 | byoc | none (`addons ''`) | `cluster-providers/byoc/Taskfile.yaml:71` |
@@ -516,6 +542,14 @@ So `kind-crossplane` is not distinguishable from `terraform` or `byoc` today.
 
 Each provider writes `provider: <name>` in `addons` (hub seed and `<cluster>/config`):
 `kind-crossplane`, `terraform`, `byoc`.
+
+`kind-kro-ack` also writes the capability label `capability_ack: "true"` in the same
+`addons`, next to `provider: kro-ack` (`cluster-providers/kind-kro-ack/Taskfile.yaml:1752`).
+Its kro spokes get it through the relay of consumer 6 below: the spoke RGD writes
+`capability_ack: "true"` next to `provider` (`rg-eks.yaml:771` in the `addons` JSON, `:549`
+on the fallback `argocdSecret`) when the relayed `provider` is `kro-ack`, so only the
+writers test a provider name. No other provider writes it in appmod-0. No consumer on
+`main` reads `capability_ack`, so appmod-0 changes no render beyond the label itself.
 
 Consumers of the `provider` label on `main` (measured). All of them compare to `kro-ack`,
 so the new values give the same result as an absent label. Consumer 5 reads the label
@@ -537,15 +571,15 @@ result as `""`.
 
 ### 5.3 What `terraform` and `byoc` need before `awsBackend=ack`
 
-Each item below is a prerequisite of the PR that adds the provider value to the allowlist
-of section 4. Until that PR, the provider renders Crossplane.
+Each item below is a prerequisite of the PR that makes the provider write the capability
+label of section 5.2. Until that PR, the provider renders Crossplane.
 
 | Provider | ACK available today | Prerequisite |
 |---|---|---|
 | kind-kro-ack | yes, managed ACK capability on hub and spokes | none |
 | kind-crossplane | managed capabilities exist on the hub, but the backend stays Crossplane by decision | label only (5.2) |
 | terraform | **no**: only the `ARGOCD` capability is created (`cluster-providers/terraform/argocd-capability.tf:6`); `cluster-providers/terraform/helm.tf` installs Crossplane and its providers | create the `ACK` capability (and `KRO` if the AgentCore RGDs are used) with its role, the `cluster-mgmt-*` roles and the IAMRoleSelectors, as `kind-kro-ack` does |
-| byoc | **unknown**: the cluster and Argo CD are supplied by the user (`cluster-providers/byoc/README.md`) | document that the cluster needs the ACK (and KRO) capability or the needed ACK controllers with their roles and selectors. Because the backend comes from the label, a byoc install cannot opt out per cluster once `byoc` is in the allowlist. Decided in the byoc PR; recommendation: refuse the install (`task install` stops with a clear error) when the required CRDs are missing (open point 2) |
+| byoc | **unknown**: the cluster and Argo CD are supplied by the user (`cluster-providers/byoc/README.md`) | document that the cluster needs the ACK (and KRO) capability or the needed ACK controllers with their roles and selectors. The install writes `capability_ack: "true"` only after checking the required CRDs. Decided in the byoc PR whether an install without them stays on Crossplane or stops; recommendation: refuse the install (`task install` stops with a clear error) when the required CRDs are missing (open point 2) |
 
 The self-managed ACK controllers already in the registry
 (`gitops/addons/registry/platform.yaml`, opt-in `enable_ack_<svc>` for `iam`, `eks`, `ec2`,
@@ -605,7 +639,7 @@ RDS is not a coverage gap. appmod already ships an ACK path:
 Missing wiring, for the KubeVela components to use it:
 
 1. A CUE output `kro.run/v1alpha1` `RelationalDatabase` when the KubeVela `awsBackend`
-   (allowlist and L5 flag, section 4) is `ack`, in
+   (capability label and L5 flag, section 4) is `ack`, in
    `rds-cluster` and `rds-cluster-mysql`, with the RGD fields (`databaseName`, `region`,
    `vpcId`, `privateSubnetIds`, `resourcePrefix`, …). This covers both shapes on `main`:
    upbound managed resources in `rds-cluster`, and a claim `awsblueprints.io/v1alpha1`
@@ -658,7 +692,7 @@ section 4.5). For each definition that emits AWS objects (`aws-service-identity`
   renders byte-identical to `main`; a mutation that adds a parameter in one backend file
   fails `cue vet`.
 
-When `oamIamBackend` is `ack` (allowlist **and** the #1348 L5 flag, sections 4 and 4.1;
+When `oamIamBackend` is `ack` (capability label **and** the #1348 L5 flag, sections 4 and 4.1;
 not Keycloak's `identityBackend`), the ACK `aws-service-identity` definition emits, in the
 application namespace:
 
@@ -717,6 +751,26 @@ application namespaces. The shared `<prefix>-cluster-mgmt-iam` role is scoped fo
 use, so application namespaces must not reach it. Requirements, each a gate of appmod-1
 and appmod-1b.
 
+**Scope.** In this section an application namespace is **every namespace except the
+platform namespaces**, which are listed by name in the platform configuration that the
+admission rules read as their parameter: `argocd`, `kube-system`, the `<cluster>`
+namespaces of `multi-acct` and `kro-clusters` (one per fleet cluster, named from the
+fleet configuration; `ack_pod_identities` and `ops_agent_space` also put their objects
+there), the platform addon namespaces that hold ACK objects today (`devlake`,
+`ray-system`), and `aiops-agent`. No label marks an application namespace, so a namespace
+that is not on the list, `default` included, is checked: the `s3-bucket` template lets the
+developer pick any existing namespace
+(`platform/backstage/templates/s3-bucket/template.yaml:36-39`). A namespace joins the list
+only in a platform PR, with the tests of requirement 7. An `IAMRoleSelector` whose
+`namespaceSelector` is not a list of names, or names a namespace outside the list, counts
+as targeting an application namespace. The kubevela chart renders the admission rules of
+requirements 4 and 5 where `oamIamBackend` is `ack`, so the render stays identical to
+`main` on every cluster without the L5 flag (section 11.1). In appmod-1 the `AppmodService`
+and `cicd-pipeline` instance namespaces (such as `team-java` and `team-nextjs`) are
+application namespaces, and their selectors still name `<prefix>-cluster-mgmt-iam` until
+appmod-1b moves them (requirement 5), so on an L5 test install between the two PRs rule 5
+refuses those instances. L5 reaches stage 2 only after appmod-1b (section 11.3, step 6).
+
 Each requirement holds on every delivery path into an application namespace: an Argo CD
 sync of a repo (including the repos the Backstage templates create) and a direct API
 request. On a sync, the request reaches the API server under a platform identity, so the
@@ -757,8 +811,7 @@ is a second layer.
    An Application shipped by the platform that needs one of them is deployed in a
    platform namespace, outside the scope of this rule, as the workshop AIOps agent
    Application is (`workshop/aiops-agent/chart/files/aiops-agent-app.yaml`, namespace
-   `aiops-agent`; to verify that this namespace is not labelled as an application
-   namespace).
+   `aiops-agent`, on the platform list of the scope paragraph above).
 5. **What IAM objects in an application namespace may say.** An admission rule accepts,
    whoever creates them:
    - an `IAMRoleSelector` targeting an application namespace only when its `spec.arn` is
@@ -788,7 +841,15 @@ is a second layer.
        by exact kind), and only in a pipeline
        namespace: a namespace that holds a `cicd-pipeline` instance, marked by the
        namespace label `platform.gitops.io/cicd-pipeline: "true"` (name proposed), which
-       only the platform sets. The role's policy limits `eks:principalArn` to the
+       only the platform sets: the `cicd-pipeline` Backstage template writes it through
+       `syncPolicy.managedNamespaceMetadata` of the Argo CD `Application` it creates in
+       `argocd` (`platform/backstage/templates/cicd-pipeline/template-cicd-pipeline.yaml`,
+       which already creates `team-<appname>` with `CreateNamespace=true`; to verify on
+       the Argo CD version in use), not in the developer's repo. A developer cannot add
+       it: the template projects allow no cluster-scoped kind, so a repo cannot sync a
+       `Namespace` (requirement 3; today the project of that template allows every
+       cluster-scoped kind),
+       and no tenant role has `patch` on `namespaces` (requirement 7, RBAC test). The role's policy limits `eks:principalArn` to the
        pipeline prefix (a role name or path prefix separate from, and outside, the prefix
        reserved for application roles), and `eks:policyArn` and `eks:accessScope` to the
        access policies and scopes `cicd-pipeline` attaches. For the association it has
@@ -821,8 +882,7 @@ is a second layer.
      the admission rule rejects a wrong path before ACK calls IAM.
 
    Selectors and roles for the `<cluster>` namespaces (`multi-acct`, `kro-clusters`) and
-   for platform namespaces are unchanged (to verify: the namespace label that marks
-   application namespaces). In appmod-1b, the `AppmodService` and `cicd-pipeline` kro
+   for the other platform namespaces of the list are unchanged. In appmod-1b, the `AppmodService` and `cicd-pipeline` kro
    RGDs (`gitops/addons/charts/kro/resource-groups/manifests/appmod-service.yaml`,
    `gitops/addons/charts/kro/resource-groups/manifests/cicd-pipeline/cicd-pipeline.yaml`)
    bring both kinds of object they emit in their instance namespaces under this
@@ -852,10 +912,9 @@ is a second layer.
    render the `cicd-pipeline` instance and assert that the adoption ARN equals
    `arn:<partition>:iam::<account>:policy` followed by `spec.path` and `spec.name`;
    mutations: changing the path without the ARN fails, and keeping the ARN at `/`
-   fails. appmod-1 does not label the namespaces that hold those kro
-   instances (such as `team-java` and `team-nextjs`) as application namespaces; appmod-1b
-   labels them,
-   and labels the `cicd-pipeline` ones as pipeline namespaces.
+   fails. The namespaces that hold those kro instances are application namespaces from
+   appmod-1 on (scope paragraph above); appmod-1b adds the pipeline label to the
+   `cicd-pipeline` template.
 6. **Application roles are bounded.** Each local selector of the traits and components
    names the role of requirement 5 for the groups and kinds it lists, never
    `<prefix>-cluster-mgmt-iam`. For `iam` and the traits' `eks` kinds that is a
@@ -1002,13 +1061,16 @@ is a second layer.
      or an excluded built-in from requirement 4 added to the list, fails;
    - shipped-Application test: every `core.oam.dev` `Application` shipped in the repo
      (`applications/**`, the Backstage skeletons, the workshop charts) and in OAP is
-     accepted by the rule in the namespace it targets (server-side dry run), including the
+     accepted by the rule in the namespace it targets (server-side dry run), or that
+     namespace is on the platform list, including the
      OAP AgentCore examples rendered on `ack` (for example
      `platform/oam/examples/example-agent-with-browser.yaml`) together with the selectors
      they emit; mutation: dropping one used type from the list fails;
    - IAM admission test, server-side dry run, both as a direct request and under the
-     Argo CD identity; the same objects in a namespace without the application-namespace
-     label are not checked; mutation: either rule removed fails.
+     Argo CD identity, in a namespace that carries no label, `default` included, and in
+     a namespace created by a Backstage template; the same objects in a namespace of the
+     platform list are not checked; mutations: either rule removed fails, and scoping
+     either rule by a namespace label fails the `default` case.
      - Accepted: one compliant selector case per API group (`iam`, `eks`,
        `bedrockagentcorecontrol`, and, from appmod-1b, `rds`, `ec2`, `s3`, `dynamodb`
        and the groups of the kro RGDs); in a pipeline namespace, the `eks` selector
@@ -1142,7 +1204,7 @@ provider is installed (#1348 inventory), until the hub carries the L5 flag.
   support yet (#1348 batches L3 and L4), and they are opt-in on any cluster. RBAC rules
   that only name upbound API groups (`eks-capabilities-rbac`, `podidentity-pod-restart`)
   are not objects of those kinds and do not block the removal.
-- `kind-crossplane`, and any cluster whose label is not in the allowlist, keep
+- `kind-crossplane`, and any cluster without the capability label, keep
   `enable_crossplane: "true"` and all their providers. A render test pins this.
 - Gate: the workshop path must pass on a kro-ack spoke without `crossplane-system`
   (section 11.3, step 6).
@@ -1151,24 +1213,25 @@ provider is installed (#1348 inventory), until the hub carries the L5 flag.
 
 ### 11.1 Contract
 
-1. For every known label value outside the allowlist (`kind-crossplane`, absent, empty,
+1. For every known label value without the capability label (`kind-crossplane`, absent, empty,
    `terraform` and `byoc` before their prerequisite PR), with or without the batch flag,
    the helm and CUE render of every touched chart and definition is byte-identical to
    `main`, except the intended relay change of appmod-0 (section 5.2, consumer 6).
-2. With `provider=kro-ack` **and the #1348 batch flag set** (and with `terraform` or
-   `byoc` once their prerequisite PR has added them to the allowlist), the render is the
+2. With `provider=kro-ack`, `capability_ack: "true"` **and the #1348 batch flag set** (and with `terraform` or
+   `byoc` once their prerequisite PR makes them write the capability label), the render is the
    ACK render. Only the objects of the real gaps may stay upbound, and a test lists exactly
    which. With `provider=kro-ack` and the flag unset, the render is identical to `main`.
 3. Every PR carries render tests of both backends for each chart it touches, with six
    label values (`kind-crossplane`, absent, present and empty, `kro-ack`, `terraform`,
    `byoc`), each with the batch flag absent and set (the #1348 L1 matrix, extended to the
-   six values). The empty value is what kro spokes of an unlabelled hub carry today
+   six values), and `kro-ack` with and without the capability label. The empty value is what kro spokes of an unlabelled hub carry today
    (`gitops/abstractions/kro/kro-clusters/templates/clusters.yaml:90`).
 4. Mutations that break one path must fail at least one test: inverted condition, upbound
    object removed, ACK object removed, AWS name changed, an unknown label value rendered
    as `crossplane` instead of failing (section 4.2), `terraform` or `byoc` sent to ACK
    before their prerequisites, `kind-crossplane` sent to ACK, `kro-ack` sent to ACK with
-   the flag unset. The PR body lists the
+   the flag unset, a backend expression that tests the `provider` name instead of the
+   capability label. The PR body lists the
    mutations tried.
 5. The PR body states the tested scope per provider: `kind-kro-ack` and `kind-crossplane`
    live; `terraform` and `byoc` by render only until their prerequisites exist.
@@ -1178,7 +1241,7 @@ provider is installed (#1348 inventory), until the hub carries the L5 flag.
 | PR | Tests |
 |---|---|
 | appmod-0 | each of the six consumers of section 5.2 gives the same result for the six values; the `kro-clusters` render of a spoke without `provider` carries the hub value; mutations: writing `kro-ack` on `kind-crossplane` fails, dropping the relay at `gitops/bootstrap/clusters-kro.yaml:106` fails |
-| appmod-1 (traits, `service-account`) | CUE render of both definition sets, with the definition-shape checks of section 8 (one definition per name, parameter parity, `cue vet` mutation); `crossplane` render identical to `main` (claim + `RolePolicyAttachment`), including `kro-ack` with the L5 flag unset; the ACK render emits a local `IAMRoleSelector` with a `resourceLabelSelector` that matches only the trait's resources; mutation: computing the value from `identityBackend` (no flag) fails; mutation: dropping `policyRefs` fails the test that compares with `accessFor`; dropping the claim on `crossplane` fails; a selector without `resourceLabelSelector` fails; the mixed-flag matrices of section 4.1 at stage 1 (the six rows with `enable_agent_core`, including the two render-error rows, and the eight rows without, Policy and attachment on one engine, for the `component-iam-policy` producer and the shipped workshop `aiops-agent` Application; OAP producers recorded as not covered) with its five mutations; the workshop `aiops-agent` chart rendered with `oamIamBackend` `crossplane` (identical to `main`) and `ack` (an ACK `Policy` with the same object name, AWS name and document, its local selector, and no `iam.aws.upbound.io` object), and its unknown-provider failure; the `aiops-agent` one-selector-per-object test of section 4.1 (the narrowed `incident-bridge-iam` and `incident-bridge-eks` selectors, the trait and `eks-read-access` selectors, the labelled incident-bridge objects and spoke `AccessEntry` objects) with its two mutations; cross-repo key test: the `oamIamBackend` expression of the appmod KubeVela entry and `global.oamIamBackend` of the OAP registry, at a pinned OAP commit, read the same label (`enable_oam_ack`) with the same lists; mutations: a different L5 key in one repo fails, and one repo reading the flag while the other is allowlist only fails; the section 8.1 checks |
+| appmod-1 (traits, `service-account`) | CUE render of both definition sets, with the definition-shape checks of section 8 (one definition per name, parameter parity, `cue vet` mutation); `crossplane` render identical to `main` (claim + `RolePolicyAttachment`), including `kro-ack` with the L5 flag unset; the ACK render emits a local `IAMRoleSelector` with a `resourceLabelSelector` that matches only the trait's resources; mutation: computing the value from `identityBackend` (no flag) fails; mutation: dropping `policyRefs` fails the test that compares with `accessFor`; dropping the claim on `crossplane` fails; a selector without `resourceLabelSelector` fails; the mixed-flag matrices of section 4.1 at stage 1 (the six rows with `enable_agent_core`, including the two render-error rows, and the eight rows without, Policy and attachment on one engine, for the `component-iam-policy` producer and the shipped workshop `aiops-agent` Application; OAP producers recorded as not covered) with its five mutations; the workshop `aiops-agent` chart rendered with `oamIamBackend` `crossplane` (identical to `main`) and `ack` (an ACK `Policy` with the same object name, AWS name and document, its local selector, and no `iam.aws.upbound.io` object), and its unknown-provider failure; the `aiops-agent` one-selector-per-object test of section 4.1 (the narrowed `incident-bridge-iam` and `incident-bridge-eks` selectors, the trait and `eks-read-access` selectors, the labelled incident-bridge objects and spoke `AccessEntry` objects) with its two mutations; cross-repo key test: the `oamIamBackend` expression of the appmod KubeVela entry and `global.oamIamBackend` of the OAP registry, at a pinned OAP commit, read the same labels (`enable_oam_ack` and `capability_ack`) with the same known-value list; mutations: a different L5 key in one repo fails, and one repo reading the flag while the other reads the capability label only fails; the section 8.1 checks |
 | appmod-1b (components, templates, RDS) | definitions rendered with the six values, with the definition-shape checks of section 8; `kind-crossplane` identical to `main`; the `crossplane` render of the `rds-cluster` component with its new parameters unset is identical to `main`; the `crossplane` render of the new Backstage `rds-cluster` skeleton through the component gives the same `rds.aws.upbound.io` objects (names, `forProvider`, secret names and namespaces) as today's `rds-crossplane.yaml`, and a mutation that drops the parameters fails it; the Backstage `rds-cluster` skeleton renders only an OAM Application of type `rds-cluster` (no `apiVersion` outside `core.oam.dev`); ACK definitions of `s3-bucket`, `dynamodb-table` and `rds-cluster` (#1348 L5) renders no `*.upbound.io` object; the Rust KubeVela application (`applications/rust/deployment/templates/kubevela/application.yaml`) renders no `*.upbound.io` object on ACK; mutation: RDS ACK output without its local selector fails; a Backstage skeleton that emits a `*.upbound.io` object itself fails; the `AppmodService` and `cicd-pipeline` RGD instances render selectors that name the roles of section 8.1 requirement 5 and ACK `Role` objects with the platform boundary and the reserved prefix (the pipeline prefix for the `cicd-pipeline` principal `Role`, through `<prefix>-cluster-mgmt-iam-pipeline`; the `cicd-pipeline` `iam` selector split by kind, `Role` to that role and `Policy` to the apps role), and both pass the requirement 5 admission rule in an application namespace (server-side dry run); mutation: an RGD `Role` without the boundary fails; the attach render test of section 8.1, requirement 7, on the `AppmodService` instance of the Rust workshop module; the `cicd-pipeline` adoption-ARN test of section 8.1, requirement 5 (ARN equals path plus name, with its two mutations), and its `eks` selector rendered with exactly the `AccessEntry` and `PodIdentityAssociation` kinds naming `<prefix>-cluster-mgmt-eks-pipeline` |
 | appmod-2 (AgentCore management role, the AgentCore part of #1348 L1b) | role and its selectors in the hub namespace (and spoke namespace if needed), no (namespace, API group) pair covered twice (#813); no new selector rendered on `kind-crossplane`; no namespace-label selector for application namespaces |
 | appmod-2b (Grafana RGD exclusion) | kro-ack spoke without `grafana/**`, hub and `kind-crossplane` unchanged; mutation: exclusion applied to the hub fails |
@@ -1200,9 +1263,16 @@ their prerequisites exist, then one install of each.
 1. kind-kro-ack: fresh install on the build carrying the batch, guardrails off then on
    (switching follows #1348: fresh install, no in-place switch).
 2. With the batch flag of #1348 set before the install: every ACK CR of the batch has
-   `ACK.ResourceSynced` true, no upbound object of the batch exists, the OAM workload
-   above starts and calls the service; for L5, the IAM policy simulation of section 8.1
-   gives the expected denials.
+   `ACK.ResourceSynced` true, no upbound object of the batch exists, the OAM workload of
+   the batch starts and calls the service; for L5, the IAM policy simulation of section 8.1
+   gives the expected denials. For appmod-1 the install has no `agent_core` (a non-default
+   overlay), so rules 2 and 3 of section 4.1 do not refuse it, and the workload uses only
+   appmod producers: an OAM Application whose component carries the
+   `component-iam-policy` and `aws-service-identity` traits (`accessFor` naming that
+   Policy), with no `agentcore-*` component, and whose pod calls the AWS API that the
+   Policy allows with no AccessDenied. The
+   step 0 workload with `agentcore-browser` and `agentcore-memory` runs in step 2 from
+   OAP-3 on, on an install with `agent_core` and L5 and L7 set (rules 1 and 2).
    - Flag pairs (section 4.1), on two more fresh installs. (a) L5 and L7 together on an
      AgentCore install (`enable_agent_core`): an OAM Application with `agentcore-memory`,
      `eks-read-access` and an `aws-service-identity` trait whose `accessFor` names both
@@ -1228,7 +1298,10 @@ their prerequisites exist, then one install of each.
    Crossplane-backed on `main` and not deployed by the workshop, works on the ACK path
    (#1348 L5): ACK `Table`, `Role`, `Policy` and `PodIdentityAssociation` reach
    `ACK.ResourceSynced`, the pod gets its credentials, and no `*.upbound.io` object is
-   created.
+   created. With the L5 flag set, this step runs from appmod-1b on: the Rust KubeVela
+   application needs the appmod-1b `dynamodb-table` definition, and before appmod-1b
+   rule 5 of section 8.1 refuses the `AppmodService` selectors (scope paragraph of
+   section 8.1).
 7. appmod-2b: read the `amg-workspace` RGD and the `kro-manifests` application on a kro-ack
    spoke before the exclusion; after it, both healthy.
 8. appmod-3: `crossplane-system` empty on a kro-ack spoke, bridge removed without error;
@@ -1260,24 +1333,24 @@ Order: the table order is the merge order, except where "Depends on" says otherw
 
 | # | Repo | #1348 batch and flag | Content | Depends on |
 |---|---|---|---|---|
-| appmod-0 | appmod | none (outside #1348; extends the L1 matrix to the six label values) | every provider writes `provider: <name>` | none |
-| OAP-1 | OAP | L1 plumbing and L2 `oap_ack_identities` | the three registry values `global.awsBackend` (L2), `global.agentcoreBackend` (L7) and `global.oamIamBackend` (L5) = allowlist **and** the batch flag, and the ACK identities of the OAP charts on `awsBackend`; fresh-install switching only (companion design, section 11) | none: its registry test renders synthetic labels, so it needs no appmod PR |
-| appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK definition set of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5, section 8), with the shared contract and the generator change; the spike of section 8 comes first, on `oamIamBackend` (allowlist and L5 flag, section 4.1); the workshop `aiops-agent` chart's `eks-read-access` producer on the same value, computed in its registry entry (section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the role of requirement 5 for their API groups, roles with `permissionsBoundary`, tenant RBAC, Backstage project kinds and the Application and IAM admission rules (section 8.1); unknown-provider guard in the charts (section 4.2); `identityBackend` rewritten in the shared form (section 4.3) | appmod-0, OAP-1 (stage 1 of section 4.1 pins OAP at OAP-1 or later, for the cross-repo key test), #1348 L1, #1330 (boundary policy) |
-| appmod-1b | appmod | L5 `oam_ack` | ACK definitions of `s3-bucket`, `dynamodb-table` (`ddbtable-component`), `rds-cluster` (#1348 L5) and `rds-cluster-mysql`, in the set of section 8, each with its local selector; the `rds`, `ec2`, `s3` and `dynamodb` roles and their requirement 5 mapping, and the move of the `AppmodService` and `cicd-pipeline` selectors to those roles (with the `<prefix>-cluster-mgmt-eks-pipeline` role for the pipeline access entries and the `<prefix>-cluster-mgmt-iam-pipeline` role for the pipeline principal `Role` under the pipeline prefix) and of their ACK `Role` objects to the platform boundary and reserved prefix (the `AppmodService` `Role` keeps its `AmazonDynamoDBFullAccess` attachment, on the named AWS managed list of section 8.1, requirement 6), and the application-namespace label on their instance namespaces (section 8.1); RDS wiring (section 7); Backstage `rds-cluster` skeleton through the OAM `rds-cluster` component; `s3-bucket` template renamed `s3-bucket-oam-template`, with a backend-neutral title and description (section 9); the Argo CD projects of the `s3-bucket` and `rds-cluster` templates list only the kinds they render (section 8.1, requirement 3) | appmod-1 |
+| appmod-0 | appmod | none (outside #1348; extends the L1 matrix to the six label values) | every provider writes `provider: <name>`; `kind-kro-ack` and its kro spokes also write `capability_ack: "true"` (section 5.2) | none |
+| OAP-1 | OAP | L1 plumbing and L2 `oap_ack_identities` | the three registry values `global.awsBackend` (L2), `global.agentcoreBackend` (L7) and `global.oamIamBackend` (L5) = capability label **and** the batch flag, and the ACK identities of the OAP charts on `awsBackend`; fresh-install switching only (companion design, section 11) | none: its registry test renders synthetic labels, so it needs no appmod PR |
+| appmod-1 | appmod | L5 `oam_ack` (key proposed, section 4) | ACK definition set of the `aws-service-identity` and `component-iam-policy` traits and of the `service-account` component (#1348 L5, section 8), with the shared contract and the generator change; the spike of section 8 comes first, on `oamIamBackend` (capability label and L5 flag, section 4.1); the workshop `aiops-agent` chart's `eks-read-access` producer on the same value, computed in its registry entry (section 4.1); init container on the ACK condition; local selectors with `resourceLabelSelector` naming the role of requirement 5 for their API groups, roles with `permissionsBoundary`, tenant RBAC, Backstage project kinds and the Application and IAM admission rules (section 8.1); unknown-provider guard in the charts (section 4.2); known-value check added to `identityBackend` (section 4.3) | appmod-0, OAP-1 (stage 1 of section 4.1 pins OAP at OAP-1 or later, for the cross-repo key test), #1348 L1, #1330 (boundary policy) |
+| appmod-1b | appmod | L5 `oam_ack` | ACK definitions of `s3-bucket`, `dynamodb-table` (`ddbtable-component`), `rds-cluster` (#1348 L5) and `rds-cluster-mysql`, in the set of section 8, each with its local selector; the `rds`, `ec2`, `s3` and `dynamodb` roles and their requirement 5 mapping, and the move of the `AppmodService` and `cicd-pipeline` selectors to those roles (with the `<prefix>-cluster-mgmt-eks-pipeline` role for the pipeline access entries and the `<prefix>-cluster-mgmt-iam-pipeline` role for the pipeline principal `Role` under the pipeline prefix) and of their ACK `Role` objects to the platform boundary and reserved prefix (the `AppmodService` `Role` keeps its `AmazonDynamoDBFullAccess` attachment, on the named AWS managed list of section 8.1, requirement 6), and the pipeline-namespace label written by the `cicd-pipeline` template (section 8.1, requirement 5); RDS wiring (section 7); Backstage `rds-cluster` skeleton through the OAM `rds-cluster` component; `s3-bucket` template renamed `s3-bucket-oam-template`, with a backend-neutral title and description (section 9); the Argo CD projects of the `s3-bucket` and `rds-cluster` templates list only the kinds they render (section 8.1, requirement 3) | appmod-1 |
 | appmod-2 | appmod | the AgentCore part of #1348 L1b; the rest of L1b (the conditional `prometheusservice` role, `mgmt-roles-verify.sh`, the multi-account trust) stays in #1348 | `<prefix>-cluster-mgmt-bedrockagentcore` role (name proposed in #1348 L1b; Taskfile path proposed there, choice in review) and its selectors in the hub namespace (`multi-acct`) and, if needed, the spoke namespace (`kro-clusters`). No namespace-label selectors for application namespaces: traits and components emit local selectors (appmod-1, appmod-1b) | #1348 L0 (D5 go) |
 | OAP-2, OAP-3 | OAP | L2 `oap_ack_identities` (OAP-2), L7 `oap_ack_agentcore` (OAP-3); their contract Policies follow L5 (section 4.1) | OAP-2: the `eks-read-access` producer and the observability identity trait; OAP-3: AgentCore on ACK (companion design, section 11); OAP-3 starts after OAP-2 | OAP-1; appmod-1 and appmod-1b (the apps role of section 8.1, and stage 2 of section 4.1 pins appmod at a commit with appmod-1); #1330. OAP-3 also: appmod-2 (the AgentCore management role, #1348 L1b, which requirement 5 of section 8.1 maps to the `bedrockagentcorecontrol` selectors) and the #1348 L0 D5 go |
 | appmod-2b | appmod | L4 `observability_ack` (no #1348 batch names this exclusion; proposed under L4) | `grafana/**` excluded from `kro-manifests` on kro-ack spokes with the flag | live check |
 | (in #1348) | appmod | L3 `karpenter_ack`, L4 `observability_ack` | ACK support in the `karpenter` and `observability-aws` charts (section 6), designed in #1348 | #1348 L1 |
 | appmod-3 | appmod | L9 (workshop overlay, section 10), then the bridge removal | #1393: `crossplane: false` on kro-ack spokes of workshop installs and `enable_crossplane: "false"` in both writers of the spoke entry (`spokes:enable-kro` and the Backstage `eks-cluster-template`), then `enable_crossplane_aws: "false"` in both writers to remove the bridge (section 10); the hub's `control-plane` overlay is not changed, as #1348 L9. Adds to #1348 L9 the zero-upbound render test and the explicit bridge step (section 11.2) | L2, L3, L5, L6 (and L7 for OAP installs), as #1348 L9; workshop gate |
-| later | appmod | none | `terraform`, then `byoc`, ACK prerequisites (section 5.3); the same PR adds the value to the allowlist in every computed `awsBackend` (OAP and appmod) and in `identityBackend` | appmod-0 |
+| later | appmod | none | `terraform`, then `byoc`, ACK prerequisites (section 5.3); the same PR makes the provider write the capability label (no computed `awsBackend` changes, in OAP or appmod) and adds the value to the provider test of `identityBackend` (section 4.3) | appmod-0 |
 
 ## 14. Risks
 
 - **Label typo or new provider**: a value outside the known list fails the render of the
   cluster's backend values with an explicit error (section 4.2), so a new provider must
   add its value to the known list in the PR that introduces it. A provider that has ACK
-  but is not in the ACK allowlist keeps Crossplane until someone adds it. Each
-  prerequisite PR adds its value and a render test for it.
+  but does not write the capability label keeps Crossplane until it does. Each
+  prerequisite PR writes the label and adds a render test for it.
 - **Silent non-reconciliation**: ACK CRs in a namespace without an IAMRoleSelector are
   created and never reconciled, with no error. Every new namespace kind needs its selector
   and a test.
@@ -1309,12 +1382,14 @@ Order: the table order is the merge order, except where "Depends on" says otherw
 
 ## 15. Open points
 
-1. Settled: `awsBackend` uses the allowlist `[kro-ack]` **and** the #1348 batch flag
+1. Settled: `awsBackend` uses the capability label `capability_ack` (written by `kind-kro-ack`
+   and its kro spokes, section 5.2) **and** the #1348 batch flag
    (section 4); an unknown label value is an error (section 4.2); every backend value
    follows one rule (section 4.3); each flag goes through the stages of section 4.4. A
-   provider joins the ACK list in the PR that adds its ACK prerequisites. The L5 flag key
+   provider writes the capability label in the PR that adds its ACK prerequisites. The L5 flag key
    (`oam_ack`) is a proposal, like the other #1348 flag names.
-2. `byoc`: once `byoc` is in the list, every byoc install takes ACK. Decided in the byoc
+2. `byoc`: once the byoc install writes the capability label after its CRD check
+   (section 5.3), a byoc install with the ACK CRDs takes ACK. Decided in the byoc
    PR; recommendation: refuse the install when the required CRDs are missing. The
    companion OAP design states the same.
 3. Behaviour of the RDS RGD in an application namespace (only exercised through devlake).
@@ -1338,14 +1413,17 @@ Order: the table order is the merge order, except where "Depends on" says otherw
    #1348 open question 6; sections 7 and 8 assume the answer is yes.
 10. Whether the workshop hub should carry `oam_ack`, so that the `s3-bucket`
     template is reconciled there (section 9).
-11. Choosing the backend from what the cluster supplies rather than from the provider
-    name: each provider would write a capability label (for example
-    `capability_ack: "true"`, from the provider contract proposed on #1348), and the ACK
-    allowlist of section 4 would test that label instead of a list of names. This removes
-    the per-provider list from every backend expression in both repos and lets a `byoc`
-    cluster declare what it has (open point 2). It depends on the provider contract of
-    #1348; until then the name lists of sections 4.2 and 4.3 stay, pinned by a test.
+11. Settled for ACK: the backend expressions test the capability label
+    `capability_ack: "true"` from appmod-0 on (sections 4 and 5.2), so adding a provider,
+    or a `byoc` cluster with ACK, means writing one label instead of editing every
+    expression in both repos. The list of provider names stays for the known-value check
+    of section 4.2 and for `identityBackend` (section 4.3). The rest of the provider
+    contract of #1348 (what else each provider supplies) stays open there.
 12. Merge gate of each batch: replacing the manual live plan of section 11.3 with a
     continuous e2e run that installs each supported provider and then runs the same
-    checks on all of them, as proposed on #1348. The account, ownership and quota
-    questions are in that PR. Until it exists, section 11.3 stays the gate.
+    checks on all of them, as proposed on #1348. Settled in part: a green scheduled e2e
+    run on `kind-kro-ack` and `kind-crossplane` is an entry criterion of stage 2
+    (section 4.4), so a manual run never makes ACK the default. Until the run exists,
+    the merge gate of each PR is section 11.3, run by hand from one scripted check list
+    common to both providers. The account, ownership and quota questions are in #1348;
+    they block only the move to stage 2.
