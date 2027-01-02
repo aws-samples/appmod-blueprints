@@ -450,7 +450,8 @@ aiops-agent:
     # (workshop/aiops-agent/chart/values.yaml) is the single source of truth for image pins.
     accountId: '{{ index .metadata.annotations "aws_account_id" }}'
     clusterPrefix: '{{ default "peeks" (index .metadata.annotations "resource_prefix") }}'
-    region: '{{default "us-west-2" (index .metadata.annotations "aws_region")}}'
+    # No default: a hub secret without aws_region gives "", and the chart then refuses to render.
+    region: '{{ index .metadata.annotations "aws_region" }}'
     cloudfrontDomain: '{{ default "" (index .metadata.annotations "ingress_domain_name") }}'
     # gitlab-mcp GITLAB_API_URL host (PAT itself comes from Secrets Manager via ESO).
     gitlabDomain: '{{default "" (index .metadata.annotations "gitlab_domain_name")}}'
