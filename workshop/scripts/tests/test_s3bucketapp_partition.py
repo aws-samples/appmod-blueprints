@@ -31,6 +31,20 @@ def test_partition_field_defaults_to_aws():
     )
 
 
+@pytest.mark.parametrize("value, accepted", [
+    ("aws", True), ("aws-cn", True), ("aws-us-gov", True), ("aws-iso", True), ("aws-iso-b", True),
+    ("", False), ("AWS", False), ("aws-CN", False), ("aws-", False), ("awscn", False),
+    ("aws:iam", False), ("aws/x", False),
+])
+def test_partition_pattern(value, accepted):
+    # The value goes straight into the role ARN, so ":" or "/" could name another role.
+    field = _spec()["schema"]["spec"]["partition"]
+    pattern = re.search(r'pattern="(.*)"$', field)
+    assert pattern, f"no pattern in: {field}"
+    # search, not fullmatch: the API server does not anchor a pattern by itself.
+    assert bool(re.search(pattern.group(1), value)) is accepted
+
+
 def test_role_arn_uses_the_partition():
     selector = next(r for r in _spec()["resources"] if r["id"] == "iamroleselector")
     assert selector["template"]["spec"]["arn"] == (
