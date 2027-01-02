@@ -41,6 +41,8 @@
 #                   the default. Keep the pattern: kro refuses to add one to a
 #                   field that already exists. Set it at creation: the ARN of an
 #                   IAMRoleSelector is immutable, so a later change is refused.
+#                   It must match the partition of region: cn-north-1 needs
+#                   aws-cn. Nothing checks that the two match.
 #   Enums           deletionPolicy / adoptionPolicy are plain strings: enum= is
 #                   used by no other RGD in this repo and could not be proven on
 #                   kro v0.9.2. Use exactly retain | delete and create-only |
